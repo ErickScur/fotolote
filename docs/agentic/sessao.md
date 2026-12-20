@@ -24,7 +24,7 @@ Leia AGENTS.md, visão, decisões, linha do índice, ficha e skill da etapa. Se 
 
 No Claude Code, a coluna de modelos do Codex não se aplica. Quando a pessoa pedir orquestração com subagentes, a sessão principal coordena e integra, e os executores e revisores são agentes `general-purpose` ou revisores com o modelo pedido (por exemplo `sonnet`), inclusive para implementação complexa. Se um agente citado não existir na instalação, usar um agente genérico com o mesmo escopo e declarar a troca.
 
-Esta é uma política de roteamento para o agente da sessão. O CLI local não inicia modelos, não muda a cobrança e não instala configurações globais. Conferir disponibilidade real. Declarar indisponibilidade, não substituir silenciosamente por modelo caro. Até dois subagentes simultâneos e sem subdelegação. Preferir um executor e depois um revisor. Preservar arquivos de terceiros. Enviar escopo, arquivos permitidos, restrições, critérios, testes e formato de resposta. Escalar tarefa econômica após uma tentativa de reparo sem sucesso. Somente o coordenador atualiza o diário.
+Esta é uma política de roteamento para o agente da sessão. O CLI local não inicia modelos, não muda a cobrança e não instala configurações globais. Conferir disponibilidade real. Declarar indisponibilidade, não substituir silenciosamente por modelo caro. Até dois subagentes simultâneos, salvo o que o lote liberar em [Paralelismo](#paralelismo), e sem subdelegação. Preferir um executor e depois um revisor. Preservar arquivos de terceiros. Enviar escopo, arquivos permitidos, restrições, critérios, testes e formato de resposta. Escalar tarefa econômica após uma tentativa de reparo sem sucesso. Somente o coordenador atualiza o diário.
 
 ## Comandos e evidências
 
@@ -46,7 +46,7 @@ Use `uv run --frozen python -m harness` seguido dos argumentos abaixo. A operaç
 | `record F01 repair "defeito"` | Reabrir TDD a partir de verify, review ou docs |
 | `record F01 block "causa e condição"` e `record F01 resume "resolução"` | Pausar e continuar na mesma etapa |
 | `record F01 skip "impedimento e o que ficou pronto"` | Abandonar a ficha atual sem concluí-la e seguir para a próxima do lote |
-| `verify` | Executar validação documental, Ruff, formato, pytest e cobertura com ramos ≥80% sem avançar diário |
+| `verify` | Executar validação documental, Ruff, formato, pytest, cobertura com ramos ≥80% e os cenários de tela quando o Node existe, sem avançar diário |
 
 O diário `local/harness/run.json` sobrevive a novas sessões no mesmo computador. Um lote aberto impede outro. Ao iniciar novo lote, o concluído é arquivado na mesma pasta. Não sincronizar esse diretório com Git. Cada anotação deve ter até 500 caracteres, sem nomes pessoais ou caminhos privados. O comando verifica a sequência, executa o gate de verify e consulta o índice no fechamento. O conteúdo das evidências, revisão e autorizações é responsabilidade dos agentes. Não há serviço permanente quando a sessão termina.
 
@@ -65,6 +65,30 @@ Decisão da pessoa responsável em 20/12/2026, depois de a F06 consumir cinco re
 - **Depois do reparo não há nova revisão.** A sessão coordenadora confere o diff do reparo e roda o gate. Só pedir segunda revisão se o reparo tiver mexido em escrita de arquivos, migração de banco ou concorrência, e limitada a esse diff.
 - **Orçamento de referência: 60 minutos por ficha.** Ao passar de 90 minutos, fechar com o que estiver verde e pendências anotadas, ou pular.
 - O gate completo (`record Fxx verify`) continua obrigatório e o limiar de cobertura não muda.
+
+## Paralelismo
+
+O limite de dois subagentes vale por padrão. Um lote pode liberar mais, por decisão escrita da pessoa responsável na ficha do lote. Com mais de um executor na mesma árvore:
+
+- Enviar a todos as [regras dos executores](regras-executor.md).
+- Dividir por arquivo. Onde não der, por região, com blocos marcados `NOME-BEGIN/END`.
+- Servidor antes da tela: o executor de servidor escreve primeiro o contrato das rotas em um arquivo, e a tela trabalha sobre ele.
+- Mudança que atravessa a tela inteira (retirar um fluxo, renomear etapas) roda sozinha, depois das outras.
+- Avisar por mensagem o executor em andamento quando o escopo mudar, em vez de esperar ele terminar.
+- O diário é sequencial. Registrar cada ficha na ordem do lote, com evidência verdadeira, mesmo que o trabalho tenha sido paralelo.
+- Antes de cada commit, o coordenador confere o estado do Git inteiro, inclusive arquivos novos e sobras.
+
+## Teste real entre lotes
+
+Lição dos lotes [L04 e L05](retro/L04-L05.md): fechar um lote autônomo e só então mostrar à pessoa responsável custou retrabalho de fichas inteiras. Ao fim de cada lote, e antes de investir em fluxo novo de tela, pedir dez minutos dela com fotos reais. Toda regra automática de imagem leva na ficha um número medido contra as referências reais, lidas sem cópia.
+
+## Publicação
+
+Detalhes em [publicar versão](../publicar-versao.md). Regras: a versão sai por etiqueta `vX.Y.Z` em commit do `main` com a verificação completa verde no Windows e no macOS; etiqueta publicada nunca é movida nem apagada, correção sai com número novo; commit, envio e etiqueta dependem de autorização da pessoa responsável; conferir antes de cada envio que não há foto, banco, registro nem dado pessoal novo.
+
+## Uma sessão por lote
+
+Ao fechar um lote, escrever a retrospectiva em `docs/agentic/retro/`, atualizar este protocolo e as skills se algo mudou, e abrir sessão nova para o lote seguinte. O estado mora nas fichas, no índice e no diário, não na conversa.
 
 ## Catálogo de skills
 

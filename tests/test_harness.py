@@ -288,3 +288,22 @@ def test_cli_extend_and_skip(project, monkeypatch, capsys):
         call("extend", "F02")
     assert call("record", "F01", "skip", "pulada por impedimento")["current"] == "F02"
     assert call("brief")["run"]["history"][-1]["event"] == "skip"
+
+
+def test_gate_runs_the_screen_scenarios_when_node_and_the_file_exist(tmp_path, monkeypatch):
+    from harness import __main__ as cli
+
+    calls = []
+    monkeypatch.setattr(cli.subprocess, "run", lambda command, **kwargs: calls.append(command))
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/bin/node")
+    cli.verify(tmp_path)
+    assert len(calls) == 3  # no scenario file: only ruff, format and pytest
+    (tmp_path / "tests").mkdir()
+    (tmp_path / cli.UI_TESTS).write_text("", encoding="utf-8")
+    calls.clear()
+    cli.verify(tmp_path)
+    assert calls[-1] == ["/bin/node", "--test", cli.UI_TESTS]
+    monkeypatch.setattr(cli.shutil, "which", lambda name: None)
+    calls.clear()
+    cli.verify(tmp_path)
+    assert len(calls) == 3  # without Node the gate still runs, and the report must say so

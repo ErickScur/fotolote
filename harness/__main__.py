@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -10,6 +11,7 @@ from .catalog import SKILLS, catalog, validate
 from .run import STEPS, advance, extend, new_run, read_run, save
 
 ROOT = Path(__file__).resolve().parents[1]
+UI_TESTS = "tests/review_ui.test.cjs"
 
 
 def verify(root):
@@ -19,6 +21,10 @@ def verify(root):
         ["pytest", "-q", "--cov", "--cov-report=term-missing"],
     ):
         subprocess.run([sys.executable, "-m", *command], cwd=root, check=True)
+    ui_tests = Path(root, UI_TESTS)
+    node = shutil.which("node")
+    if ui_tests.exists() and node:  # screen scenarios are part of the gate when Node is there
+        subprocess.run([node, "--test", UI_TESTS], cwd=root, check=True)
 
 
 def execute(root, args):

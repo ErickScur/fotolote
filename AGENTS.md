@@ -10,3 +10,7 @@ Leia [visão](docs/VISION.md), [índice](docs/INDEX.md) e [decisões](docs/DECIS
 ## Início e retomada
 
 Execute `uv run --frozen python -m harness preflight` e `uv run --frozen python -m harness brief`. Confira o estado Git, inclusive arquivos novos. Leia [protocolo](docs/agentic/sessao.md) e reconcilie o diário antes de alterar algo. Para lote aprovado ou retomada abra [feature-loop](skills/feature-loop/SKILL.md). O coordenador é o único escritor do diário. Respeite aprovação explícita do lote sem perguntar novamente por ficha. Na ausência de descoberta automática, use diretamente `skills/<nome>/SKILL.md`. Primeiro lote planejado em [L01](docs/agentic/lotes/L01.md).
+
+## Subagentes e publicação
+
+Todo subagente recebe as [regras dos executores](docs/agentic/regras-executor.md). Lições acumuladas em [retrospectivas](docs/agentic/retro/L04-L05.md). Versões saem conforme [publicar versão](docs/publicar-versao.md): etiqueta publicada não se move e a publicação exige a verificação completa verde.
