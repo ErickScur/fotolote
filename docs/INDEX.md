@@ -37,6 +37,6 @@ Diagnóstico concluído em 19/12/2026. L01 autorizado em 19/12/2026. Este índic
 | [F24](features/F24.md) | Avisos que dizem o que fazer | F05, F23 | Em validação |
 | [F25](features/F25.md) | Ensaio inteiro de uma vez: visão geral e edição em massa | F21, F23, F24 | Em validação |
 | [F26](features/F26.md) | Simplificação depois do segundo teste real | F07, F10, F25 | Em validação |
-| [F27](features/F27.md) | Instalador para Windows, repositório público e atualização automática | F08, F12, F20 | Aprovada |
+| [F27](features/F27.md) | Instalador para Windows, repositório público e atualização automática | F08, F12, F20 | Em validação |
 
 **Marcos** — F02 decide o motor base. **MVP rápido no Windows 11**: `F05 → F06 → F08` (UI simples em 4 passos, exportação Pen Drive/Banlek e ícone por duplo clique, sem esperar F07). **Onda 2**: `F10`, `F13`, `F12` e `F20`. **Sob demanda**: `F07`, `F11`, `F14`, `F16`. **Congeladas (`Hipótese`)**: `F09`, `F15`, `F17`, `F18`, `F19`. A aprovação de cada marco depende da [avaliação](qa/protocolo.md). [L03](agentic/lotes/L03.md) entregou F05 e F06, ambas em validação. [L04](agentic/lotes/L04.md) entregou em 20/12/2026 F08, F10, F13, F12, F20, F07, F21 e F11, todas em validação, sem ficha pulada. O aceite humano é feito ao final com fotos reais e pode reabrir qualquer ficha. [L05](agentic/lotes/L05.md) respondeu em 20/12/2026 a dois testes reais com F22 a F26, todas em validação, e preparou a F27.

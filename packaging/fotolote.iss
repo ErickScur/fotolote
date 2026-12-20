@@ -59,6 +59,10 @@ Source: "{#BuildDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdir
 Name: "{autoprograms}\Fotolote"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"
 Name: "{autodesktop}\Fotolote"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: desktopicon
 
+[InstallDelete]
+; The previous version's bundled libraries: files that a new version no longer ships must not stay.
+Type: filesandordirs; Name: "{app}\_internal"
+
 [Run]
 ; Interactive install: offer to open the program at the end.
 Filename: "{app}\{#AppExe}"; Description: "Abrir o Fotolote agora"; Flags: nowait postinstall skipifsilent runasoriginaluser
@@ -76,58 +80,69 @@ begin
   Result := CheckForMutexes('{#MutexName}');
 end;
 
-procedure StopProgram();
-var
-  Code: Integer;
-begin
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, Code);
-  Sleep(800);
-end;
-
-{ Silent runs (the updater): the program is leaving by itself; wait for it, then end what is left. }
-procedure WaitForProgramToLeave();
+{ Waits for the program to leave by itself; True when it is gone. }
+function WaitForProgramToLeave(Milliseconds: Integer): Boolean;
 var
   Waited: Integer;
 begin
   Waited := 0;
-  while ProgramIsOpen() and (Waited < 20000) do
+  while ProgramIsOpen() and (Waited < Milliseconds) do
   begin
     Sleep(500);
     Waited := Waited + 500;
   end;
-  if ProgramIsOpen() then
-    StopProgram();
+  Result := not ProgramIsOpen();
+end;
+
+{ Last resort, only after the person agreed. No /T: this installer is a child of the program
+  when it was started by the updater, and must not be killed with it. }
+function ForceStopProgram(): Boolean;
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Result := WaitForProgramToLeave(5000);
+end;
+
+{ True when the program is closed. Silent runs (the updater) wait and then GIVE UP: they never
+  kill a program that may be writing photos. Interactive runs ask to close it and retry. }
+function EnsureProgramIsClosed(Silent: Boolean; Action: String): Boolean;
+begin
+  Result := not ProgramIsOpen();
+  if Result then
+    Exit;
+  if Silent then
+  begin
+    Result := WaitForProgramToLeave(20000);
+    Exit;
+  end;
+  while ProgramIsOpen() do
+  begin
+    if MsgBox('O Fotolote está aberto. Feche-o e clique em Repetir.' + #13#10 +
+              'Se houver uma gravação em andamento, espere ela terminar antes.',
+              mbError, MB_RETRYCANCEL) = IDRETRY then
+      WaitForProgramToLeave(3000)
+    else
+    begin
+      if MsgBox('Não consegui fechar o Fotolote para ' + Action + '.' + #13#10#13#10 +
+                'Forçar o fechamento agora? Uma gravação em andamento pode ser interrompida.',
+                mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+        ForceStopProgram();
+      Result := not ProgramIsOpen();
+      Exit;
+    end;
+  end;
+  Result := True;
 end;
 
 function InitializeSetup(): Boolean;
 begin
-  Result := True;
-  if ProgramIsOpen() then
-  begin
-    if WizardSilent() then
-      WaitForProgramToLeave()
-    else if MsgBox('O Fotolote está aberto. Para instalar, ele precisa ser fechado.' + #13#10 +
-                   'Se houver uma gravação em andamento, espere ela terminar antes.' + #13#10#13#10 +
-                   'Fechar o Fotolote agora e continuar?', mbConfirmation, MB_YESNO) = IDYES then
-      StopProgram()
-    else
-      Result := False;
-  end;
+  Result := EnsureProgramIsClosed(WizardSilent(), 'instalar');
 end;
 
 function InitializeUninstall(): Boolean;
 begin
-  Result := True;
-  if ProgramIsOpen() then
-  begin
-    if UninstallSilent() then
-      WaitForProgramToLeave()
-    else if MsgBox('O Fotolote está aberto. Para desinstalar, ele precisa ser fechado.' + #13#10#13#10 +
-                   'Fechar o Fotolote agora e continuar?', mbConfirmation, MB_YESNO) = IDYES then
-      StopProgram()
-    else
-      Result := False;
-  end;
+  Result := EnsureProgramIsClosed(UninstallSilent(), 'desinstalar');
 end;
 
 { Data (trials, adjustments, previews, logs) lives in %LOCALAPPDATA%\Fotolote. Default: keep it. }

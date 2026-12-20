@@ -1283,6 +1283,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
     # F27-UPDATE-BEGIN
     def _handle_update(self, method, path, payload):
         """Serve /api/update*; returns False when `path` is not one of them."""
+        self.server.last_page_seen = time.monotonic()  # heartbeat for the no-Edge idle exit
         answer = update.handle(getattr(self.server, "updater", None), method, path, payload)
         if answer is None:
             return False

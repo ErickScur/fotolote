@@ -1,6 +1,7 @@
 """F27: update check and apply, with a fake transport (no network)."""
 
 import hashlib
+import http.client
 import io
 import json
 
@@ -10,8 +11,10 @@ from fotolote import update
 from fotolote.update import Response, Updater, UpdateRefused
 
 REPO = "dona/fotolote"
-API = f"https://api.github.com/repos/{REPO}/releases/latest"
-DL = "https://github.com/dona/fotolote/releases/download/v0.2.0/"
+REPO_ID = 4242
+PREFIX = "https://github.com/dona/fotolote/releases/download/"
+API = f"https://api.github.com/repositories/{REPO_ID}/releases/latest"
+DL = PREFIX + "v0.2.0/"
 EXE = DL + "Fotolote-Setup-0.2.0.exe"
 SHA = EXE + ".sha256"
 BLOB = b"MZ" + b"installer-bytes" * 50
@@ -111,7 +114,7 @@ def test_allowed_url(url, expected):
 
 def check(routes, current="0.1.0"):
     fake = Fake(routes)
-    return update.latest_release(current, fake, repo=REPO), fake
+    return update.latest_release(current, fake, repo_id=REPO_ID, prefix=PREFIX), fake
 
 
 def test_newer_release_is_reported_with_plain_notes():
@@ -174,6 +177,79 @@ def test_redirect_loop_is_cut():
     assert found is None and len(fake.calls) <= 6
 
 
+def test_default_constants_pin_the_repository_by_numeric_id():
+    assert update.UPDATE_REPO_ID == 1504634760
+    assert update.DOWNLOAD_PREFIX == f"https://github.com/{update.UPDATE_REPO}/releases/download/"
+    seen = []
+
+    def transport(url, timeout, headers):
+        seen.append(url)
+        raise OSError("sem rede")
+
+    update.latest_release("0.1.0", transport)
+    assert seen == ["https://api.github.com/repositories/1504634760/releases/latest"]
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://github.com/evil/fotolote/releases/download/v0.2.0/{n}",
+        "https://github.com/dona/fotolote2/releases/download/v0.2.0/{n}",
+        "https://github.com/dona/fotolote/releases/downloadX/v0.2.0/{n}",
+        "https://github.com/dona/fotolote/archive/{n}",
+        "https://objects.githubusercontent.com/abc/{n}",
+        "http://github.com/dona/fotolote/releases/download/v0.2.0/{n}",
+    ],
+)
+def test_asset_from_another_repository_or_owner_is_refused(link):
+    for index in (0, 1):  # the installer and its hash file
+        rel = release()
+        rel["assets"][index]["browser_download_url"] = link.format(n=rel["assets"][index]["name"])
+        assert check(full_routes(rel))[0] is None
+
+
+def test_notes_lose_bidirectional_marks():
+    rel = release(body="a\u202eb\u2066c\u2069d\u202ae")
+    assert check(full_routes(rel))[0]["notes"] == "abcde"
+
+
+class Bomb:
+    def __init__(self, exc):
+        self.exc = exc
+
+    def read(self, n=-1):
+        raise self.exc
+
+
+@pytest.mark.parametrize(
+    "exc", [http.client.IncompleteRead(b"x"), RuntimeError("estranho"), KeyError("k")]
+)
+def test_unexpected_errors_while_reading_the_answer_are_silent(exc, caplog):
+    caplog.set_level("INFO")
+    assert check({API: lambda: Response(200, {}, Bomb(exc))})[0] is None
+    assert type(exc).__name__ in caplog.text
+
+
+def test_absurdly_nested_json_is_silent_and_the_check_thread_survives(tmp_path):
+    deep = b"[" * 200000
+    updater, *_ = make(tmp_path, {API: lambda: ok(deep)})
+    updater.start_check().join(5)
+    assert updater.state()["nova"] is None
+
+
+def test_unexpected_error_in_the_check_thread_leaves_no_news(tmp_path, monkeypatch):
+    updater, *_ = make(tmp_path)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("inesperado")
+
+    monkeypatch.setattr(update, "latest_release", boom)
+    errors = []
+    monkeypatch.setattr("threading.excepthook", lambda args: errors.append(args))
+    updater.start_check().join(5)
+    assert errors == [] and updater.state()["nova"] is None
+
+
 def test_oversized_answer_is_refused():
     big = b"{" + b" " * (update.MAX_JSON_BYTES + 10) + b"}"
     assert check({API: lambda: ok(big)})[0] is None
@@ -203,6 +279,8 @@ def make(tmp_path, routes=None, *, busy=None, platform="win32", frozen=True, **k
         "0.1.0",
         transport=fake,
         repo=REPO,
+        repo_id=REPO_ID,
+        download_prefix=PREFIX,
         platform=platform,
         frozen=frozen,
         busy=busy or (lambda: None),
@@ -308,6 +386,94 @@ def test_missing_or_malformed_hash_refuses(tmp_path):
         with pytest.raises(UpdateRefused):
             updater.apply()
         assert launched == [] and not list((tmp_path / "atualizacoes").glob("*.exe"))
+
+
+@pytest.mark.parametrize("exc", [http.client.IncompleteRead(b"x"), RuntimeError("estranho")])
+def test_download_broken_midway_leaves_no_part_and_refuses(tmp_path, exc):
+    class Midway:
+        sent = False
+
+        def read(self, n=-1):
+            if not self.sent:
+                self.sent = True
+                return b"M" * 100
+            raise exc
+
+    broken = lambda: Response(200, {}, Midway())
+    updater, _, launched, _ = checked(tmp_path, full_routes(extra={EXE: broken}))
+    with pytest.raises(UpdateRefused):
+        updater.apply()
+    assert launched == [] and not list((tmp_path / "atualizacoes").glob("*"))
+
+
+def test_replace_failure_is_refused_in_plain_words(tmp_path, monkeypatch):
+    updater, _, launched, stopped = checked(tmp_path)
+
+    def locked(src, dst):
+        raise PermissionError("em uso")
+
+    monkeypatch.setattr(update.os, "replace", locked)
+    with pytest.raises(UpdateRefused):
+        updater.apply()
+    assert launched == [] and stopped == []
+    assert not list((tmp_path / "atualizacoes").glob("*.part"))
+
+
+def test_route_always_answers_even_on_an_unexpected_error(tmp_path, monkeypatch):
+    updater, *_ = checked(tmp_path)
+
+    def boom():
+        raise RuntimeError("inesperado")
+
+    monkeypatch.setattr(updater, "apply", boom)
+    status, body = update.handle(updater, "POST", "/api/update/apply", {})
+    assert status == 409 and "inesperado" not in body["erro"] and "Traceback" not in body["erro"]
+
+
+def test_old_part_files_are_erased_at_apply_and_pruned(tmp_path):
+    folder = tmp_path / "atualizacoes"
+    folder.mkdir()
+    (folder / "Fotolote-Setup-0.0.9.exe.part").write_bytes(b"x" * 10)
+    (folder / "Fotolote-Setup-0.2.0.exe.part").write_bytes(b"old")
+    updater, *_ = checked(tmp_path)
+    updater.apply()
+    assert sorted(p.name for p in folder.iterdir()) == ["Fotolote-Setup-0.2.0.exe"]
+    (folder / "Fotolote-Setup-0.3.0.exe.part").write_bytes(b"x")
+    updater._prune("Fotolote-Setup-0.2.0.exe")
+    assert not list(folder.glob("*.part"))
+
+
+def test_work_starting_right_before_the_launch_cancels_the_update(tmp_path):
+    answers = iter([None, None, "Há gravação em andamento."])
+    updater, _, launched, stopped = checked(tmp_path, busy=lambda: next(answers, "Há gravação."))
+    with pytest.raises(UpdateRefused, match="gravação"):
+        updater.apply()
+    assert launched == [] and stopped == []
+
+
+@pytest.mark.parametrize(
+    "text,accepted",
+    [
+        (BLOB_HASH + "  Fotolote-Setup-0.2.0.exe\n", True),
+        (BLOB_HASH + " *Fotolote-Setup-0.2.0.exe", True),
+        (BLOB_HASH.upper() + "\n", True),
+        (BLOB_HASH, True),
+        (BLOB_HASH + "0" * 64, False),
+        (BLOB_HASH + "  OUTRO.exe", False),
+        (BLOB_HASH + "  Fotolote-Setup-0.2.0.exe extra", False),
+        ("x" + BLOB_HASH, False),
+        (BLOB_HASH + "\n" + BLOB_HASH, False),
+    ],
+)
+def test_hash_file_must_match_the_whole_format(tmp_path, text, accepted):
+    updater, _, launched, _ = checked(tmp_path, full_routes(extra={SHA: lambda: ok(text)}))
+    if accepted:
+        updater.apply()
+        assert launched
+    else:
+        with pytest.raises(UpdateRefused):
+            updater.apply()
+        assert launched == []
 
 
 def test_truncated_download_is_refused(tmp_path):

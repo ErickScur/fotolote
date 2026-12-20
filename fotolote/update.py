@@ -23,8 +23,12 @@ from .version import __version__
 
 LOG = logging.getLogger("fotolote.update")
 
-# Owner/repository of the public Releases. TODO(coordinator): confirm before the first publish.
+# Owner/repository of the public Releases: used for texts and links only.
 UPDATE_REPO = "ErickScur/fotolote"
+# The query goes by the numeric id, so a renamed or recreated repository name never redirects it.
+UPDATE_REPO_ID = 1504634760
+# The installer and its hash file are accepted only from this exact place.
+DOWNLOAD_PREFIX = f"https://github.com/{UPDATE_REPO}/releases/download/"
 ALLOWED_HOSTS = frozenset(
     {
         "api.github.com",
@@ -46,8 +50,8 @@ CONFIG_NAME = "configuracao.json"
 FOLDER_NAME = "atualizacoes"
 INSTALLER_RE = re.compile(r"Fotolote-Setup-(\d+\.\d+\.\d+)\.exe")
 _VERSION_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
-_SHA_RE = re.compile(r"[0-9a-fA-F]{64}")
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]")
+PART_GLOB = "Fotolote-Setup-*.part"
 SILENT_ARGS = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1"]
 
 
@@ -157,7 +161,7 @@ def _plain_notes(text):
     return text if len(text) <= MAX_NOTES_CHARS else text[: MAX_NOTES_CHARS - 1].rstrip() + "…"
 
 
-def _parse_release(data, current):
+def _parse_release(data, current, prefix=DOWNLOAD_PREFIX):
     if not isinstance(data, dict) or data.get("draft") or data.get("prerelease"):
         return None
     tag = data.get("tag_name")
@@ -180,7 +184,7 @@ def _parse_release(data, current):
     for asset in assets:
         if isinstance(asset, dict) and asset.get("name") in (wanted, wanted + ".sha256"):
             link = asset.get("browser_download_url")
-            if isinstance(link, str) and allowed_url(link):
+            if isinstance(link, str) and link.startswith(prefix) and allowed_url(link):
                 urls[asset["name"]] = link
     if wanted not in urls or wanted + ".sha256" not in urls:
         LOG.warning("Versão nova sem instalador conferível")
@@ -193,18 +197,19 @@ def _parse_release(data, current):
     }
 
 
-def latest_release(current, transport, repo=UPDATE_REPO, timeout=CHECK_TIMEOUT):
+def latest_release(
+    current, transport, repo_id=UPDATE_REPO_ID, timeout=CHECK_TIMEOUT, prefix=DOWNLOAD_PREFIX
+):
     """The newer public Release as a dict, or None. Never raises: silence is the answer."""
-    url = f"https://api.github.com/repos/{repo}/releases/latest"
+    url = f"https://api.github.com/repositories/{repo_id}/releases/latest"
     try:
         raw = _read_limited(url, transport, timeout, MAX_JSON_BYTES)
-        return _parse_release(json.loads(raw.decode("utf-8")), current)
-    except (FetchError, OSError, ValueError, UnicodeDecodeError) as exc:
-        if isinstance(exc, ValueError):
-            LOG.warning("Resposta de versão inválida")
-        else:
-            LOG.info("Consulta de versão sem resposta (%s)", type(exc).__name__)
-        return None
+        return _parse_release(json.loads(raw.decode("utf-8")), current, prefix)
+    except ValueError:  # includes UnicodeDecodeError and bad JSON
+        LOG.warning("Resposta de versão inválida")
+    except Exception as exc:  # noqa: BLE001 - IncompleteRead, RecursionError, anything odd
+        LOG.info("Consulta de versão sem resposta (%s)", type(exc).__name__)
+    return None
 
 
 # ------------------------------------------------------------------ preference
@@ -255,6 +260,8 @@ class Updater:
         *,
         transport=None,
         repo=UPDATE_REPO,
+        repo_id=UPDATE_REPO_ID,
+        download_prefix=DOWNLOAD_PREFIX,
         platform=None,
         frozen=None,
         busy=None,
@@ -265,6 +272,8 @@ class Updater:
         self.current = current_version
         self.transport = transport
         self.repo = repo
+        self.repo_id = repo_id
+        self.download_prefix = download_prefix
         self.platform = sys.platform if platform is None else platform
         self.frozen = bool(getattr(sys, "frozen", False)) if frozen is None else frozen
         self._busy = busy or (lambda: None)
@@ -297,7 +306,13 @@ class Updater:
             generation = self._generation
 
         def work():
-            found = latest_release(self.current, self.transport, self.repo)
+            try:
+                found = latest_release(
+                    self.current, self.transport, self.repo_id, prefix=self.download_prefix
+                )
+            except Exception as exc:  # noqa: BLE001 - the check must never end loudly
+                LOG.info("Consulta de versão sem resposta (%s)", type(exc).__name__)
+                found = None
             with self._lock:
                 if generation == self._generation:
                     self._latest = found
@@ -352,6 +367,7 @@ class Updater:
         part = target.with_name(target.name + ".part")
         digest = hashlib.sha256()
         total = 0
+        too_big = "O arquivo da versão nova é grande demais. Nada foi instalado."
         try:
             resp = _open(url, self.transport, DOWNLOAD_TIMEOUT)
         except (FetchError, OSError) as exc:
@@ -362,7 +378,7 @@ class Updater:
             declared = resp.headers.get("content-length")
             declared = int(declared) if declared and declared.isdigit() else None
             if declared is not None and declared > MAX_INSTALLER_BYTES:
-                raise UpdateRefused("O arquivo da versão nova é grande demais. Nada foi instalado.")
+                raise UpdateRefused(too_big)
             with open(part, "wb") as out:
                 while True:
                     chunk = resp.body.read(1024 * 1024)
@@ -370,9 +386,7 @@ class Updater:
                         break
                     total += len(chunk)
                     if total > MAX_INSTALLER_BYTES:
-                        raise UpdateRefused(
-                            "O arquivo da versão nova é grande demais. Nada foi instalado."
-                        )
+                        raise UpdateRefused(too_big)
                     digest.update(chunk)
                     out.write(chunk)
             if declared is not None and declared != total:
@@ -380,29 +394,34 @@ class Updater:
                     "O download da versão nova veio incompleto. Tente de novo mais tarde."
                 )
             return part, digest.hexdigest()
-        except OSError as exc:
-            part.unlink(missing_ok=True)
-            raise UpdateRefused(
-                "Não consegui baixar a versão nova. Confira a internet e o espaço no disco."
-            ) from exc
         except UpdateRefused:
             part.unlink(missing_ok=True)
             raise
+        except Exception as exc:
+            part.unlink(missing_ok=True)
+            LOG.info("Download interrompido (%s)", type(exc).__name__)
+            raise UpdateRefused(
+                "Não consegui baixar a versão nova. Confira a internet e o espaço no disco."
+            ) from exc
         finally:
             resp.close()
 
-    def _expected_hash(self, url):
+    def _expected_hash(self, url, name):
+        # The whole file must be "<64 hex>" optionally followed by this installer's own name.
+        shape = re.compile(rf"(?i:[0-9a-f]{{64}})(?:[ \t]+\*?{re.escape(name)})?\s*")
         try:
             raw = _read_limited(url, self.transport, DOWNLOAD_TIMEOUT, MAX_HASH_BYTES)
-            match = _SHA_RE.match(raw.decode("utf-8", "replace").strip())
-        except (FetchError, OSError):
+            text = raw.decode("utf-8-sig", "replace")
+            match = shape.fullmatch(text.lstrip())
+        except Exception as exc:  # noqa: BLE001
+            LOG.info("Arquivo de conferência sem resposta (%s)", type(exc).__name__)
             match = None
         if not match:
             raise UpdateRefused(
                 "Não consegui conferir a versão nova (arquivo de conferência ausente). "
                 "Nada foi instalado."
             )
-        return match.group(0).lower()
+        return match.group(0)[:64].lower()
 
     def _prune(self, keep_name):
         files = []
@@ -414,6 +433,11 @@ class Updater:
         for _version, item in files[KEEP_INSTALLERS:]:
             if item.name != keep_name:
                 item.unlink(missing_ok=True)
+        self._erase_part_files()
+
+    def _erase_part_files(self):
+        for item in self.folder.glob(PART_GLOB):
+            item.unlink(missing_ok=True)
 
     def _refuse_if_unavailable(self, latest):
         if not self._can_install():
@@ -432,8 +456,10 @@ class Updater:
                 latest = self._latest
             self._refuse_if_unavailable(latest)
             self.folder.mkdir(parents=True, exist_ok=True)
-            target = self.folder / f"Fotolote-Setup-{latest['version']}.exe"
-            expected = self._expected_hash(latest["hash_url"])
+            self._erase_part_files()
+            name = f"Fotolote-Setup-{latest['version']}.exe"
+            target = self.folder / name
+            expected = self._expected_hash(latest["hash_url"], name)
             part, got = self._download(latest["installer_url"], target)
             if got != expected:
                 part.unlink(missing_ok=True)
@@ -441,8 +467,15 @@ class Updater:
                     "Não consegui conferir o arquivo baixado, por segurança nada foi instalado."
                 )
             self._refuse_after_download(part)
-            os.replace(part, target)
+            try:
+                os.replace(part, target)
+            except OSError as exc:
+                part.unlink(missing_ok=True)
+                raise UpdateRefused(
+                    "Não consegui guardar a versão nova. Feche o instalador antigo e tente de novo."
+                ) from exc
             self._prune(target.name)
+            self._refuse_if_busy()  # last look: a recording may have started during the download
             try:
                 self._launch(target)
             except OSError as exc:
@@ -497,3 +530,6 @@ def handle(updater, method, path, payload):
         return 200, updater.apply()
     except UpdateRefused as refused:
         return 409, {"erro": str(refused)}
+    except Exception as exc:  # noqa: BLE001 - the page must always get an answer
+        LOG.error("Atualização falhou (%s)", type(exc).__name__)
+        return 409, {"erro": "Não consegui atualizar agora. Nada foi instalado."}

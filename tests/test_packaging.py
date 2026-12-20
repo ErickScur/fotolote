@@ -97,14 +97,70 @@ def test_release_asset_names_match_what_the_updater_looks_for():
     assert '"$hash  $name"' in RELEASE
 
 
-def test_only_the_publish_job_can_write_and_actions_are_pinned_by_version():
+def test_only_the_publish_job_can_write_and_every_action_is_pinned_by_full_sha():
     assert RELEASE.count("contents: write") == 1
     assert RELEASE.index("contents: write") > RELEASE.index("  publicar:")
     for text in (CI, RELEASE):
-        uses = re.findall(r"uses:\s*(\S+)", text)
-        assert uses and all(re.fullmatch(r"[\w./-]+@v?\d[\w.]*", u) for u in uses)
+        lines = [ln for ln in text.splitlines() if re.search(r"\buses:\s", ln)]
+        assert lines
+        for line in lines:
+            # uses: owner/name@<40 hex>  # vX.Y.Z   (the comment says which version it is)
+            assert re.search(r"uses:\s*[\w./-]+@[0-9a-f]{40}\s+#\s*v\d+\.\d+\.\d+\s*$", line), line
         assert "pull_request_target" not in text
     assert "--verify-tag" in RELEASE
+
+
+def test_inno_setup_version_is_fixed_and_dependabot_watches_the_actions():
+    assert re.search(r"choco install innosetup --version=\d+\.\d+\.\d+ ", RELEASE)
+    dependabot = (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
+    assert 'package-ecosystem: "github-actions"' in dependabot
+    assert 'interval: "weekly"' in dependabot
+
+
+def _job(name):
+    start = RELEASE.index(f"\n  {name}:\n")
+    nxt = re.search(r"\n  \w+:\n", RELEASE[start + 1 :])
+    return RELEASE[start : start + 1 + nxt.start()] if nxt else RELEASE[start:]
+
+
+def test_release_runs_the_full_verification_on_windows_before_building():
+    build = _job("instalador")
+    assert "harness verify" in build and "node --test tests/review_ui.test.cjs" in build
+    assert "tests/test_packaging.py tests/test_preview.py" not in build  # no 6-file subset
+    assert build.index("harness verify") < build.index("pyinstaller packaging/fotolote.spec")
+    assert "pular_testes" in build and "workflow_dispatch" in build
+
+
+def test_publishing_needs_a_pushed_tag_on_main_with_a_green_verification_of_the_same_commit():
+    publish = _job("publicar")
+    assert "if: github.event_name == 'push' && github.ref_type == 'tag'" in publish
+    assert "fetch-depth: 0" in publish
+    assert "git merge-base --is-ancestor" in publish and "origin/main" in publish
+    assert "gh run list" in publish and '--commit "$GITHUB_SHA"' in publish
+    assert "--workflow ci.yml" in publish and "--event push" in publish
+    assert "conclusion" in publish and "success" in publish
+    assert "actions: read" in publish
+    checks = publish.index("gh run list")
+    assert checks < publish.index("gh release create")
+    assert publish.index("git merge-base --is-ancestor") < publish.index("gh release create")
+
+
+def test_publishing_never_overwrites_an_existing_release():
+    publish = _job("publicar")
+    assert 'gh release view "$TAG"' in publish
+    assert publish.index('gh release view "$TAG"') < publish.index("gh release create")
+    assert "--clobber" not in publish and "gh release upload" not in publish
+    assert "gh release delete" not in RELEASE
+
+
+def test_installer_never_kills_its_own_process_tree_and_gives_up_when_silent():
+    assert "/T" not in ISS.split("taskkill.exe")[1].split("\n")[0]
+    assert "/F /IM {#AppExe}" in ISS
+    assert "InstallDelete" in ISS and r"{app}\_internal" in ISS
+    assert "Feche-o e clique em Repetir" in ISS and "MB_RETRYCANCEL" in ISS
+    # silent runs wait and give up before any call that could force the program to close
+    assert ISS.index("if Silent then") < ISS.index("ForceStopProgram();")
+    assert ISS.count("ForceStopProgram()") == 2  # the definition and the one asking first
 
 
 def test_update_repo_is_one_constant_in_owner_slash_name_form():

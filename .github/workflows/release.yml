@@ -33,9 +33,9 @@ jobs:
     outputs:
       versao: ${{ steps.versao.outputs.versao }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           python-version: "3.13"
           enable-cache: true
@@ -60,14 +60,13 @@ jobs:
       - name: Preparar o ambiente
         run: uv sync --frozen
 
-      - name: Testes (ruff, pytest)
+      # The same full check as the "Verificação" flow: ruff, format, pytest with the minimum
+      # coverage (about 15 minutes on Windows). Only a manual run, which never publishes, may skip.
+      - name: Verificação completa do projeto
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.pular_testes) }}
-        run: |
-          uv run --frozen ruff check .
-          uv run --frozen ruff format --check .
-          uv run --frozen python -m pytest -q tests/test_update.py tests/test_f27_launcher.py tests/test_launcher.py tests/test_packaging.py tests/test_preview.py tests/test_crop_tool.py
+        run: uv run --frozen python -m harness verify
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.pular_testes) }}
         with:
           node-version: "22"
@@ -96,7 +95,7 @@ jobs:
           )
           $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
           if (-not $iscc) {
-            choco install innosetup --yes --no-progress
+            choco install innosetup --version=6.7.1 --yes --no-progress
             if ($LASTEXITCODE -ne 0) { throw "Não consegui instalar o Inno Setup" }
             $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
           }
@@ -144,7 +143,7 @@ jobs:
           Start-Sleep -Seconds 3
           if (Test-Path "$app\Fotolote.exe") { throw "Fotolote.exe continuou instalado" }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: instalador
           path: |
@@ -155,19 +154,60 @@ jobs:
   publicar:
     name: Publicar a Release
     needs: instalador
-    if: ${{ github.ref_type == 'tag' }}
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
     permissions:
       contents: write
+      actions: read
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.instalador.outputs.versao }}
       TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
 
-      - uses: actions/download-artifact@v4
+      - name: Conferir que o commit da etiqueta está no main
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::O commit desta etiqueta não está no main. Nada foi publicado."
+            exit 1
+          fi
+
+      - name: Exigir a Verificação verde do mesmo commit
+        run: |
+          # The "Verificação" flow (ci.yml) of this very commit must have ended in success on
+          # every platform (one run, all matrix jobs). Wait for it up to about 30 minutes.
+          for attempt in $(seq 1 60); do
+            runs="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --event push \
+              --commit "$GITHUB_SHA" --json status,conclusion --limit 20)"
+            green="$(jq '[.[] | select(.status == "completed" and .conclusion == "success")] | length' <<<"$runs")"
+            waiting="$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")"
+            total="$(jq 'length' <<<"$runs")"
+            if [ "$green" -gt 0 ]; then
+              echo "Verificação verde para $GITHUB_SHA"
+              exit 0
+            fi
+            if [ "$waiting" -eq 0 ] && { [ "$total" -gt 0 ] || [ "$attempt" -ge 3 ]; }; then
+              break
+            fi
+            echo "Esperando a Verificação do commit $GITHUB_SHA (tentativa $attempt)..."
+            sleep 30
+          done
+          echo "::error::Não há Verificação verde (ci.yml) para o commit $GITHUB_SHA. Nada foi publicado."
+          exit 1
+
+      - name: Recusar etiqueta que já tem Release
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::A etiqueta $TAG já tem uma Release. Nunca se sobrescreve: use um número novo."
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: instalador
           path: instalador

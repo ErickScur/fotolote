@@ -19,6 +19,8 @@ LOCK_NAME = "fotolote.lock"
 MUTEX_NAME = "FotoloteInstanceMutex"  # also read by the installer to know the program is open
 LOCK_WAIT_SECONDS = 10.0  # a second double click waits this long for a starting instance
 LOCK_FRESH_SECONDS = 30.0  # an older lock of a silent process is not trusted (pid reuse)
+IDLE_SECONDS = 600.0  # default browser only: leave when the page has been silent this long
+IDLE_POLL_SECONDS = 15.0
 _AUTO = object()
 EDGE_SUFFIX = os.path.join("Microsoft", "Edge", "Application", "msedge.exe")
 START_ERROR_TEXT = (
@@ -220,9 +222,36 @@ def _stale_or_alive(
 
 def _is_fresh(lock_path):
     try:
-        return time.time() - Path(lock_path).stat().st_mtime < LOCK_FRESH_SECONDS
+        return 0 <= time.time() - Path(lock_path).stat().st_mtime < LOCK_FRESH_SECONDS
     except OSError:
         return False
+
+
+def _hard_exit(code):  # pragma: no cover - ends the real process
+    logging.shutdown()
+    os._exit(code)
+
+
+def _watch_idle(server, idle_seconds, poll, done, clock=time.monotonic):
+    """Stop the server when the page has not asked anything for `idle_seconds`.
+
+    Without Edge the window is a plain browser tab the program cannot see closing; the page asks
+    /api/update every 30 s while open, so silence means it is gone. Never while work is running.
+    """
+    while not done.wait(poll):
+        if clock() - server.last_page_seen < idle_seconds:
+            continue
+        if server.busy_reason() is None:
+            LOG.info("Página fechada: encerrando o programa")
+            server.shutdown()
+            return
+
+
+def _start_idle_watch(server, idle_seconds, poll, done):
+    server.last_page_seen = time.monotonic()
+    threading.Thread(
+        target=_watch_idle, args=(server, idle_seconds, poll, done), daemon=True
+    ).start()
 
 
 def _show_in_default_browser(url, open_browser, message_box):
@@ -256,13 +285,13 @@ def _open_window(
     command = browser_command(url, platform, find_edge(env, edge_exists), paths["profile"])
     if command is None:
         _show_in_default_browser(url, open_browser, message_box)
-        return
+        return True
     try:
         process = popen(command)
     except Exception as exc:  # noqa: BLE001 - Edge missing or blocked: use the default browser
         LOG.error("Edge não abriu (%s)", type(exc).__name__)
         _show_in_default_browser(url, open_browser, message_box)
-        return
+        return True
 
     def watch():
         started = time.monotonic()
@@ -275,9 +304,16 @@ def _open_window(
             server.shutdown()
 
     threading.Thread(target=watch, daemon=True).start()
+    return False  # Edge window: closing it ends the program
 
 
-def _start_updater(server, paths, transport):
+def _leave(server, leaving):
+    """The installer is running: end this process, for real, once it has closed cleanly."""
+    leaving.set()
+    threading.Thread(target=server.shutdown, daemon=True).start()
+
+
+def _start_updater(server, paths, transport, leaving):
     """Wire the update check; only an installed (frozen) program ever uses the network."""
     try:
         if transport is _AUTO:
@@ -287,7 +323,7 @@ def _start_updater(server, paths, transport):
             __version__,
             transport=transport,
             busy=server.busy_reason,
-            stop=lambda: threading.Thread(target=server.shutdown, daemon=True).start(),
+            stop=lambda: _leave(server, leaving),
         )
         server.updater = updater
         updater.start_check()
@@ -310,6 +346,9 @@ def main(
     edge_exists=os.path.exists,
     edge_min_seconds=2.0,
     update_transport=_AUTO,
+    hard_exit=_hard_exit,
+    idle_seconds=IDLE_SECONDS,
+    idle_poll=IDLE_POLL_SECONDS,
 ):
     parser = argparse.ArgumentParser(prog="fotolote.launcher")
     parser.add_argument("--port", type=int, default=0)
@@ -332,6 +371,8 @@ def main(
     server = None
     url = None
     owns_lock = False
+    leaving = threading.Event()  # set once the installer was launched
+    done = threading.Event()  # set when this run ends: stops the idle watcher
     try:
         for key in ("logs", "diagnostics", "cache"):
             paths[key].mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -366,9 +407,9 @@ def main(
                 raise OSError("lock busy")
         owns_lock = True
         take_instance_mutex(platform)
-        _start_updater(server, paths, update_transport)
+        _start_updater(server, paths, update_transport, leaving)
         if not args.no_browser:
-            _open_window(
+            default_browser = _open_window(
                 url,
                 platform,
                 env,
@@ -380,6 +421,8 @@ def main(
                 server,
                 message_box,
             )
+            if default_browser:
+                _start_idle_watch(server, idle_seconds, idle_poll, done)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
@@ -393,10 +436,13 @@ def main(
             LOG.error("Aviso de erro não exibido (%s)", type(exc).__name__)
         return 1
     finally:
+        done.set()
         if server is not None:
             server.server_close()
         if owns_lock:
             release_lock(paths["lock"], url)
+        if leaving.is_set():
+            hard_exit(0)  # no leftover thread may hold the process open under the installer
 
 
 if __name__ == "__main__":

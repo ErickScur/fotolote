@@ -172,6 +172,16 @@ def test_old_lock_with_reused_pid_is_removed(tmp_path):
     assert not lock.exists()
 
 
+def test_lock_from_the_future_is_not_fresh(tmp_path):
+    lock = lock_with(tmp_path, dead_url(), pid=4242)
+    assert launcher._is_fresh(lock)
+    future = lock.stat().st_mtime + 3600
+    os.utime(lock, (future, future))
+    assert not launcher._is_fresh(lock)
+    assert launcher._stale_or_alive(lock, lambda u: False, pid_running=lambda p: True) is None
+    assert not lock.exists()
+
+
 def test_stale_lock_is_not_removed_if_someone_replaced_it(tmp_path):
     lock = lock_with(tmp_path, dead_url(), pid=1)
     seen = launcher.read_lock(lock)
@@ -359,3 +369,163 @@ def test_without_transport_and_from_source_no_network_is_ever_used(tmp_path):
     stop_via_api(opened.urls[0])
     thread.join(15)
     assert result["code"] == 0
+
+
+# ------------------------------------------------------------------ leaving after the update
+
+
+def test_after_the_installer_starts_the_process_ends_for_real_once_clean(tmp_path):
+    seen = []
+    exits = []
+    opened = Recorder()
+    lock = tmp_path / "h" / launcher.LOCK_NAME
+
+    def make_server(*args, **kwargs):
+        server = web.create_server(*args, **kwargs)
+        seen.append(server)
+        return server
+
+    def hard_exit(code):
+        exits.append((code, lock.exists()))  # the lock must be gone before the hard exit
+
+    thread, result = run_main_in_thread(
+        [], env={"FOTOLOTE_HOME": str(tmp_path / "h")}, platform="linux", open_browser=opened,
+        logging_setup=noop_logging, create_server=make_server, hard_exit=hard_exit,
+    )  # fmt: skip
+    assert opened.event.wait(15)
+    seen[0].updater._stop()  # what the updater does after starting the installer
+    thread.join(15)
+    assert result["code"] == 0 and exits == [(0, False)]
+
+
+def test_a_normal_exit_does_not_hard_exit(tmp_path):
+    exits = []
+    opened = Recorder()
+    thread, result = run_main_in_thread(
+        [], env={"FOTOLOTE_HOME": str(tmp_path / "h")}, platform="linux", open_browser=opened,
+        logging_setup=noop_logging, hard_exit=exits.append,
+    )  # fmt: skip
+    assert opened.event.wait(15)
+    stop_via_api(opened.urls[0])
+    thread.join(15)
+    assert result["code"] == 0 and exits == []
+
+
+# ------------------------------------------------------------------ no Edge: leave when the page is gone
+
+
+class FakeServer:
+    def __init__(self, seen=0.0, busy=None):
+        self.last_page_seen = seen
+        self.busy = busy
+        self.stopped = 0
+
+    def busy_reason(self):
+        return self.busy
+
+    def shutdown(self):
+        self.stopped += 1
+
+
+def test_idle_watch_stops_the_server_after_the_page_goes_quiet():
+    import threading
+
+    clock = [0.0]
+    server = FakeServer()
+    done = threading.Event()
+
+    class Tick:
+        """`done.wait(poll)` stand-in: advances the clock a poll at a time."""
+
+        def wait(self, poll):
+            clock[0] += poll
+            return False
+
+    launcher._watch_idle(server, 100, 10, Tick(), lambda: clock[0])
+    assert server.stopped == 1 and 100 <= clock[0] <= 110 and not done.is_set()
+
+
+def test_idle_watch_keeps_serving_while_the_page_asks_or_work_runs():
+    clock = [0.0]
+    server = FakeServer(busy="Há gravação em andamento.")
+    ticks = [0]
+
+    class Tick:
+        def wait(self, poll):
+            ticks[0] += 1
+            clock[0] += poll
+            if ticks[0] == 5:
+                server.last_page_seen = clock[0]  # the page asked again
+            return ticks[0] >= 40  # test ends the loop
+
+    launcher._watch_idle(server, 100, 10, Tick(), lambda: clock[0])
+    assert server.stopped == 0  # busy for the whole time: never stopped
+
+
+def test_idle_watch_is_not_fooled_by_a_recent_request():
+    clock = [0.0]
+    server = FakeServer()
+    ticks = [0]
+
+    class Tick:
+        def wait(self, poll):
+            ticks[0] += 1
+            clock[0] += poll
+            server.last_page_seen = clock[0]  # a request every poll
+            return ticks[0] >= 30
+
+    launcher._watch_idle(server, 100, 10, Tick(), lambda: clock[0])
+    assert server.stopped == 0
+
+
+def test_default_browser_mode_ends_by_itself_when_nobody_asks(tmp_path):
+    opened = Recorder()
+    thread, result = run_main_in_thread(
+        [], env={"FOTOLOTE_HOME": str(tmp_path / "h")}, platform="linux", open_browser=opened,
+        logging_setup=noop_logging, idle_seconds=0.3, idle_poll=0.05,
+    )  # fmt: skip
+    thread.join(15)
+    assert opened.event.is_set() and result["code"] == 0 and not thread.is_alive()
+
+
+def test_update_requests_count_as_the_page_still_being_there(tmp_path):
+    import time
+    import urllib.request
+
+    opened = Recorder()
+    thread, result = run_main_in_thread(
+        [], env={"FOTOLOTE_HOME": str(tmp_path / "h")}, platform="linux", open_browser=opened,
+        logging_setup=noop_logging, idle_seconds=1.0, idle_poll=0.05,
+    )  # fmt: skip
+    assert opened.event.wait(15)
+    base, _, token = opened.urls[0].partition("/?token=")
+    request = urllib.request.Request(f"{base}/api/update", headers={"X-Fotolote-Token": token})
+    end = time.monotonic() + 2.5
+    while time.monotonic() < end and thread.is_alive():
+        urllib.request.urlopen(request, timeout=10).read()
+        time.sleep(0.2)
+    assert thread.is_alive()  # kept alive past the idle limit by the page's own requests
+    thread.join(15)  # then it goes quiet and the program ends
+    assert not thread.is_alive() and result["code"] == 0
+
+
+def test_no_browser_mode_and_edge_mode_never_start_the_idle_watch(tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(launcher, "_start_idle_watch", lambda *a, **k: started.append(a))
+    run_main_in_thread(
+        ["--no-browser"], env={"FOTOLOTE_HOME": str(tmp_path / "a")}, platform="linux",
+        logging_setup=noop_logging,
+    )  # fmt: skip
+    import time
+
+    time.sleep(0.5)
+    assert started == []
+    # a launch where Edge opens: the window itself ends the program, no idle limit
+    opened = Recorder()
+    run_main_in_thread(
+        [], env={"LOCALAPPDATA": str(tmp_path / "b")}, platform="win32",
+        popen=lambda command: type("P", (), {"wait": lambda self: time.sleep(60)})(),
+        edge_exists=lambda p: True, open_browser=opened, logging_setup=noop_logging,
+    )  # fmt: skip
+    time.sleep(0.8)
+    assert started == []
