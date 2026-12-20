@@ -2,8 +2,10 @@ import hashlib
 import html.parser
 import io
 import json
+import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 import urllib.error
@@ -1798,24 +1800,37 @@ def multi_body(*lines, **extra):
 
 
 def test_f13_parse_accepts_old_and_new_forms_and_names_the_four_profiles():
-    old = web.parse_export_options({"destino": "/tmp/a", "perfil": "banlek", "impressao": True})
+    tmp = "C:\\tmp" if sys.platform == "win32" else "/tmp"  # absolute on each system
+    sep = os.sep
+    old = web.parse_export_options(
+        {"destino": tmp + sep + "a", "perfil": "banlek", "impressao": True}
+    )
     assert old["multi"] is False and len(old["lines"]) == 1
-    assert (old["dest"], old["profile"], old["color_space"]) == ("/tmp/a", "banlek", "adobe_rgb")
+    assert (old["dest"], old["profile"], old["color_space"]) == (
+        tmp + sep + "a",
+        "banlek",
+        "adobe_rgb",
+    )
     new = web.parse_export_options(
-        {"destinos": [{"destino": "/tmp/a"}, {"destino": "/tmp/b", "perfil": "prova"}]}
+        {
+            "destinos": [
+                {"destino": tmp + sep + "a"},
+                {"destino": tmp + sep + "b", "perfil": "prova"},
+            ]
+        }
     )
     assert new["multi"] is True
     assert [line["profile"] for line in new["lines"]] == ["pen_drive", "prova"]
     with pytest.raises(export.ExportError) as caught:
-        web.parse_export_options({"destino": "/tmp/a", "perfil": "xis"})
+        web.parse_export_options({"destino": tmp + sep + "a", "perfil": "xis"})
     for label in ("Pen Drive", "Banlek", "Prova com marca", "Impressão"):
         assert label in str(caught.value)
     for bad in (
         {"destinos": []},
-        {"destinos": [{"destino": f"/tmp/{i}"} for i in range(5)]},
+        {"destinos": [{"destino": f"{tmp}{sep}{i}"} for i in range(5)]},
         {"destinos": "x"},
         {"destinos": ["x"]},
-        {"destinos": [{"destino": "/tmp/a", "perfil": "prova", "impressao": True}]},
+        {"destinos": [{"destino": tmp + sep + "a", "perfil": "prova", "impressao": True}]},
     ):
         with pytest.raises(export.ExportError):
             web.parse_export_options(bad)
