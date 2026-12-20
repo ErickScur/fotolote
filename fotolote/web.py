@@ -1,0 +1,1861 @@
+"""Local loopback-only HTTP review server (`127.0.0.1`) with per-process token protection."""
+
+import argparse
+import http.cookies
+import json
+import math
+import os
+import re
+import secrets
+import sqlite3
+import sys
+import threading
+import time
+import unicodedata
+import webbrowser
+from contextlib import suppress
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from . import (
+    alerts,
+    archive,
+    export,
+    folderpicker,
+    frozen,
+    geometry,
+    power,
+    presets,
+    preview,
+    session,
+    update,
+)
+from . import queue as fila
+
+STATIC_DIR = frozen.static_dir()
+ALLOWED_HOST_NAMES = {"127.0.0.1", "localhost"}
+COOKIE_NAME = "fotolote_local"
+HANDLED_API_ERRORS = (ValueError, FileNotFoundError, OSError, sqlite3.Error)
+
+
+EXPORT_THREAD_PREFIX = "fotolote-export"
+EXPORT_JOIN_SECONDS = 20.0
+EXPORT_GENERIC_ERROR = (
+    "A gravação foi interrompida por um problema inesperado. "
+    "Confira o destino e clique em Continuar para tentar de novo."
+)
+EXPORT_NO_SPACE = (
+    "Não há espaço livre suficiente no destino para esta gravação. "
+    "Libere espaço ou escolha outro destino."
+)
+EXPORT_NO_APPROVED = "Não há fotos para gravar: todas ficaram de fora ou não puderam ser lidas."
+PAUSE_TEXTS = {
+    export.PAUSE_FULL: "O disco está cheio. Libere espaço e clique em Continuar.",
+    export.PAUSE_GONE: (
+        "Não encontrei o destino. Reconecte o pen drive ou o disco e clique em Continuar."
+    ),
+    export.PAUSE_USER: "Gravação pausada. Clique em Continuar quando quiser.",
+    export.PAUSE_LEASE: "Outra janela do programa assumiu esta gravação. Clique em Continuar para retomar.",
+}
+PAUSE_INTERRUPTED = (
+    "A gravação foi interrompida antes de terminar. Clique em Continuar para seguir de onde parou."
+)
+INTERNAL_REASONS = {export.RESERVING, export.RESERVED}
+FAILURE_FALLBACK = "não foi possível gravar esta foto"
+
+
+class ExportBusy(Exception):
+    """Request conflicts with the current export state (HTTP 409); message is user-facing."""
+
+
+def format_bytes(count):
+    """Human-readable size in Brazilian Portuguese (decimal comma)."""
+    value, unit = float(max(0, int(count))), 0
+    units = ("B", "KB", "MB", "GB", "TB")
+    while value >= 1024 and unit < len(units) - 1:
+        value /= 1024
+        unit += 1
+    if unit == 0:
+        return f"{int(value)} B"
+    text = f"{value:.1f}" if value < 10 else f"{value:.0f}"
+    return f"{text.replace('.', ',')} {units[unit]}"
+
+
+BUSY_RECORDING_TEXT = "Há uma gravação em andamento. Espere terminar e tente de novo."
+BUSY_QUEUE_TEXT = (
+    "Há ensaios na fila de gravação. Espere a fila terminar ou tire o ensaio dela e tente de novo."
+)
+ARCHIVE_GENERIC_TEXT = "Não consegui concluir esta operação. Confira a pasta e tente de novo."
+FOLDER_TEXT = "Informe o caminho completo da pasta."
+UNEXPECTED = (TypeError, AttributeError, KeyError)
+
+PROFILE_CHOICES = "Escolha Pen Drive, Banlek, Prova com marca ou Impressão."
+PASSAGE_LIMIT = f"Escolha de 1 a {export.MAX_DESTINATIONS} destinos para a gravação."
+SUMMARY_KEYS = ("total", "exportadas", "a_exportar", "pendentes", "falhas", "versoes_anteriores")
+# L05 (F24 + F25): overview, selection, approve the ready ones, autosave, thumbnail, alerts
+L05_ROUTE = re.compile(
+    r"/api/sessions/([A-Za-z0-9_]+)/(overview|approve-ready|left-out|retry-read|"
+    r"selection/(?:preview-apply|apply)|"
+    r"photos/([A-Za-z0-9_]+)/(thumb|autosave|retry-read|alerts(?:/(?:fix|dismiss|restore))?))"
+)
+THUMB_SITES = ("same-origin", "none")  # Sec-Fetch-Site values a thumbnail is served to
+THUMB_FAILED_TEXT = "Não consegui montar a miniatura desta foto."
+L05_THUMB_ROUTE = re.compile(r"/api/sessions/[A-Za-z0-9_]+/photos/[A-Za-z0-9_]+/thumb")
+
+
+def _parse_line(raw):
+    dest = raw.get("destino")
+    if not isinstance(dest, str) or not dest.strip():
+        raise export.ExportError("Informe a pasta onde as fotos prontas serão gravadas.")
+    if any(unicodedata.category(c) == "Cc" for c in dest):
+        raise export.ExportError("Destino inválido: o caminho tem caracteres não permitidos.")
+    dest = os.path.expanduser(dest.strip())
+    if not os.path.isabs(dest):
+        raise export.ExportError("Informe o caminho completo da pasta de destino.")
+    profile = raw.get("perfil", "pen_drive")
+    if not isinstance(profile, str) or profile not in export.PROFILES:
+        raise export.ExportError(PROFILE_CHOICES)
+    printing = raw.get("impressao", False)
+    if not isinstance(printing, bool):
+        raise export.ExportError("A opção de impressão em laboratório é inválida.")
+    if printing and profile == export.PROVA:
+        raise export.ExportError(export.PROVA_SRGB)
+    return {"dest": dest, "profile": profile, "color_space": "adobe_rgb" if printing else "srgb"}
+
+
+def parse_export_options(payload):
+    """Validate the request body (old single form or new `destinos` list).
+
+    Returns {"lines": [{"dest", "profile", "color_space"}], "multi": bool, "copyright",
+    "creator"} plus the old flat keys (`dest`, `profile`, `color_space`) of the first line.
+    Every refusal is an ExportError with a plain message.
+    """
+    if "destinos" in payload:
+        raw_lines = payload["destinos"]
+        if not isinstance(raw_lines, list) or not 1 <= len(raw_lines) <= export.MAX_DESTINATIONS:
+            raise export.ExportError(PASSAGE_LIMIT)
+        if not all(isinstance(raw, dict) for raw in raw_lines):
+            raise export.ExportError("Uma das linhas de destino está inválida.")
+        lines, multi = [_parse_line(raw) for raw in raw_lines], True
+    else:
+        lines, multi = [_parse_line(payload)], False
+    texts = {}
+    for key in ("copyright", "creator"):
+        value = payload.get(key)
+        if value is not None and not isinstance(value, str):
+            raise export.ExportError("O texto informado é inválido.")
+        texts[key] = value
+    return {**lines[0], "lines": lines, "multi": multi, **texts}
+
+
+def estimate_text(photos, approved, needed, free, fits):
+    if approved == 0:
+        return "Nenhuma foto para gravar: todas ficaram de fora ou não puderam ser lidas."
+    if photos == 0:
+        return "Todas as fotos já estão gravadas neste destino."
+    count = f"{photos} foto" if photos == 1 else f"{photos} fotos"
+    if not fits:
+        return (
+            f"Não há espaço suficiente: são necessários cerca de {format_bytes(needed)} "
+            f"e há só {format_bytes(free)} livres. Libere espaço ou escolha outro destino."
+        )
+    verb = "Será gravada" if photos == 1 else "Serão gravadas"
+    return f"{verb} {count}, cerca de {format_bytes(needed)}. Há {format_bytes(free)} livres."
+
+
+def _row_text(row, approved):
+    if row["error"]:
+        return row["error"]
+    if not row["fits"] and row["bytes_estimated"] <= row["bytes_free"]:
+        return (
+            "Este destino divide o disco com outro destino e, somados, precisam de mais "
+            f"espaço do que os {format_bytes(row['bytes_free'])} livres. "
+            "Libere espaço ou escolha outro disco."
+        )
+    return estimate_text(
+        row["photos"], approved, row["bytes_estimated"], row["bytes_free"], row["fits"]
+    )
+
+
+def _plural_pt(count, singular, plural):
+    return f"{count} {singular if count == 1 else plural}"
+
+
+def _label(profile):
+    return export.PROFILES[profile]["label"]
+
+
+def _empty_estimate(text):
+    return {
+        "fotos": 0,
+        "aprovadas": 0,
+        "bytes_estimados": 0,
+        "bytes_livres": 0,
+        "cabe": False,
+        "texto": text,
+        "erro": text,
+        "destinos": [],
+    }
+
+
+class _Run:
+    def __init__(self, base_batch=0, batch_id=None, lines=()):
+        self.control = export.ExportControl()
+        self.thread = None
+        self.message = None
+        self.base_batch = base_batch  # newest pass number before this run started
+        self.batch_id = batch_id  # set when resuming a pass that already exists
+        self.lines = list(lines)
+
+
+class ExportManager:
+    """Runs at most one export pass per session in a background thread; state lives in SQLite."""
+
+    def __init__(self, render=None, disk_usage=None, join_seconds=EXPORT_JOIN_SECONDS):
+        self.render = render
+        self.disk_usage = disk_usage
+        self.join_seconds = join_seconds
+        self.diagnostics = {}  # session id -> exception type name only (for the diagnostic pack)
+        self._lock = threading.Lock()
+        self._runs = {}
+        self._closing = False
+
+    # -- checks shared by estimate / start / resume
+    def _estimate(self, rev, opts):
+        result = export.estimate(
+            rev,
+            opts["dest"],
+            profile=opts["profile"],
+            color_space=opts["color_space"],
+            copyright=opts["copyright"],
+            creator=opts["creator"],
+            disk_usage=self.disk_usage,
+        )
+        approved = len(export.build_plan(rev)["items"])
+        return result, approved
+
+    def _estimate_many(self, rev, opts):
+        result = export.estimate_multi(
+            rev,
+            opts["lines"],
+            copyright=opts["copyright"],
+            creator=opts["creator"],
+            disk_usage=self.disk_usage,
+        )
+        return result, len(export.build_plan(rev)["items"])
+
+    def estimate(self, rev, opts):
+        if opts["multi"]:
+            return self._estimate_response_many(rev, opts)
+        result, approved = self._estimate(rev, opts)
+        text = estimate_text(
+            result["photos"],
+            approved,
+            result["bytes_estimated"],
+            result["bytes_free"],
+            result["fits"],
+        )
+        row = {
+            "destino": opts["dest"],
+            "perfil": opts["profile"],
+            "rotulo": _label(opts["profile"]),
+            "bytes_estimados": result["bytes_estimated"],
+            "bytes_livres": result["bytes_free"],
+            "cabe": result["fits"],
+            "texto": text,
+            "erro": None,
+        }
+        return {
+            "fotos": result["photos"],
+            "aprovadas": approved,
+            "bytes_estimados": result["bytes_estimated"],
+            "bytes_livres": result["bytes_free"],
+            "cabe": result["fits"],
+            "texto": text,
+            "destinos": [row],
+        }
+
+    def _estimate_response_many(self, rev, opts):
+        result, approved = self._estimate_many(rev, opts)
+        rows = []
+        for row, line in zip(result["destinos"], opts["lines"], strict=True):
+            rows.append(
+                {
+                    "destino": row["dest"],
+                    "perfil": line["profile"],
+                    "rotulo": _label(line["profile"]),
+                    "bytes_estimados": row["bytes_estimated"],
+                    "bytes_livres": row["bytes_free"],
+                    "cabe": row["fits"],
+                    "texto": _row_text(row, approved),
+                    "erro": row["error"],
+                }
+            )
+        needed = result["bytes_estimated"]
+        if result["error"]:
+            text = result["error"]
+        elif approved == 0:
+            text = estimate_text(0, 0, 0, 0, True)
+        elif result["photos"] == 0:
+            text = "Todas as fotos já estão gravadas nestes destinos."
+        elif not result["fits"]:
+            text = next(r["texto"] for r in rows if not r["cabe"])
+        else:
+            count = _plural_pt(result["photos"], "foto", "fotos")
+            places = _plural_pt(len(rows), "destino", "destinos")
+            verb = "Será gravada" if result["photos"] == 1 else "Serão gravadas"
+            text = f"{verb} {count} em {places}, cerca de {format_bytes(needed)} no total."
+        response = {
+            "fotos": result["photos"],
+            "aprovadas": approved,
+            "bytes_estimados": needed,
+            "bytes_livres": min((r["bytes_livres"] for r in rows), default=0),
+            "cabe": result["fits"],
+            "texto": text,
+            "destinos": rows,
+        }
+        if result["error"]:
+            response["erro"] = result["error"]
+        return response
+
+    def _check(self, rev, opts):
+        if opts["multi"] or len(opts["lines"]) > 1:
+            result, approved = self._estimate_many(rev, opts)
+            if approved == 0:
+                raise export.ExportError(EXPORT_NO_APPROVED)
+            if result["error"]:
+                raise export.ExportError(result["error"])
+            if any(row["photos"] and not row["fits"] for row in result["destinos"]):
+                raise export.ExportError(EXPORT_NO_SPACE)
+            return
+        result, approved = self._estimate(rev, opts)
+        if approved == 0:
+            raise export.ExportError(EXPORT_NO_APPROVED)
+        if result["photos"] and not result["fits"]:
+            raise export.ExportError(EXPORT_NO_SPACE)
+
+    # -- lifecycle
+    def _is_alive(self, run):
+        return run is not None and run.thread is not None and run.thread.is_alive()
+
+    def _refuse_if_lease_alive(self, rev, resuming=False):
+        wait = export.busy_wait_seconds(rev)
+        if wait > 0:
+            ending = "clique em Continuar" if resuming else "tente de novo"
+            raise ExportBusy(
+                "A gravação anterior foi interrompida há pouco. "
+                f"Aguarde cerca de {wait} segundos e {ending}."
+            )
+
+    def _launch(self, rev, lines, texts, *, resuming=False, batch_id=None):
+        sid = rev.session_id
+        with self._lock:
+            if self._closing:
+                raise ExportBusy("O programa está sendo fechado.")
+            if self._is_alive(self._runs.get(sid)):
+                raise ExportBusy("Já há uma gravação em andamento para esta sessão.")
+            self._refuse_if_lease_alive(rev, resuming)
+            run = _Run(rev.export_new_batch() - 1, batch_id, lines)
+            run.thread = threading.Thread(
+                target=self._work,
+                args=(rev, run, lines, texts, resuming),
+                name=f"{EXPORT_THREAD_PREFIX}-{sid}",
+            )
+            self._runs[sid] = run
+            run.thread.start()
+
+    def _work(self, rev, run, lines, texts, resuming):
+        try:
+            if len(lines) == 1 and not resuming:
+                line = lines[0]
+                export.run_export(
+                    rev,
+                    line["dest"],
+                    profile=line["profile"],
+                    color_space=line["color_space"],
+                    control=run.control,
+                    render=self.render,
+                    disk_usage=self.disk_usage,
+                    **texts,
+                )
+            else:
+                export.run_export_multi(
+                    rev,
+                    lines,
+                    control=run.control,
+                    render=self.render,
+                    disk_usage=self.disk_usage,
+                    **texts,
+                )
+        except export.ExportError as exc:
+            run.message = str(exc)  # includes BUSY_MESSAGE when another process holds the session
+        except Exception as exc:  # noqa: BLE001 - never expose paths or tracebacks
+            run.message = EXPORT_GENERIC_ERROR
+            self.diagnostics[rev.session_id] = type(exc).__name__
+
+    def start(self, rev, opts):
+        self._check(rev, opts)
+        texts = {"copyright": opts["copyright"], "creator": opts["creator"]}
+        self._launch(rev, opts["lines"], texts)
+        return self.status(rev, started=True)
+
+    def pause(self, rev):
+        with self._lock:
+            run = self._runs.get(rev.session_id)
+            if not self._is_alive(run):
+                raise ExportBusy("Não há gravação em andamento para pausar.")
+            run.control.pause()
+        return self.status(rev)
+
+    def resume(self, rev):
+        with self._lock:
+            if self._is_alive(self._runs.get(rev.session_id)):
+                raise ExportBusy("A gravação ainda está em andamento.")
+        jobs = [j for j in rev.export_batch_jobs() if j["state"] in {"pausada", "em_andamento"}]
+        if not jobs:
+            raise ExportBusy("Não há gravação pausada para continuar.")
+        lines = [
+            {
+                "dest": job["destination"],
+                "profile": job["profile"],
+                "color_space": job["color_space"],
+                "job_id": job["id"],
+                "batch_id": job["batch_id"],
+                "batch_pos": job["batch_pos"],
+            }
+            for job in jobs
+        ]
+        opts = {
+            "lines": lines,
+            "multi": True,
+            "copyright": jobs[0]["copyright"],
+            "creator": jobs[0]["creator"],
+        }
+        self._check(rev, opts)
+        self._launch(rev, lines, {}, resuming=True, batch_id=jobs[0]["batch_id"])
+        return self.status(rev, started=True)
+
+    def cancel(self, rev):
+        with self._lock:
+            run = self._runs.get(rev.session_id)
+            if self._is_alive(run):
+                run.control.cancel()
+            else:
+                jobs = [
+                    j for j in rev.export_batch_jobs() if j["state"] in {"pausada", "em_andamento"}
+                ]
+                if not jobs:
+                    raise ExportBusy("Não há gravação para cancelar.")
+                for job in jobs:
+                    rev.export_set_job_state(job["id"], "cancelada", None)
+        return self.status(rev)
+
+    def shutdown(self, timeout=None):
+        """Ask running exports to pause and wait; returns session ids whose thread is still alive."""
+        timeout = self.join_seconds if timeout is None else timeout
+        with self._lock:
+            self._closing = True
+            running = []
+            for sid, run in self._runs.items():
+                if self._is_alive(run):
+                    run.control.pause()  # resumable: the job ends as paused, never cancelled
+                    running.append((sid, run.thread))
+        deadline = time.monotonic() + timeout
+        for _sid, thread in running:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        return {sid for sid, thread in running if thread.is_alive()}
+
+    # -- reporting
+    def _failures(self, rev, job):
+        params = (job["profile"], job["color_space"], job["copyright"], job["creator"])
+        _, rows = rev.export_plan_rows()
+        current = {
+            row["id"]: export.item_key(
+                row["sha256"], row["current_revision_id"], export.ENGINE_VERSION, *params
+            )
+            for row in rows
+            if row["readable"] and row["approval_status"] != "review"
+        }
+        failures = []
+        label = _label(job["profile"])
+        for item in export.list_items(rev, job["id"]):
+            if item["state"] != "falha" or current.get(item["source_id"]) != item["item_key"]:
+                continue
+            reason = item["reason"] or ""
+            if reason in INTERNAL_REASONS or reason.startswith("erro inesperado"):
+                reason = FAILURE_FALLBACK
+            failures.append(
+                {
+                    "nome": item["output_name"],
+                    "motivo": (reason or FAILURE_FALLBACK)[:1].upper()
+                    + (reason or FAILURE_FALLBACK)[1:],
+                    "rotulo": label,
+                }
+            )
+        return failures
+
+    @staticmethod
+    def _resume_dict(summary):
+        return {
+            "total": summary["total"],
+            "exportadas": summary["exported"],
+            "a_exportar": summary["to_export"],
+            "pendentes": summary["pending"],
+            "falhas": summary["failed"],
+            "versoes_anteriores": summary.get("obsolete", 0),
+            "na_pasta_texto": summary.get("left_behind_text", ""),
+            "texto": summary["text"],
+        }
+
+    def _destination_row(self, rev, job, alive):
+        estado, reason = job["state"], None
+        if estado in {"em_andamento", "pausada"} and (estado == "pausada" or not alive):
+            estado = "pausada"
+            reason = PAUSE_TEXTS.get(job["pause_reason"], PAUSE_INTERRUPTED)
+        elif estado not in {"em_andamento", "concluida", "cancelada"}:
+            estado = "nenhuma"
+        return {
+            "job": job["id"],
+            "destino": job["destination"],
+            "perfil": job["profile"],
+            "rotulo": _label(job["profile"]),
+            "impressao": job["color_space"] == "adobe_rgb",
+            "estado": estado,
+            "motivo_pausa": reason,
+            "resumo": self._resume_dict(export.summarize(rev, job["id"])),
+            "falhas": self._failures(rev, job),
+        }
+
+    @staticmethod
+    def _placeholder_rows(run):
+        return [
+            {
+                "job": None,
+                "destino": line["dest"],
+                "perfil": line["profile"],
+                "rotulo": _label(line["profile"]),
+                "impressao": line["color_space"] == "adobe_rgb",
+                "estado": "em_andamento",
+                "motivo_pausa": None,
+                "resumo": None,
+                "falhas": [],
+            }
+            for line in run.lines
+        ]
+
+    @staticmethod
+    def _passage_text(rows, phase):
+        done = [r for r in rows if r["estado"] == "concluida"]
+        stopped = [r for r in rows if r["estado"] == "pausada"]
+        failed = sum(len(r["falhas"]) for r in rows)
+        if phase == "concluida":
+            text = f"Pronto! {_plural_pt(len(done), 'entrega gravada', 'entregas gravadas')}."
+            if failed:
+                text += f" {_plural_pt(failed, 'foto com falha', 'fotos com falha')}; veja abaixo."
+            return text
+        if phase == "pausada" and stopped:
+            text = f"{_plural_pt(len(done), 'entrega pronta', 'entregas prontas')}. "
+            verb = "parou" if len(stopped) == 1 else "pararam"
+            text += f"{_plural_pt(len(stopped), 'entrega', 'entregas')} {verb}. "
+            return text + (stopped[0]["motivo_pausa"] or PAUSE_INTERRUPTED)
+        exported = sum(r["resumo"]["exportadas"] for r in rows)
+        todo = sum(r["resumo"]["a_exportar"] for r in rows)
+        places = _plural_pt(len(rows), "destino", "destinos")
+        return f"{exported} de {exported + todo} fotos gravadas em {places}."
+
+    def status(self, rev, started=False):
+        with self._lock:
+            run = self._runs.get(rev.session_id)
+            alive = self._is_alive(run)
+        jobs = rev.export_batch_jobs()
+        pending_start = False
+        if alive and run is not None:
+            batch = jobs[0]["batch_id"] if jobs else None
+            ours = batch is not None and (batch > run.base_batch or batch == run.batch_id)
+            pending_start = not ours
+        elif started and not jobs:
+            pending_start = True
+        if pending_start and run is not None:
+            rows = self._placeholder_rows(run)
+        else:
+            rows = [self._destination_row(rev, job, alive or started) for job in jobs]
+        if alive or started:
+            phase = "em_andamento"
+        elif not rows:
+            phase = "nenhuma"
+        elif all(r["estado"] == "concluida" for r in rows):
+            phase = "concluida"
+        elif any(r["estado"] == "pausada" for r in rows):
+            phase = "pausada"
+        elif any(r["estado"] == "cancelada" for r in rows):
+            phase = "cancelada"
+        else:
+            phase = "nenhuma"
+        known = [r for r in rows if r["resumo"] is not None]
+        if len(known) <= 1:
+            summary = (
+                known[0]["resumo"]
+                if known
+                else self._resume_dict(export.summarize(rev, jobs[0]["id"] if jobs else None))
+            )
+        else:
+            summary = {
+                "total": known[0]["resumo"]["total"],
+                "exportadas": sum(r["resumo"]["exportadas"] for r in known),
+                "a_exportar": sum(r["resumo"]["a_exportar"] for r in known),
+                "pendentes": known[0]["resumo"]["pendentes"],
+                "falhas": sum(r["resumo"]["falhas"] for r in known),
+                "versoes_anteriores": sum(r["resumo"]["versoes_anteriores"] for r in known),
+                "na_pasta_texto": known[0]["resumo"].get("na_pasta_texto", ""),
+                "texto": self._passage_text(known, phase),
+            }
+        first = rows[0] if rows else None
+        pause_reason = next(
+            (r["motivo_pausa"] for r in rows if r["motivo_pausa"] and phase == "pausada"), None
+        )
+        return {
+            "estado": phase,
+            "pausando": bool(alive and run.control.pause_requested),
+            "espera_segundos": 0 if alive else export.busy_wait_seconds(rev),
+            "motivo_pausa": pause_reason,
+            "mensagem": run.message if run and not alive else None,
+            "job": first["job"] if first else None,
+            "destino": first["destino"] if first else None,
+            "perfil": first["perfil"] if first else None,
+            "impressao": bool(first and first["impressao"]),
+            "resumo": summary,
+            "falhas": [f for r in rows for f in r["falhas"]],
+            "destinos": rows,
+        }
+
+
+class FotoloteHTTPServer(ThreadingHTTPServer):
+    # The overview asks for dozens of thumbnails at once: the default backlog of 5 pending
+    # connections would refuse some of them while the others are being answered.
+    request_queue_size = 128
+
+    def __init__(
+        self,
+        server_address,
+        handler_cls,
+        *,
+        db_path,
+        cache_dir,
+        token,
+        detector=None,
+        export_render=None,
+        export_disk_usage=None,
+        export_join_seconds=EXPORT_JOIN_SECONDS,
+        folder_picker=None,
+        diagnostics_builder=None,
+        log_dir=None,
+        diagnostics_dir=None,
+        queue_options=None,
+    ):
+        super().__init__(server_address, handler_cls)
+        self.folder_picker = folder_picker or folderpicker.pick_folder
+        self.picker_lock = threading.Lock()
+        self.diagnostics_builder = diagnostics_builder
+        self.log_dir = None if log_dir is None else Path(log_dir)
+        self.exports = ExportManager(
+            render=export_render, disk_usage=export_disk_usage, join_seconds=export_join_seconds
+        )
+        self.db_path = Path(db_path).absolute()
+        self.cache_dir = Path(cache_dir).absolute()
+        self.diagnostics_dir = (
+            Path(diagnostics_dir) if diagnostics_dir else self.db_path.parent / "diagnosticos"
+        )
+        self.cache = preview.ProxyCache(cache_dir)
+        self.token = token
+        self.detector = alerts.YuNetFaceDetector() if detector is None else detector
+        self._lock = threading.RLock()
+        self._sessions = {}
+        self._latest_session_id = None
+        options = {
+            "render": export_render,
+            "disk_usage": export_disk_usage,
+            "cache_dir": self.cache_dir,
+            "keep_awake": power.KeepAwake(),
+            **(queue_options or {}),
+        }
+        self.queue_timeout = export_join_seconds
+        self.relinks = archive.RelinkManager(is_busy=self.busy_reason, cache_dir=self.cache_dir)
+        self.stacks = session.StackManager()
+        self.restores = archive.RestoreManager(self.open_new_session, cache_dir=self.cache_dir)
+        self.queue = fila.QueueRunner(fila.QueueStore(self.db_path), self.get_session, **options)
+        with suppress(Exception):  # a damaged queue never keeps the program from opening
+            self.queue.recover()
+
+    @property
+    def base_url(self):
+        return f"http://127.0.0.1:{self.server_port}"
+
+    def handle_error(self, request, client_address):
+        """Never print stack traces or local file paths to stderr on client/request errors."""
+        return
+
+    def get_session(self, session_id=None):
+        with self._lock:
+            target_id = session_id or self._latest_session_id
+            if target_id and target_id in self._sessions:
+                return self._sessions[target_id]
+            loaded = session.load_session(self.db_path, session_id, detector=self.detector)
+            if loaded.session_id in self._sessions:
+                loaded.close()
+                return self._sessions[loaded.session_id]
+            self._sessions[loaded.session_id] = loaded
+            self._latest_session_id = loaded.session_id
+            return loaded
+
+    def open_new_session(self, source_dir):
+        with self._lock:
+            src_path = Path(source_dir)
+            preview.validate_outside_source(self.cache.cache_dir, src_path)
+            created = session.create_session(
+                self.db_path,
+                src_path,
+                detector=self.detector,
+            )
+            self._sessions[created.session_id] = created
+            self._latest_session_id = created.session_id
+            return created
+
+    def busy_reason(self, rev=None):
+        """Plain text when a recording runs or waits (for `rev`, or anywhere when None)."""
+        with self.exports._lock:
+            runs = dict(self.exports._runs)
+        for sid, run in runs.items():
+            if (rev is None or sid == rev.session_id) and self.exports._is_alive(run):
+                return BUSY_RECORDING_TEXT
+        if rev is not None and export.busy_wait_seconds(rev) > 0:
+            return BUSY_RECORDING_TEXT
+        try:
+            entries = self.queue.store.all_entries()
+        except (OSError, sqlite3.Error):
+            entries = []
+        for entry in entries:
+            if entry["state"] in {"gravando", "aguardando"} and (
+                rev is None or entry["session_id"] == rev.session_id
+            ):
+                return BUSY_QUEUE_TEXT
+        return None
+
+    def server_close(self):
+        self.stacks.shutdown()  # stop the look-alike search before any session is closed
+        self.relinks.shutdown()
+        self.restores.shutdown()
+        busy = self.queue.shutdown(self.queue_timeout)
+        busy = busy | self.exports.shutdown()
+        with self._lock:
+            for sid, rev in self._sessions.items():
+                if sid not in busy:  # never close a connection under a still-running export
+                    rev.close()
+            self._sessions.clear()
+        super().server_close()
+
+
+class ReviewRequestHandler(BaseHTTPRequestHandler):
+    server_version = "FotoloteLocal/1.0"
+
+    def log_message(self, fmt, *args):
+        return
+
+    def _valid_host(self):
+        host_header = (self.headers.get("Host") or "").strip()
+        if not host_header:
+            return False
+        host_only = host_header.split(":", 1)[0].strip().lower()
+        return host_only in ALLOWED_HOST_NAMES
+
+    def _valid_origin(self):
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True
+        parsed = urlparse(origin)
+        return (
+            parsed.scheme in {"http", "https"}
+            and (parsed.hostname or "").lower() in ALLOWED_HOST_NAMES
+        )
+
+    def _has_valid_header_token(self):
+        provided = self.headers.get("X-Fotolote-Token", "")
+        return bool(provided) and secrets.compare_digest(provided, self.server.token)
+
+    def _has_valid_cookie_or_query_token(self, query_params):
+        q_tok = (query_params.get("token") or [""])[0]
+        if q_tok and secrets.compare_digest(q_tok, self.server.token):
+            return True
+        raw_cookie = self.headers.get("Cookie", "")
+        if raw_cookie:
+            jar = http.cookies.SimpleCookie()
+            try:
+                jar.load(raw_cookie)
+            except http.cookies.CookieError:
+                return False
+            morsel = jar.get(COOKIE_NAME)
+            if morsel and secrets.compare_digest(morsel.value, self.server.token):
+                return True
+        return False
+
+    def _send_json(self, status_code, payload):
+        body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        self.send_response(status_code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_bytes(self, status_code, content_type, data, extra_headers=None):
+        self.send_response(status_code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _read_json_body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length < 0 or length > 1_000_000:
+            raise ValueError("Conteúdo da requisição fora do limite")
+        if length == 0:
+            return {}
+        raw = self.rfile.read(length)
+        data = json.loads(raw.decode("utf-8"))
+        if type(data) is not dict:
+            raise ValueError("Formato de dados inválido")
+        return data
+
+    def do_GET(self):
+        if not self._valid_host():
+            self._send_json(403, {"erro": "Origem local inválida."})
+            return
+
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+
+        if path == "/favicon.ico":
+            self.send_response(204)
+            self.end_headers()
+            return
+
+        if path == "/":
+            if not self._has_valid_cookie_or_query_token(query):
+                self._send_json(403, {"erro": "Acesso local não autorizado."})
+                return
+            html_template = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+            rendered = html_template.replace("__CHAVE_SESSAO__", self.server.token)
+            cookie = f"{COOKIE_NAME}={self.server.token}; HttpOnly; SameSite=Strict; Path=/"
+            self._send_bytes(
+                200,
+                "text/html; charset=utf-8",
+                rendered.encode("utf-8"),
+                extra_headers={"Set-Cookie": cookie, "Cache-Control": "no-store"},
+            )
+            return
+
+        if path in {"/static/styles.css", "/static/app.js"}:
+            filename = path.rsplit("/", 1)[-1]
+            ctype = (
+                "text/css; charset=utf-8"
+                if filename.endswith(".css")
+                else "application/javascript; charset=utf-8"
+            )
+            content = (STATIC_DIR / filename).read_bytes()
+            self._send_bytes(200, ctype, content, extra_headers={"Cache-Control": "no-store"})
+            return
+
+        if path.startswith("/api/"):
+            # the thumbnail alone also accepts the page cookie, so <img src> can load it
+            by_cookie = L05_THUMB_ROUTE.fullmatch(path) and self._has_valid_cookie_or_query_token(
+                {}
+            )
+            if not self._has_valid_header_token() and not by_cookie:
+                self._send_json(403, {"erro": "Acesso local não autorizado."})
+                return
+            self._handle_api_get(path, query)
+            return
+
+        self._send_json(404, {"erro": "Endereço não encontrado."})
+
+    def do_POST(self):
+        if not self._valid_host() or not self._valid_origin():
+            self._send_json(403, {"erro": "Origem local inválida."})
+            return
+
+        parsed = urlparse(self.path)
+        path = parsed.path
+        if not path.startswith("/api/") or not self._has_valid_header_token():
+            self._send_json(403, {"erro": "Acesso local não autorizado."})
+            return
+
+        try:
+            payload = self._read_json_body()
+        except (ValueError, UnicodeDecodeError):
+            self._send_json(400, {"erro": "Dados enviados são inválidos."})
+            return
+
+        self._handle_api_post(path, payload)
+
+    def _handle_api_get(self, path, query):
+        try:
+            if path == "/api/sessions/latest":
+                try:
+                    rev = self.server.get_session(None)
+                except HANDLED_API_ERRORS:
+                    self._send_json(200, {"session_id": None})
+                    return
+                self._send_json(200, rev.get_state())
+                return
+
+            if path == "/api/queue":
+                self._send_json(200, self.server.queue.snapshot())
+                return
+
+            if self._handle_update("GET", path, {}):  # F27
+                return
+
+            if self._handle_f20("GET", path, {}):
+                return
+
+            if self._handle_geometry("GET", path, {}):
+                return
+
+            if self._handle_stacks("GET", path, {}):
+                return
+
+            if self._handle_l05("GET", path, query, {}):
+                return
+
+            m_sess = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)", path)
+            if m_sess:
+                rev = self.server.get_session(m_sess.group(1))
+                self._send_json(200, rev.get_state())
+                return
+
+            m_prev = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)/preview/([A-Za-z0-9_]+)", path)
+            if m_prev:
+                sid, source_id = m_prev.group(1), m_prev.group(2)
+                variant = (query.get("variant") or ["after"])[0]
+                asked_size = (query.get("size") or [None])[0]
+                if asked_size not in (None, "detalhe"):
+                    self._send_json(400, {"erro": "Tamanho de prévia inválido."})
+                    return
+                rev = self.server.get_session(sid)
+                info = rev.get_source_for_preview(source_id)
+                if "rev" in query and query["rev"] != [str(info["recipe_revision_id"])]:
+                    self._send_json(409, {"erro": "A foto mudou. Recarregue a página."})
+                    return
+                if asked_size is not None:
+                    # The enlarged preview is big: decoded outside the server lock (the cache
+                    # has one short lock per file), like the thumbnails.
+                    _, jpeg_bytes = self.server.cache.read_preview(
+                        info["source_dir"],
+                        info["rel_path"],
+                        info["kind"],
+                        info["sha256"],
+                        controls=info["controls"],
+                        variant=variant,
+                        size=preview.DETAIL_SIZE,
+                    )
+                else:
+                    with self.server._lock:
+                        preview_path = self.server.cache.get_preview(
+                            info["source_dir"],
+                            info["rel_path"],
+                            info["kind"],
+                            info["sha256"],
+                            controls=info["controls"],
+                            variant=variant,
+                        )
+                        jpeg_bytes = preview_path.read_bytes()
+                self._send_bytes(
+                    200,
+                    "image/jpeg",
+                    jpeg_bytes,
+                    extra_headers={"Cache-Control": "no-store"},
+                )
+                return
+
+            m_export = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)/export", path)
+            if m_export:
+                rev = self.server.get_session(m_export.group(1))
+                self._send_json(200, self.server.exports.status(rev))
+                return
+
+            m_presets = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)/presets", path)
+            if m_presets:
+                rev = self.server.get_session(m_presets.group(1))
+                self._send_json(200, rev.list_presets())
+                return
+
+            m_preset_export = re.fullmatch(
+                r"/api/sessions/([A-Za-z0-9_]+)/presets/([A-Za-z0-9_]+)/export", path
+            )
+            if m_preset_export:
+                rev = self.server.get_session(m_preset_export.group(1))
+                self._send_json(200, rev.export_preset(m_preset_export.group(2)))
+                return
+
+            self._send_json(404, {"erro": "Recurso não encontrado."})
+        except presets.PresetNotFound as missing:
+            self._send_json(404, {"erro": str(missing)})
+        except presets.PresetError as refused:
+            self._send_json(400, {"erro": str(refused)})
+        except fila.QueueNotFound as missing:
+            self._send_json(404, {"erro": str(missing)})
+        except HANDLED_API_ERRORS:
+            self._send_json(400, {"erro": "Não foi possível carregar os dados solicitados."})
+
+    def _handle_api_post(self, path, payload):
+        try:
+            if path == "/api/sessions":
+                source_dir = str(payload.get("source_dir") or "").strip()
+                if not source_dir:
+                    self._send_json(400, {"erro": "Informe o caminho da pasta de fotos."})
+                    return
+                rev = self.server.open_new_session(source_dir)
+                self._send_json(201, rev.get_state())
+                return
+
+            if path == "/api/pick-folder":
+                self._handle_pick_folder()
+                return
+
+            if self._handle_update("POST", path, payload):  # F27
+                return
+
+            if self._handle_f20("POST", path, payload):
+                return
+
+            if self._handle_geometry("POST", path, payload):
+                return
+
+            if self._handle_stacks("POST", path, payload):
+                return
+
+            if self._handle_l05("POST", path, {}, payload):
+                return
+
+            m_queue = re.fullmatch(
+                r"/api/queue(?:/(start|pause|cancel|summary/dismiss)|/(\d{1,9})/(move|remove|retry))?",
+                path,
+            )
+            if m_queue:
+                self._handle_queue_post(
+                    m_queue.group(1) or m_queue.group(3), m_queue.group(2), payload
+                )
+                return
+
+            if path == "/api/shutdown":
+                self._send_json(200, {"texto": "Programa encerrado. Pode fechar esta janela."})
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                return
+
+            if path == "/api/diagnostics":
+                self._handle_diagnostics()
+                return
+
+            m_draft_prev = re.fullmatch(
+                r"/api/sessions/([A-Za-z0-9_]+)/preview/([A-Za-z0-9_]+)", path
+            )
+            if m_draft_prev:
+                sid, source_id = m_draft_prev.group(1), m_draft_prev.group(2)
+                rev = self.server.get_session(sid)
+                info = rev.get_source_for_preview(
+                    source_id, draft_controls=payload.get("controls") or {}
+                )
+                with self.server._lock:
+                    preview_path = self.server.cache.get_preview(
+                        info["source_dir"],
+                        info["rel_path"],
+                        info["kind"],
+                        info["sha256"],
+                        controls=info["controls"],
+                        variant="after",
+                    )
+                    jpeg_bytes = preview_path.read_bytes()
+                self._send_bytes(
+                    200,
+                    "image/jpeg",
+                    jpeg_bytes,
+                    extra_headers={"Cache-Control": "no-store"},
+                )
+                return
+
+            m_export = re.fullmatch(
+                r"/api/sessions/([A-Za-z0-9_]+)/export(?:/(estimate|pause|resume|cancel))?", path
+            )
+            if m_export:
+                self._handle_export_post(m_export.group(1), m_export.group(2), payload)
+                return
+
+            m_photo_ctrl = re.fullmatch(
+                r"/api/sessions/([A-Za-z0-9_]+)/photos/([A-Za-z0-9_]+)/controls", path
+            )
+            if m_photo_ctrl:
+                rev = self.server.get_session(m_photo_ctrl.group(1))
+                updated = rev.apply_individual_controls(
+                    m_photo_ctrl.group(2), payload.get("controls") or {}
+                )
+                self._send_json(200, updated)
+                return
+
+            # F26: leave a photo out of the export / let an exception follow its group again
+            m_f26 = re.fullmatch(
+                r"/api/sessions/([A-Za-z0-9_]+)/photos/([A-Za-z0-9_]+)/(left-out|follow-group)",
+                path,
+            )
+            if m_f26:
+                rev = self.server.get_session(m_f26.group(1))
+                revision = payload.get("recipe_revision_id")
+                if revision is not None and (type(revision) is not int or revision <= 0):
+                    raise session.ReviewRefused("Revisão inválida.")
+                try:
+                    if m_f26.group(3) == "left-out":
+                        result = rev.set_left_out(
+                            m_f26.group(2), payload.get("fora"), expected_revision=revision
+                        )
+                    else:
+                        result = rev.follow_group_again(m_f26.group(2), expected_revision=revision)
+                except session.RevisionConflict:
+                    self._send_json(409, {"erro": "A foto mudou. Recarregue a página."})
+                    return
+                self._send_json(200, result)
+                return
+
+            m_photo_app = re.fullmatch(
+                r"/api/sessions/([A-Za-z0-9_]+)/photos/([A-Za-z0-9_]+)/approval", path
+            )
+            if m_photo_app:
+                rev = self.server.get_session(m_photo_app.group(1))
+                revision = payload.get("recipe_revision_id")
+                if type(revision) is not int or revision <= 0:
+                    raise ValueError("Revisão inválida")
+                try:
+                    updated = rev.set_approval(
+                        m_photo_app.group(2), payload.get("status"), expected_revision=revision
+                    )
+                except session.RevisionConflict:
+                    self._send_json(409, {"erro": "A foto mudou. Recarregue a página."})
+                    return
+                self._send_json(200, updated)
+                return
+
+            m_grp_prev = re.fullmatch(
+                r"/api/sessions/([A-Za-z0-9_]+)/groups/([A-Za-z0-9_]+)/preview-apply", path
+            )
+            if m_grp_prev:
+                rev = self.server.get_session(m_grp_prev.group(1))
+                mode, reference = self._group_apply_options(payload)
+                reach = rev.preview_group_apply(
+                    m_grp_prev.group(2),
+                    payload.get("controls"),
+                    mode=mode,
+                    reference_source_id=reference,
+                )
+                self._send_json(200, reach)
+                return
+
+            m_grp_apply = re.fullmatch(
+                r"/api/sessions/([A-Za-z0-9_]+)/groups/([A-Za-z0-9_]+)/apply", path
+            )
+            if m_grp_apply:
+                rev = self.server.get_session(m_grp_apply.group(1))
+                mode, reference = self._group_apply_options(payload)
+                result = rev.apply_group_controls(
+                    m_grp_apply.group(2),
+                    payload.get("controls") if mode == "adaptar" else payload.get("controls") or {},
+                    mode=mode,
+                    reference_source_id=reference,
+                )
+                # copy mode keeps the exact old answer (the state); adapt mode wraps it
+                self._send_json(200, result["state"] if mode == "copiar" else result)
+                return
+
+            m_merge = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)/groups/merge", path)
+            if m_merge:
+                rev = self.server.get_session(m_merge.group(1))
+                updated = rev.merge_groups(
+                    str(payload.get("first_group_id") or ""),
+                    str(payload.get("second_group_id") or ""),
+                )
+                self._send_json(200, updated)
+                return
+
+            m_split = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)/groups/split", path)
+            if m_split:
+                rev = self.server.get_session(m_split.group(1))
+                updated = rev.split_group(
+                    str(payload.get("group_id") or ""),
+                    str(payload.get("at_source_id") or ""),
+                )
+                self._send_json(200, updated)
+                return
+
+            m_preset = re.fullmatch(
+                r"/api/sessions/([A-Za-z0-9_]+)/presets(?:/(import|retirar)|/([A-Za-z0-9_]+)/"
+                r"(duplicate|favorite|remove|preview|apply|photo))?",
+                path,
+            )
+            if m_preset:
+                self._handle_preset_post(
+                    m_preset.group(1),
+                    m_preset.group(2) or m_preset.group(4),
+                    m_preset.group(3),
+                    payload,
+                )
+                return
+
+            m_undo = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)/undo", path)
+            if m_undo:
+                rev = self.server.get_session(m_undo.group(1))
+                self._send_json(200, rev.undo())
+                return
+
+            m_redo = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)/redo-automatic", path)
+            if m_redo:  # F22: redo the first automatic edit on the photos nobody touched
+                rev = self.server.get_session(m_redo.group(1))
+                try:
+                    self._send_json(200, rev.redo_automatic())
+                except ValueError as refused:  # plain message written for the screen
+                    self._send_json(400, {"erro": str(refused)})
+                return
+
+            m_timer = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)/timer", path)
+            if m_timer:
+                rev = self.server.get_session(m_timer.group(1))
+                active = rev.record_active_time(payload.get("step"), payload.get("seconds"))
+                self._send_json(200, {"active_seconds": active})
+                return
+
+            self._send_json(404, {"erro": "Operação não encontrada."})
+        except geometry.GeometryError as refused:
+            self._send_json(400, {"erro": str(refused)})
+        except presets.PresetNotFound as missing:
+            self._send_json(404, {"erro": str(missing)})
+        except presets.PresetError as refused:
+            self._send_json(400, {"erro": str(refused)})
+        except ExportBusy as busy:
+            self._send_json(409, {"erro": str(busy)})
+        except fila.QueueNotFound as missing:
+            self._send_json(404, {"erro": str(missing)})
+        except fila.QueueError as refused:
+            self._send_json(400, {"erro": str(refused)})
+        except export.ExportError as refused:
+            code = 409 if str(refused) == export.BUSY_MESSAGE else 400
+            self._send_json(code, {"erro": str(refused)})
+        except session.OriginMissing as refused:  # L05: the photo folder is out of reach
+            self._send_json(400, {"erro": str(refused)})
+        except HANDLED_API_ERRORS:
+            self._send_json(400, {"erro": "Não foi possível concluir a operação solicitada."})
+
+    # ----------------------------------------------------- F07: straighten and crop
+
+    @staticmethod
+    def _geometry_args(payload):
+        """Validated keyword arguments for `set_geometry`; plain Portuguese errors."""
+        for key in ("usar_proposta", "limpar"):
+            if key in payload and type(payload[key]) is not bool:
+                raise ValueError("Pedido inválido: use verdadeiro ou falso.")
+        rotate = payload.get("rotate_deg")
+        if rotate is not None and (type(rotate) not in (int, float) or not math.isfinite(rotate)):
+            raise ValueError("O giro deve ser um número.")
+        crop = payload.get("crop")
+        if crop is not None and (not isinstance(crop, list) or len(crop) != 4):
+            raise ValueError("O corte deve ter quatro valores.")
+        revision = payload.get("expected_revision")
+        if revision is not None and (type(revision) is not int or revision <= 0):
+            raise ValueError("Revisão inválida.")
+        return {
+            "usar_proposta": payload.get("usar_proposta", False),
+            "limpar": payload.get("limpar", False),
+            "rotate_deg": rotate,
+            "crop": crop,
+            "expected_revision": revision,
+        }
+
+    # F27-UPDATE-BEGIN
+    def _handle_update(self, method, path, payload):
+        """Serve /api/update*; returns False when `path` is not one of them."""
+        answer = update.handle(getattr(self.server, "updater", None), method, path, payload)
+        if answer is None:
+            return False
+        self._send_json(*answer)
+        return True
+
+    # F27-UPDATE-END
+
+    def _handle_geometry(self, method, path, payload):
+        """Serve the F07 routes; returns False when `path` is not one of them."""
+        m_photo = re.fullmatch(
+            r"/api/sessions/([A-Za-z0-9_]+)/photos/([A-Za-z0-9_]+)/geometry", path
+        )
+        m_group = re.fullmatch(
+            r"/api/sessions/([A-Za-z0-9_]+)/groups/([A-Za-z0-9_]+)/geometry/"
+            r"(preview-safe|accept-safe)",
+            path,
+        )
+        if not (m_photo and method in {"GET", "POST"}) and not (m_group and method == "POST"):
+            return False
+        try:
+            if m_photo and method == "GET":
+                rev = self.server.get_session(m_photo.group(1))
+                self._send_json(200, rev.get_geometry(m_photo.group(2)))
+            elif m_photo:
+                rev = self.server.get_session(m_photo.group(1))
+                args = self._geometry_args(payload)
+                self._send_json(200, rev.set_geometry(m_photo.group(2), **args))
+            else:
+                rev = self.server.get_session(m_group.group(1))
+                if m_group.group(3) == "preview-safe":
+                    self._send_json(200, rev.preview_safe_geometry(m_group.group(2)))
+                else:
+                    self._send_json(200, rev.accept_safe_geometry(m_group.group(2)))
+        except session.RevisionConflict:
+            self._send_json(409, {"erro": "A foto mudou. Recarregue a página."})
+        except ValueError as refused:  # plain messages written for the screen
+            self._send_json(400, {"erro": str(refused)})
+        except (FileNotFoundError, OSError, sqlite3.Error):
+            self._send_json(400, {"erro": "Não foi possível concluir a operação solicitada."})
+        return True
+
+    # ---------------------------------------------------- F11: stacks of look-alikes
+    def _handle_stacks(self, method, path, payload):
+        """Serve the F11 routes; returns False when `path` is not one of them."""
+        base = r"/api/sessions/([A-Za-z0-9_]+)/stacks"
+        m_list = re.fullmatch(base, path)
+        m_build = re.fullmatch(base + "/build", path)
+        m_act = re.fullmatch(base + r"/([A-Za-z0-9_]+)/(choose|keep-all)", path)
+        if not (
+            (m_list and method == "GET")
+            or (m_build and method == "POST")
+            or (m_act and method == "POST")
+        ):
+            return False
+        try:
+            rev = self.server.get_session((m_list or m_build or m_act).group(1))
+            manager = self.server.stacks
+            if m_list:
+                self._send_json(200, manager.body(rev))
+            elif m_build:
+                manager.build(rev, payload.get("criterios"))
+                self._send_json(202, manager.body(rev))
+            else:
+                stack_id, action = m_act.group(2), m_act.group(3)
+                if action == "choose":
+                    rev.choose_in_stack(stack_id, payload.get("source_id"))
+                else:
+                    rev.set_stack_keep_all(stack_id, payload.get("manter"))
+                self._send_json(200, manager.body(rev))
+        except session.StackNotFound as missing:
+            self._send_json(404, {"erro": str(missing)})
+        except ValueError as refused:  # plain messages written for the screen
+            self._send_json(400, {"erro": str(refused)})
+        except (*UNEXPECTED, OSError, sqlite3.Error):
+            self._send_json(400, {"erro": "Não foi possível concluir a operação solicitada."})
+        return True
+
+    # ------------------------------------------- L05: F24 alerts + F25 whole shoot (routes)
+    @staticmethod
+    def _l05_revision(payload):
+        revision = payload.get("recipe_revision_id")
+        if revision is not None and (type(revision) is not int or revision <= 0):
+            raise session.ReviewRefused("Revisão inválida.")
+        return revision
+
+    @staticmethod
+    def _l05_short(payload):
+        """True for `"resposta": "curta"`; checked before anything is written."""
+        wanted = payload.get("resposta", "completa")
+        if wanted not in ("curta", "completa"):
+            raise session.ReviewRefused(session.BAD_REQUEST_TEXT)
+        return wanted == "curta"
+
+    @staticmethod
+    def _l05_reply(result, source_id, short):
+        """Full state by default; the short answer sends only the photo and the counts."""
+        if not short:
+            return result
+        state = result.pop("state")
+        photo = next((p for p in state["photos"] if p["id"] == source_id), None)
+        return {**result, "photo": photo, "summary": state["summary"], "groups": state["groups"]}
+
+    @staticmethod
+    def _l05_flag(payload, key):
+        value = payload.get(key, False)
+        if not isinstance(value, bool):
+            raise session.ReviewRefused(session.BAD_REQUEST_TEXT)
+        return value
+
+    def _l05_thumb(self, rev, source_id, query):
+        # An image address can be put in a page of any site: only this page may load it.
+        if self.headers.get("Sec-Fetch-Site", "none").strip().lower() not in THUMB_SITES:
+            self._send_json(403, {"erro": "Acesso local não autorizado."})
+            return
+        info = rev.thumb_source(source_id)
+        cache = self.server.cache
+        asked = query.get("rev")
+        current = asked is None or asked == [str(info["recipe_revision_id"])]
+        # a stale page gets the current picture, never stored under the old address
+        policy = {
+            "Cache-Control": ("no-cache" if asked is None else "private, no-cache")
+            if current
+            else "no-store",
+            "Cross-Origin-Resource-Policy": "same-origin",
+        }
+        try:
+            etag = f'"{cache.thumbnail_tag(info["sha256"], info["controls"])}"'
+            if current and self.headers.get("If-None-Match", "").strip() == etag:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                for name, value in policy.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                return
+            # Never under the server lock: the cache has its own short locks, so the listing
+            # and every other route keep answering while thumbnails are decoded.
+            _, data = cache.read_thumbnail(
+                info["source_dir"],
+                info["rel_path"],
+                info["kind"],
+                info["sha256"],
+                controls=info["controls"],
+            )
+        except Exception:  # noqa: BLE001 - any decoder error (rawpy's are not ValueError)
+            raise session.ReviewRefused(THUMB_FAILED_TEXT) from None
+        self._send_bytes(200, "image/jpeg", data, extra_headers={**policy, "ETag": etag})
+
+    def _l05_overview(self, rev, query):
+        def one(key, default):
+            return (query.get(key) or [default])[0]
+
+        numbers = {}
+        for key, default in (("offset", "0"), ("limit", str(session.OVERVIEW_LIMIT))):
+            text = one(key, default)
+            if not re.fullmatch(r"\d{1,6}", text):
+                raise session.ReviewRefused("Página inválida.")
+            numbers[key] = int(text)
+        only_ids = one("so_ids", "0")
+        if only_ids not in ("0", "1"):
+            raise session.ReviewRefused(session.BAD_REQUEST_TEXT)
+        self._send_json(
+            200,
+            rev.overview(
+                filtro=one("filtro", "todas") if "filtro" in query else "todas",
+                grupo=query["grupo"][0] if "grupo" in query else None,
+                so_ids=only_ids == "1",
+                **numbers,
+            ),
+        )
+
+    def _l05_selection(self, rev, action, payload):
+        method = (
+            rev.preview_selection_apply
+            if action == "preview-apply"
+            else rev.apply_selection_controls
+        )
+        self._send_json(
+            200,
+            method(
+                payload.get("source_ids"),
+                payload.get("controls"),
+                mode=payload.get("modo", "copiar"),
+                reference_source_id=payload.get("reference_source_id"),
+                include_exceptions=self._l05_flag(payload, "incluir_excecoes"),
+                **({"plan_token": self._l05_plan(payload)} if action == "apply" else {}),
+            ),
+        )
+
+    @staticmethod
+    def _l05_plan(payload):
+        """The `plano` a preview handed out (optional); anything but a text is a bad request."""
+        token = payload.get("plano")
+        if token is not None and not isinstance(token, str):
+            raise session.ReviewRefused(session.BAD_REQUEST_TEXT)
+        return token
+
+    def _handle_l05(self, method, path, query, payload):
+        """Serve the L05 routes; returns False when `path` is not one of them."""
+        m_route = L05_ROUTE.fullmatch(path)
+        if not m_route:
+            return False
+        sid, what, pid, part = m_route.groups()
+        gets = what == "overview" or part in ("thumb", "alerts")
+        if (method == "GET") != gets:
+            return False
+        try:
+            try:
+                rev = self.server.get_session(sid)
+            except HANDLED_API_ERRORS:
+                self._send_json(404, {"erro": "Ensaio não encontrado."})
+                return True
+            if part == "thumb":
+                self._l05_thumb(rev, pid, query)
+            elif what == "overview":
+                self._l05_overview(rev, query)
+            elif part == "alerts":
+                self._send_json(200, rev.photo_alerts(pid))
+            elif what == "approve-ready":
+                self._send_json(
+                    200,
+                    rev.approve_ready(
+                        payload.get("source_ids"), simulate=self._l05_flag(payload, "simular")
+                    ),
+                )
+            elif what == "left-out":  # F26: several photos at once, one undo step
+                self._send_json(
+                    200, rev.set_left_out_many(payload.get("source_ids"), payload.get("fora"))
+                )
+            elif what.startswith("selection/"):
+                self._l05_selection(rev, what.split("/", 1)[1], payload)
+            elif what == "retry-read":  # every read failure of the shoot
+                self._send_json(200, rev.retry_read())
+            else:  # the routes that change one photo
+                short = self._l05_short(payload)
+                if part == "autosave":
+                    result = rev.autosave_controls(
+                        pid,
+                        payload.get("controls"),
+                        key=payload.get("chave"),
+                        expected_revision=self._l05_revision(payload),
+                    )
+                elif part == "alerts/fix":
+                    result = rev.fix_alert(
+                        pid, payload.get("aviso"), expected_revision=self._l05_revision(payload)
+                    )
+                elif part == "retry-read":
+                    result = rev.retry_read(pid)
+                elif part == "alerts/dismiss":
+                    result = rev.dismiss_alert(pid, payload.get("aviso"))
+                else:
+                    result = rev.restore_alert(pid, payload.get("aviso"))
+                self._send_json(200, self._l05_reply(result, pid, short))
+        except session.RevisionConflict:
+            self._send_json(409, {"erro": "A foto mudou. Recarregue a página."})
+        except (session.PhotoNotFound, session.GroupNotFound) as missing:
+            self._send_json(404, {"erro": str(missing)})
+        except session.ReviewRefused as refused:  # plain sentences written for the screen
+            self._send_json(400, {"erro": str(refused)})
+        except (ValueError, *UNEXPECTED, OSError, sqlite3.Error):
+            self._send_json(400, {"erro": "Não foi possível concluir a operação solicitada."})
+        return True
+
+    # ---------------------------------------------------- F20: relink, previews, decisions
+    @staticmethod
+    def _folder_arg(payload, key="pasta"):
+        value = payload.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise archive.RelinkRefused(FOLDER_TEXT)
+        if any(unicodedata.category(c) == "Cc" for c in value):
+            raise archive.RelinkRefused(FOLDER_TEXT)
+        return value.strip()
+
+    def _handle_f20(self, method, path, payload):
+        """Serve the F20 routes; returns False when `path` is not one of them."""
+        m_relink = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)/relink(?:/(apply|cancel))?", path)
+        m_archive = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)/archive", path)
+        m_restore = re.fullmatch(r"/api/archive/restore(?:/(cancel))?", path)
+        cache = path in {"/api/cache", "/api/cache/clear"}
+        allowed = (
+            (method == "GET" and (m_relink and not m_relink.group(2)))
+            or (method == "GET" and m_restore and not m_restore.group(1))
+            or (method == "GET" and path == "/api/cache")
+            or (method == "POST" and (m_relink or m_archive or m_restore))
+            or (method == "POST" and path == "/api/cache/clear")
+        )
+        if not (m_relink or m_archive or m_restore or cache) or not allowed:
+            return False
+        try:
+            if m_relink:
+                self._relink_route(method, m_relink.group(1), m_relink.group(2), payload)
+            elif m_archive:
+                self._archive_route(m_archive.group(1), payload)
+            elif m_restore:
+                self._restore_route(method, m_restore.group(1), payload)
+            else:
+                self._cache_route(path)
+        except archive.RelinkRefused as refused:
+            self._send_json(400, {"erro": str(refused)})
+        except (ValueError, *UNEXPECTED, OSError, sqlite3.Error):
+            self._send_json(400, {"erro": ARCHIVE_GENERIC_TEXT})
+        return True
+
+    def _relink_route(self, method, sid, action, payload):
+        rev = self.server.get_session(sid)
+        manager = self.server.relinks
+        if method == "GET":
+            self._send_json(200, manager.status(rev))
+        elif action == "apply":
+            result = manager.apply(rev)
+            self._send_json(200, {"texto": result["texto"], "state": rev.get_state()})
+        elif action == "cancel":
+            self._send_json(200, manager.cancel(rev))
+        else:
+            self._send_json(202, manager.start(rev, self._folder_arg(payload)))
+
+    def _archive_route(self, sid, payload):
+        rev = self.server.get_session(sid)
+        folder = self._folder_arg(payload)
+        try:
+            target = archive.export_archive(rev, folder)
+        except OSError:
+            raise archive.RelinkRefused(ARCHIVE_GENERIC_TEXT) from None
+        except ValueError as refused:
+            raise archive.RelinkRefused(str(refused)) from None
+        self._send_json(
+            200,
+            {"arquivo": target.name, "pasta": str(target.parent), "texto": archive.SAVED_TEXT},
+        )
+
+    def _restore_route(self, method, action, payload):
+        manager = self.server.restores
+        if method == "GET":
+            self._send_json(200, manager.status())
+        elif action == "cancel":
+            self._send_json(200, manager.cancel())
+        else:
+            file = self._folder_arg(payload, "arquivo")
+            self._send_json(202, manager.start(file, self._folder_arg(payload)))
+
+    def _cache_route(self, path):
+        cache = self.server.cache
+        if path == "/api/cache":
+            stats = cache.stats()
+            if stats["entries"] == 0:
+                text = "Não há prévias guardadas neste computador."
+            else:
+                text = f"As prévias ocupam {format_bytes(stats['bytes'])} neste computador."
+            self._send_json(
+                200, {"arquivos": stats["entries"], "bytes": stats["bytes"], "texto": text}
+            )
+            return
+        reason = self.server.busy_reason()
+        if reason:
+            raise archive.RelinkRefused(reason)
+        with self.server._lock:
+            result = cache.clear()
+        self._send_json(
+            200,
+            {
+                **result,
+                "texto": f"Liberei {format_bytes(result['bytes_liberados'])}. "
+                "As prévias são refeitas quando você abrir as fotos.",
+            },
+        )
+
+    @staticmethod
+    def _group_apply_options(payload):
+        """`modo` (absent means copy) and the reference photo, which copy mode ignores."""
+        mode = payload.get("modo", "copiar")
+        if mode not in ("copiar", "adaptar"):
+            raise ValueError("Modo de aplicação inválido.")
+        return mode, (payload.get("reference_source_id") if mode == "adaptar" else None)
+
+    def _handle_preset_post(self, session_id, action, preset_id, payload):
+        rev = self.server.get_session(session_id)
+        if action is None:
+            controls = payload.get("controles")
+            if type(controls) is not dict:
+                raise presets.PresetError("Os ajustes do modelo são inválidos.")
+            model = rev.save_preset(payload.get("nome"), payload.get("cena") or "", controls)
+            self._send_json(200, {"modelo": model, "modelos": rev.list_presets()["modelos"]})
+        elif action == "photo":  # PRESETS-SIMPLE: one click on a model, on the open photo
+            self._send_json(200, rev.apply_preset_to_photo(preset_id, payload.get("source_id")))
+        elif action == "retirar":
+            self._send_json(200, rev.remove_preset_from_photo(payload.get("source_id")))
+        elif action == "import":
+            model = rev.import_preset(payload.get("conteudo"))
+            self._send_json(200, {"modelo": model, "modelos": rev.list_presets()["modelos"]})
+        elif action == "duplicate":
+            model = rev.duplicate_preset(preset_id, payload.get("nome"))
+            self._send_json(200, {"modelo": model, "modelos": rev.list_presets()["modelos"]})
+        elif action == "favorite":
+            rev.set_preset_favorite(preset_id, payload.get("favorito"))
+            self._send_json(200, {"modelos": rev.list_presets()["modelos"]})
+        elif action == "remove":
+            rev.remove_preset(preset_id)
+            self._send_json(200, {"modelos": rev.list_presets()["modelos"]})
+        else:
+            scope = {
+                "source_id": payload.get("source_id"),
+                "group_id": payload.get("group_id"),
+                "source_ids": payload.get("source_ids"),
+            }
+            method = rev.preview_preset if action == "preview" else rev.apply_preset
+            result = method(preset_id, payload.get("intensidade"), payload.get("alcance"), **scope)
+            self._send_json(200, result)
+
+    def _handle_pick_folder(self):
+        if not self.server.picker_lock.acquire(blocking=False):
+            self._send_json(409, {"erro": "Já existe uma janela de escolha de pasta aberta."})
+            return
+        try:
+            try:
+                chosen = self.server.folder_picker()
+            except folderpicker.PickerUnavailable:
+                self._send_json(
+                    200,
+                    {
+                        "indisponivel": True,
+                        "texto": "Não consegui abrir a janela de escolha. "
+                        "Digite ou cole o caminho da pasta no campo.",
+                    },
+                )
+                return
+        finally:
+            self.server.picker_lock.release()
+        if chosen:
+            self._send_json(200, {"caminho": chosen})
+        else:
+            self._send_json(200, {"caminho": None, "cancelado": True})
+
+    def _handle_diagnostics(self):
+        builder = self.server.diagnostics_builder
+        if builder is None:
+            from . import diagnostics
+
+            builder = diagnostics.build_package
+        out_dir = self.server.diagnostics_dir
+        try:
+            target = Path(
+                builder(
+                    db_path=self.server.db_path,
+                    cache_dir=self.server.cache_dir,
+                    log_dir=self.server.log_dir,
+                    out_dir=out_dir,
+                )
+            )
+        except Exception:  # noqa: BLE001 - never expose a trace or local paths to the page
+            self._send_json(500, {"erro": "Não foi possível criar o pacote de diagnóstico agora."})
+            return
+        self._send_json(
+            200,
+            {
+                "texto": "Pacote criado. Envie este arquivo a quem está ajudando você.",
+                "arquivo": target.name,
+                "pasta": str(target.parent),
+            },
+        )
+
+    def _handle_queue_post(self, action, entry_id, payload):
+        runner = self.server.queue
+        if action is None:
+            sid = payload.get("sessao")
+            if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_]{1,80}", sid):
+                raise fila.QueueError("Escolha o ensaio que vai para a fila.")
+            opts = parse_export_options(payload)
+            try:
+                rev = self.server.get_session(sid)
+            except HANDLED_API_ERRORS:
+                raise fila.QueueNotFound("Não encontrei este ensaio.") from None
+            entry = runner.add(rev, opts["lines"], opts["copyright"], opts["creator"])
+            self._send_json(200, {"entrada": runner.entry_view(entry["id"]), **runner.snapshot()})
+        elif action == "start":
+            keep = payload.get("manter_acordado", False)
+            if not isinstance(keep, bool):
+                raise fila.QueueError("A opção de manter o computador acordado é inválida.")
+            self._send_json(202, runner.start(keep))
+        elif action == "pause":
+            self._send_json(200, runner.pause())
+        elif action == "cancel":
+            self._send_json(200, runner.cancel())
+        elif action == "summary/dismiss":
+            self._send_json(200, runner.dismiss_summary())
+        elif action == "move":
+            self._send_json(200, runner.move(int(entry_id), payload.get("direcao")))
+        elif action == "remove":
+            self._send_json(200, runner.remove(int(entry_id)))
+        else:
+            self._send_json(200, runner.retry(int(entry_id)))
+
+    def _handle_export_post(self, session_id, action, payload):
+        rev = self.server.get_session(session_id)
+        manager = self.server.exports
+        if action in {"pause", "resume", "cancel"}:
+            result = getattr(manager, action)(rev)
+            self._send_json(202 if action == "resume" else 200, result)
+        elif action == "estimate":
+            try:
+                result = manager.estimate(rev, parse_export_options(payload))
+            except export.ExportError as refused:  # expected validation: not an HTTP error
+                result = _empty_estimate(str(refused))
+            self._send_json(200, result)
+        else:
+            self._send_json(202, manager.start(rev, parse_export_options(payload)))
+
+
+def create_server(
+    db_path,
+    cache_dir,
+    host="127.0.0.1",
+    port=0,
+    *,
+    token=None,
+    detector=None,
+    export_render=None,
+    export_disk_usage=None,
+    export_join_seconds=EXPORT_JOIN_SECONDS,
+    folder_picker=None,
+    diagnostics_builder=None,
+    log_dir=None,
+    diagnostics_dir=None,
+    queue_options=None,
+):
+    if host != "127.0.0.1":
+        raise ValueError("O servidor local só pode escutar em 127.0.0.1")
+    if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
+        raise ValueError("Porta inválida")
+    active_token = (
+        token if (isinstance(token, str) and len(token) >= 16) else secrets.token_urlsafe(24)
+    )
+    return FotoloteHTTPServer(
+        (host, port),
+        ReviewRequestHandler,
+        db_path=db_path,
+        cache_dir=cache_dir,
+        token=active_token,
+        detector=detector,
+        export_render=export_render,
+        export_disk_usage=export_disk_usage,
+        export_join_seconds=export_join_seconds,
+        folder_picker=folder_picker,
+        diagnostics_builder=diagnostics_builder,
+        log_dir=log_dir,
+        diagnostics_dir=diagnostics_dir,
+        queue_options=queue_options,
+    )
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="fotolote.web")
+    parser.add_argument("--db", type=Path, required=True)
+    parser.add_argument("--cache", type=Path, required=True)
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--no-browser", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        server = create_server(args.db, args.cache, host="127.0.0.1", port=args.port)
+    except Exception:  # noqa: BLE001 - generic failure message without leaking local paths
+        print("Erro: não foi possível iniciar o estúdio local.", file=sys.stderr)
+        return 1
+    url = f"{server.base_url}/?token={server.token}"
+    print(url, flush=True)
+    if not args.no_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

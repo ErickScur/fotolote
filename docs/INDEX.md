@@ -4,14 +4,14 @@ Diagnóstico concluído em 19/12/2026. L01 autorizado em 19/12/2026. Este índic
 
 | ID | Entrega | Depende de | Estado |
 |---|---|---|---|
-| [F01](features/F01.md) | Inventário seguro | — | Em validação |
-| [F02](features/F02.md) | Revelação e comparação de motores | F01 | Em validação |
-| [F03](features/F03.md) | Grupos e referências de luz | F02 | Proposta |
-| [F04](features/F04.md) | Correção adaptativa de tom e cor | F03 | Proposta |
-| [F05](features/F05.md) | Revisão e ajustes persistentes | F04 | Proposta |
-| [F06](features/F06.md) | Exportação e retomada | F05 | Proposta |
-| [F07](features/F07.md) | Lente, rotação e recorte assistidos | F05 | Proposta |
-| [F08](features/F08.md) | Lote de 2 mil e distribuição | F06, F07 | Proposta |
+| [F01](features/F01.md) | Inventário seguro | — | Aceita |
+| [F02](features/F02.md) | Revelação e comparação de motores | F01 | Aceita |
+| [F03](features/F03.md) | Grupos e referências de luz | F02 | Aceita |
+| [F04](features/F04.md) | Correção adaptativa de tom e cor | F03 | Aceita |
+| [F05](features/F05.md) | Revisão e ajustes persistentes | F04 | Em validação |
+| [F06](features/F06.md) | Exportação e retomada | F05 | Em validação |
+| [F07](features/F07.md) | Lente, rotação e recorte assistidos | F05 | Em validação |
+| [F08](features/F08.md) | Lote de 2 mil e distribuição | F06 | Em validação |
 | [F09](features/F09.md) | Personalização aprendida | F08 e dados consentidos | Hipótese |
 
 ## Extensões após o diagnóstico
@@ -20,16 +20,23 @@ Diagnóstico concluído em 19/12/2026. L01 autorizado em 19/12/2026. Este índic
 
 | ID | Entrega | Depende de | Estado |
 |---|---|---|---|
-| [F10](features/F10.md) | Presets seletivos e modelos de trabalho | F05 | Proposta |
-| [F11](features/F11.md) | Triagem assistida e rajadas | F03, F05 | Proposta |
-| [F12](features/F12.md) | Fila sem supervisão e resumo de retorno | F06 | Proposta |
-| [F13](features/F13.md) | Exportação para vários destinos | F06, F10 | Proposta |
+| [F10](features/F10.md) | Presets seletivos e modelos de trabalho | F05 | Em validação |
+| [F11](features/F11.md) | Triagem assistida e rajadas | F03, F05 | Em validação |
+| [F12](features/F12.md) | Fila sem supervisão e resumo de retorno | F06 | Em validação |
+| [F13](features/F13.md) | Exportação para vários destinos | F06, F10 | Em validação |
 | [F14](features/F14.md) | Máscaras adaptativas e pincel | F05, F07 | Proposta |
-| [F15](features/F15.md) | Retoque natural opcional | F14 | Proposta |
+| [F15](features/F15.md) | Retoque natural opcional | F14 | Hipótese |
 | [F16](features/F16.md) | Cor criativa e acabamento | F10, F14 | Proposta |
-| [F17](features/F17.md) | Fundo de estúdio e correção localizada | F14 | Proposta |
-| [F18](features/F18.md) | Composições e acervo criativo | F14, F16 | Proposta |
-| [F19](features/F19.md) | Regras e módulos expansíveis | F10, F12 | Proposta |
-| [F20](features/F20.md) | Arquivo e restauração de sessões | F06, F10 | Proposta |
+| [F17](features/F17.md) | Fundo de estúdio e correção localizada | F14 | Hipótese |
+| [F18](features/F18.md) | Composições e acervo criativo | F14, F16 | Hipótese |
+| [F19](features/F19.md) | Regras e módulos expansíveis | F10, F12 | Hipótese |
+| [F20](features/F20.md) | Arquivo e restauração de sessões | F06, F10 | Em validação |
+| [F21](features/F21.md) | Ajuste automático por foto | F05, F10 | Em validação |
+| [F22](features/F22.md) | Primeira edição automática com a cara da fotógrafa | F04, F21 | Em validação |
+| [F23](features/F23.md) | Bancada em uma tela e tira de fotos | F05, F11 | Em validação |
+| [F24](features/F24.md) | Avisos que dizem o que fazer | F05, F23 | Em validação |
+| [F25](features/F25.md) | Ensaio inteiro de uma vez: visão geral e edição em massa | F21, F23, F24 | Em validação |
+| [F26](features/F26.md) | Simplificação depois do segundo teste real | F07, F10, F25 | Em validação |
+| [F27](features/F27.md) | Instalador para Windows, repositório público e atualização automática | F08, F12, F20 | Aprovada |
 
-**Marcos** — F02 decide o motor. F06 permite piloto tonal em lote pequeno. F07 inclui geometria com revisão. F08 decide uso recorrente no Windows. F09 é opcional. A aprovação de cada marco depende da [avaliação](qa/protocolo.md).
+**Marcos** — F02 decide o motor base. **MVP rápido no Windows 11**: `F05 → F06 → F08` (UI simples em 4 passos, exportação Pen Drive/Banlek e ícone por duplo clique, sem esperar F07). **Onda 2**: `F10`, `F13`, `F12` e `F20`. **Sob demanda**: `F07`, `F11`, `F14`, `F16`. **Congeladas (`Hipótese`)**: `F09`, `F15`, `F17`, `F18`, `F19`. A aprovação de cada marco depende da [avaliação](qa/protocolo.md). [L03](agentic/lotes/L03.md) entregou F05 e F06, ambas em validação. [L04](agentic/lotes/L04.md) entregou em 20/12/2026 F08, F10, F13, F12, F20, F07, F21 e F11, todas em validação, sem ficha pulada. O aceite humano é feito ao final com fotos reais e pode reabrir qualquer ficha. [L05](agentic/lotes/L05.md) respondeu em 20/12/2026 a dois testes reais com F22 a F26, todas em validação, e preparou a F27.

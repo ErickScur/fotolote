@@ -1,0 +1,402 @@
+"""Double-click launcher: private data folder, single instance, Edge app window, clean exit."""
+
+import argparse
+import json
+import logging
+import os
+import sys
+import threading
+import time
+import urllib.request
+import webbrowser
+from pathlib import Path
+from urllib.parse import urlparse
+
+from . import frozen, update, web
+from .version import __version__
+
+LOCK_NAME = "fotolote.lock"
+MUTEX_NAME = "FotoloteInstanceMutex"  # also read by the installer to know the program is open
+LOCK_WAIT_SECONDS = 10.0  # a second double click waits this long for a starting instance
+LOCK_FRESH_SECONDS = 30.0  # an older lock of a silent process is not trusted (pid reuse)
+_AUTO = object()
+EDGE_SUFFIX = os.path.join("Microsoft", "Edge", "Application", "msedge.exe")
+START_ERROR_TEXT = (
+    "Não foi possível abrir o Fotolote. Feche outras janelas do programa e tente de novo.\n\n"
+    "Se continuar, o registro do que aconteceu está na pasta Fotolote\\logs, dentro da pasta "
+    "de dados do Windows (%LOCALAPPDATA%). Mande esse registro para quem cuida do programa."
+)
+ADDRESS_TEXT = (
+    "O Fotolote está aberto, mas não consegui abrir o navegador sozinho.\n\n"
+    "Copie o endereço abaixo (Ctrl+C nesta janela) e cole na barra de endereços de um "
+    "navegador:\n\n{url}"
+)
+LOG = logging.getLogger("fotolote.launcher")
+
+
+def resolve_home(env=None, platform=None, home=None):
+    """Per-user data folder; `FOTOLOTE_HOME` overrides the system default."""
+    env = os.environ if env is None else env
+    platform = sys.platform if platform is None else platform
+    home = Path.home() if home is None else Path(home)
+    if env.get("FOTOLOTE_HOME"):
+        return Path(env["FOTOLOTE_HOME"])
+    if platform == "win32":
+        local = env.get("LOCALAPPDATA")
+        base = Path(local) if local else home / "AppData" / "Local"
+        return base / "Fotolote"
+    if platform == "darwin":
+        return home / "Library" / "Application Support" / "Fotolote"
+    xdg = env.get("XDG_DATA_HOME")
+    return (Path(xdg) if xdg else home / ".local" / "share") / "fotolote"
+
+
+def layout(home):
+    home = Path(home)
+    return {
+        "db": home / "sessoes.sqlite",
+        "cache": home / "previas",
+        "logs": home / "logs",
+        "diagnostics": home / "diagnosticos",
+        "profile": home / "edge-perfil",
+        "lock": home / LOCK_NAME,
+    }
+
+
+def find_edge(env, exists=os.path.exists):
+    for key in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+        base = env.get(key)
+        if base:
+            candidate = os.path.join(base, EDGE_SUFFIX)
+            if exists(candidate):
+                return candidate
+    return None
+
+
+def browser_command(url, platform, edge_path, profile_dir):
+    if platform == "win32" and edge_path:
+        return [edge_path, f"--app={url}", f"--user-data-dir={profile_dir}", "--no-first-run"]
+    return None
+
+
+def acquire_lock(lock_path, url):
+    """Create the private lock file atomically; False if one already exists."""
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump({"pid": os.getpid(), "url": url}, handle)
+    return True
+
+
+def read_lock(lock_path):
+    try:
+        data = json.loads(Path(lock_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def release_lock(lock_path, url):
+    """Remove the lock only if it is still ours."""
+    data = read_lock(lock_path)
+    if data is not None and data.get("url") == url:
+        Path(lock_path).unlink(missing_ok=True)
+
+
+def _remove_if_same(lock_path, seen):
+    """Remove a stale lock only if nobody replaced it since we read it."""
+    if read_lock(lock_path) == seen:
+        Path(lock_path).unlink(missing_ok=True)
+
+
+def pid_running(pid):
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    if sys.platform == "win32":  # pragma: no cover - needs Windows
+        try:
+            import ctypes
+
+            kernel = ctypes.windll.kernel32
+            handle = kernel.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+            if not handle:
+                return kernel.GetLastError() == 5  # access denied: the process exists
+            code = ctypes.c_ulong()
+            ok = kernel.GetExitCodeProcess(handle, ctypes.byref(code))
+            kernel.CloseHandle(handle)
+            return bool(ok) and code.value == 259  # STILL_ACTIVE
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def take_instance_mutex(platform=None, kernel=None):
+    """Named mutex that tells the installer the program is open (Windows only)."""
+    platform = sys.platform if platform is None else platform
+    if platform != "win32":
+        return None
+    try:
+        if kernel is None:
+            import ctypes
+
+            kernel = ctypes.windll.kernel32
+        return kernel.CreateMutexW(None, False, MUTEX_NAME)
+    except Exception as exc:  # noqa: BLE001 - the mutex is a courtesy to the installer
+        LOG.error("Marca de programa aberto indisponível (%s)", type(exc).__name__)
+        return None
+
+
+def instance_alive(url, timeout=1.5, opener=urllib.request.urlopen):
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or not parsed.port:
+            return False
+        with opener(url, timeout=timeout) as resp:
+            return resp.status == 200
+    except (OSError, ValueError):
+        return False
+
+
+def _default_message_box(title, text):
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(None, text, title, 0x10)
+            return
+        except Exception as exc:  # noqa: BLE001 - a dialog must never raise
+            LOG.error("Janela de aviso indisponível (%s)", type(exc).__name__)
+    if sys.stderr is not None:
+        print(text, file=sys.stderr)
+
+
+def _default_logging_setup(log_dir):
+    try:
+        from . import applog
+    except ImportError:
+        return None
+    return applog.setup_logging(log_dir)
+
+
+def _stale_or_alive(
+    lock_path,
+    alive,
+    *,
+    pid_running=pid_running,
+    wait_seconds=LOCK_WAIT_SECONDS,
+    sleep=time.sleep,
+):
+    """Return the live instance URL if another copy answers; remove a dead lock.
+
+    A lock whose process is still running and is young is a copy that is starting: wait for it
+    instead of tearing its lock down (two double clicks in a row). A silent process that stays
+    silent keeps its lock; the caller then reports it.
+    """
+    data = read_lock(lock_path)
+    url = data.get("url") if data else None
+    if isinstance(url, str) and alive(url):
+        return url
+    if isinstance(url, str) and pid_running(data.get("pid")) and _is_fresh(lock_path):
+        deadline = time.monotonic() + wait_seconds
+        while time.monotonic() < deadline:
+            sleep(0.25)
+            if alive(url):
+                return url
+            if not pid_running(data.get("pid")):
+                break
+        else:
+            return None
+    _remove_if_same(lock_path, data)
+    return None
+
+
+def _is_fresh(lock_path):
+    try:
+        return time.time() - Path(lock_path).stat().st_mtime < LOCK_FRESH_SECONDS
+    except OSError:
+        return False
+
+
+def _show_in_default_browser(url, open_browser, message_box):
+    try:
+        opened = open_browser(url)
+    except Exception as exc:  # noqa: BLE001
+        LOG.error("Navegador padrão não abriu (%s)", type(exc).__name__)
+        opened = False
+    if opened is False:
+        # Never block the server on a modal window: show the address from a helper thread.
+        threading.Thread(
+            target=lambda: message_box("Fotolote", ADDRESS_TEXT.format(url=url)), daemon=True
+        ).start()
+
+
+def _open_existing(url, platform, env, paths, popen, open_browser, edge_exists, message_box):
+    """A second double click: bring up a window for the copy that already runs."""
+    command = browser_command(url, platform, find_edge(env, edge_exists), paths["profile"])
+    if command is not None:
+        try:
+            popen(command)
+            return
+        except Exception as exc:  # noqa: BLE001
+            LOG.error("Edge não abriu (%s)", type(exc).__name__)
+    _show_in_default_browser(url, open_browser, message_box)
+
+
+def _open_window(
+    url, platform, env, paths, popen, open_browser, edge_exists, min_seconds, server, message_box
+):
+    command = browser_command(url, platform, find_edge(env, edge_exists), paths["profile"])
+    if command is None:
+        _show_in_default_browser(url, open_browser, message_box)
+        return
+    try:
+        process = popen(command)
+    except Exception as exc:  # noqa: BLE001 - Edge missing or blocked: use the default browser
+        LOG.error("Edge não abriu (%s)", type(exc).__name__)
+        _show_in_default_browser(url, open_browser, message_box)
+        return
+
+    def watch():
+        started = time.monotonic()
+        try:
+            process.wait()
+        except Exception:  # noqa: BLE001 - never let the watcher die loudly
+            return
+        # A very quick exit means Edge handed the window to another process: keep serving.
+        if time.monotonic() - started >= min_seconds:
+            server.shutdown()
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+def _start_updater(server, paths, transport):
+    """Wire the update check; only an installed (frozen) program ever uses the network."""
+    try:
+        if transport is _AUTO:
+            transport = update.urllib_transport if frozen.is_frozen() else None
+        updater = update.Updater(
+            paths["lock"].parent,
+            __version__,
+            transport=transport,
+            busy=server.busy_reason,
+            stop=lambda: threading.Thread(target=server.shutdown, daemon=True).start(),
+        )
+        server.updater = updater
+        updater.start_check()
+    except Exception as exc:  # noqa: BLE001 - updating is optional, opening is not
+        LOG.error("Atualização automática indisponível (%s)", type(exc).__name__)
+
+
+def main(
+    argv=None,
+    *,
+    env=None,
+    platform=None,
+    home=None,
+    open_browser=webbrowser.open,
+    popen=None,
+    message_box=_default_message_box,
+    logging_setup=_default_logging_setup,
+    create_server=web.create_server,
+    alive=instance_alive,
+    edge_exists=os.path.exists,
+    edge_min_seconds=2.0,
+    update_transport=_AUTO,
+):
+    parser = argparse.ArgumentParser(prog="fotolote.launcher")
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--selftest", metavar="PASTA", help="teste de fumaça sem janela")
+    args = parser.parse_args(argv)
+    if args.selftest:
+        from . import selftest
+
+        return selftest.run(args.selftest)
+    env = os.environ if env is None else env
+    platform = sys.platform if platform is None else platform
+    if popen is None:
+        import subprocess
+
+        def popen(command):
+            return subprocess.Popen(command, shell=False)
+
+    paths = layout(resolve_home(env, platform, home))
+    server = None
+    url = None
+    owns_lock = False
+    try:
+        for key in ("logs", "diagnostics", "cache"):
+            paths[key].mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            logging_setup(paths["logs"])
+        except Exception as exc:  # noqa: BLE001 - logging is optional for the photographer
+            LOG.error("Registro em arquivo indisponível (%s)", type(exc).__name__)
+        running = _stale_or_alive(paths["lock"], alive) if paths["lock"].exists() else None
+        if running:
+            if not args.no_browser:
+                _open_existing(
+                    running, platform, env, paths, popen, open_browser, edge_exists, message_box
+                )
+            return 0
+        server = create_server(
+            paths["db"],
+            paths["cache"],
+            port=args.port,
+            log_dir=paths["logs"],
+            diagnostics_dir=paths["diagnostics"],
+        )
+        url = f"{server.base_url}/?token={server.token}"
+        if not acquire_lock(paths["lock"], url):
+            running = _stale_or_alive(paths["lock"], alive)
+            if running:
+                if not args.no_browser:
+                    _open_existing(
+                        running, platform, env, paths, popen, open_browser, edge_exists, message_box
+                    )
+                return 0
+            if not acquire_lock(paths["lock"], url):
+                raise OSError("lock busy")
+        owns_lock = True
+        take_instance_mutex(platform)
+        _start_updater(server, paths, update_transport)
+        if not args.no_browser:
+            _open_window(
+                url,
+                platform,
+                env,
+                paths,
+                popen,
+                open_browser,
+                edge_exists,
+                edge_min_seconds,
+                server,
+                message_box,
+            )
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        return 0
+    except Exception as exc:  # noqa: BLE001 - user-facing message carries no paths or traces
+        LOG.error("Falha ao iniciar o programa (%s)", type(exc).__name__)
+        try:
+            message_box("Fotolote", START_ERROR_TEXT)
+        except Exception as exc:  # noqa: BLE001
+            LOG.error("Aviso de erro não exibido (%s)", type(exc).__name__)
+        return 1
+    finally:
+        if server is not None:
+            server.server_close()
+        if owns_lock:
+            release_lock(paths["lock"], url)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

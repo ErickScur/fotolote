@@ -1,0 +1,122 @@
+"""F27: the packaging files say what the release process relies on (checked as text)."""
+
+import re
+import tomllib
+from pathlib import Path
+
+from PIL import Image
+
+from fotolote import launcher, update
+
+ROOT = Path(__file__).resolve().parent.parent
+PKG = ROOT / "packaging"
+SPEC = (PKG / "fotolote.spec").read_text(encoding="utf-8")
+ISS = (PKG / "fotolote.iss").read_text(encoding="utf-8-sig")
+CI = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+RELEASE = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+APP_ID = "6F3C2A1E-8B54-4D7A-9E10-F07010A1B2C3"
+
+
+def test_pyinstaller_is_a_dev_tool_only():
+    assert any(d.startswith("pyinstaller") for d in PYPROJECT["dependency-groups"]["dev"])
+    assert not any("pyinstaller" in d for d in PYPROJECT["project"]["dependencies"])
+
+
+def test_spec_is_folder_mode_without_console_and_named_fotolote():
+    assert "exclude_binaries=True" in SPEC and "COLLECT(" in SPEC  # onedir, not onefile
+    assert "console=False" in SPEC
+    assert 'name="Fotolote"' in SPEC
+    assert "fotolote.ico" in SPEC and "__main_app__.py" in SPEC
+    assert '"fotolote/static"' in SPEC
+    for package in ("rawpy", "numpy", "tifffile"):
+        assert f'"{package}"' in SPEC
+    assert "pyproject.toml" in SPEC  # one version, read from there
+    assert '"photoqa"' not in SPEC  # export imports it: excluding it breaks the program
+
+
+def test_icon_has_the_windows_sizes():
+    with Image.open(PKG / "fotolote.ico") as icon:
+        assert {(16, 16), (32, 32), (256, 256)} <= set(icon.info["sizes"])
+    assert (PKG / "make_icon.py").is_file()
+
+
+def test_installer_script_is_utf8_with_bom_so_accents_survive():
+    assert (PKG / "fotolote.iss").read_bytes().startswith(b"\xef\xbb\xbf")
+
+
+def test_installer_is_per_user_and_keeps_its_identity():
+    assert "PrivilegesRequired=lowest" in ISS
+    assert r"DefaultDirName={localappdata}\Programs\Fotolote" in ISS
+    assert f"AppId={{{{{APP_ID}}}" in ISS
+    assert "AppVersion={#AppVersion}" in ISS and "#error" in ISS  # version comes from /DAppVersion
+    assert "OutputBaseFilename=Fotolote-Setup-{#AppVersion}" in ISS
+    assert 'brazilianportuguese"; MessagesFile: "compiler:Languages\\BrazilianPortuguese.isl' in ISS
+    assert "{autodesktop}" in ISS and "{autoprograms}" in ISS
+
+
+def test_installer_closes_the_program_and_reopens_it_for_the_updater():
+    assert launcher.MUTEX_NAME in ISS
+    assert "{param:UPDATE|0}" in ISS and "IsUpdateRun" in ISS
+    assert "/UPDATE=1" in update.SILENT_ARGS
+    assert all(flag in update.SILENT_ARGS for flag in ("/VERYSILENT", "/SUPPRESSMSGBOXES"))
+    assert "/NORESTART" in update.SILENT_ARGS
+
+
+def test_uninstaller_keeps_the_data_unless_asked():
+    assert "MB_DEFBUTTON2" in ISS  # the default button is No
+    assert "{param:DELETEDATA|0}" in ISS
+    data = launcher.resolve_home({"LOCALAPPDATA": "%L%"}, "win32", Path("."))
+    assert str(data).replace("\\", "/") == "%L%/Fotolote"
+    assert r"{localappdata}\Fotolote" in ISS
+
+
+def test_ci_runs_windows_and_macos_with_the_frozen_lock():
+    assert "windows-latest" in CI and "macos-latest" in CI
+    assert "uv sync --frozen" in CI and "harness verify" in CI
+    assert "node --test tests/review_ui.test.cjs" in CI
+    assert "pull_request_target" not in CI and "pull_request:" in CI
+    assert "contents: write" not in CI
+
+
+def test_release_builds_on_windows_and_checks_the_tag_against_the_version():
+    assert 'tags: ["v*"]' in RELEASE and "workflow_dispatch" in RELEASE
+    assert "runs-on: windows-latest" in RELEASE
+    assert "pyproject.toml" in RELEASE and '$env:REF_NAME -ne "v$version"' in RELEASE
+    assert "pyinstaller packaging/fotolote.spec" in RELEASE
+    assert RELEASE.count("--selftest") >= 2  # frozen folder and installed copy
+    assert "/VERYSILENT" in RELEASE and "unins000.exe" in RELEASE
+    assert "Get-FileHash" in RELEASE and ".exe.sha256" in RELEASE
+    assert "/DAppVersion=" in RELEASE
+
+
+def test_release_asset_names_match_what_the_updater_looks_for():
+    assert "Fotolote-Setup-$env:VERSION.exe" in RELEASE
+    assert update.INSTALLER_RE.fullmatch("Fotolote-Setup-1.2.3.exe")
+    # the .sha256 file holds "<hash>  <name>"; the updater reads the first 64 hex digits
+    assert '"$hash  $name"' in RELEASE
+
+
+def test_only_the_publish_job_can_write_and_actions_are_pinned_by_version():
+    assert RELEASE.count("contents: write") == 1
+    assert RELEASE.index("contents: write") > RELEASE.index("  publicar:")
+    for text in (CI, RELEASE):
+        uses = re.findall(r"uses:\s*(\S+)", text)
+        assert uses and all(re.fullmatch(r"[\w./-]+@v?\d[\w.]*", u) for u in uses)
+        assert "pull_request_target" not in text
+    assert "--verify-tag" in RELEASE
+
+
+def test_update_repo_is_one_constant_in_owner_slash_name_form():
+    assert re.fullmatch(r"[\w.-]+/[\w.-]+", update.UPDATE_REPO)
+    sources = [p for p in (ROOT / "fotolote").glob("*.py") if p.name != "update.py"]
+    assert not any(update.UPDATE_REPO in p.read_text(encoding="utf-8") for p in sources)
+
+
+def test_user_and_publisher_guides_exist_and_say_the_key_things():
+    install = (ROOT / "docs/instalar-no-windows.md").read_text(encoding="utf-8")
+    for phrase in ("O Windows protegeu o computador", "Mais informações", "Executar assim mesmo"):
+        assert phrase in install
+    assert "pacote de diagnóstico" in install.lower() and "%LOCALAPPDATA%" in install
+    publish = (ROOT / "docs/publicar-versao.md").read_text(encoding="utf-8")
+    assert "pyproject.toml" in publish and "git tag" in publish and "sha256" in publish.lower()

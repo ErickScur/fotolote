@@ -1,0 +1,189 @@
+name: Publicar versão
+
+# Uma etiqueta vX.Y.Z (igual à versão do pyproject.toml) monta o instalador no Windows, testa o
+# programa congelado e o instalado, calcula o SHA-256 e publica a Release.
+# Executar à mão (workflow_dispatch) só monta e testa: nada é publicado.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      pular_testes:
+        description: "Pular ruff e pytest (só para destravar uma construção; use com cuidado)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  instalador:
+    name: Montar e testar o instalador (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      UV_FROZEN: "1"
+      PYTHONUTF8: "1"
+    outputs:
+      versao: ${{ steps.versao.outputs.versao }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+          enable-cache: true
+
+      - name: Conferir que a etiqueta bate com a versão do pyproject.toml
+        id: versao
+        shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $version = uv run --frozen python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])"
+          if ($LASTEXITCODE -ne 0) { throw "Não consegui ler a versão do pyproject.toml" }
+          $package = uv run --frozen python -c "import fotolote; print(fotolote.__version__)"
+          if ($package -ne $version) { throw "fotolote/version.py ($package) difere do pyproject.toml ($version)" }
+          if ($env:REF_TYPE -eq 'tag' -and $env:REF_NAME -ne "v$version") {
+            throw "A etiqueta $($env:REF_NAME) não bate com a versão $version do pyproject.toml"
+          }
+          "versao=$version" >> $env:GITHUB_OUTPUT
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Preparar o ambiente
+        run: uv sync --frozen
+
+      - name: Testes (ruff, pytest)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.pular_testes) }}
+        run: |
+          uv run --frozen ruff check .
+          uv run --frozen ruff format --check .
+          uv run --frozen python -m pytest -q
+
+      - uses: actions/setup-node@v4
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.pular_testes) }}
+        with:
+          node-version: "22"
+
+      - name: Testes da tela
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.pular_testes) }}
+        run: node --test tests/review_ui.test.cjs
+
+      - name: Congelar o programa (PyInstaller, modo pasta)
+        run: uv run --frozen pyinstaller packaging/fotolote.spec --noconfirm
+
+      - name: Teste de fumaça do programa congelado
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'fumaca-congelado'
+          $p = Start-Process -FilePath 'dist\Fotolote\Fotolote.exe' -ArgumentList '--selftest', $out -Wait -PassThru
+          if (Test-Path "$out\resultado.json") { Get-Content "$out\resultado.json" }
+          if ($p.ExitCode -ne 0) { throw "O programa congelado falhou no teste de fumaça (código $($p.ExitCode))" }
+
+      - name: Instalar o Inno Setup (se a imagem não trouxer)
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Não consegui instalar o Inno Setup" }
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "ISCC.exe não encontrado" }
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+
+      - name: Compilar o instalador
+        shell: pwsh
+        run: |
+          & $env:ISCC "/DAppVersion=$env:VERSION" 'packaging\fotolote.iss'
+          if ($LASTEXITCODE -ne 0) { throw "Falha ao compilar o instalador" }
+          if (-not (Test-Path "dist\installer\Fotolote-Setup-$env:VERSION.exe")) { throw "Instalador não gerado" }
+
+      - name: Calcular o SHA-256
+        shell: pwsh
+        run: |
+          $name = "Fotolote-Setup-$env:VERSION.exe"
+          $hash = (Get-FileHash "dist\installer\$name" -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path "dist\installer\$name.sha256" -Value "$hash  $name" -Encoding ascii -NoNewline
+          Get-Content "dist\installer\$name.sha256"
+
+      - name: Instalar em silêncio e testar o programa instalado
+        shell: pwsh
+        run: |
+          $setup = "dist\installer\Fotolote-Setup-$env:VERSION.exe"
+          $p = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=install.log' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { if (Test-Path install.log) { Get-Content install.log -Tail 40 }; throw "Instalação silenciosa falhou ($($p.ExitCode))" }
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\Fotolote'
+          if (-not (Test-Path "$app\Fotolote.exe")) { throw "Fotolote.exe não foi instalado em $app" }
+          $desktop = [Environment]::GetFolderPath('Desktop')
+          $start = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
+          if (-not (Test-Path "$desktop\Fotolote.lnk")) { throw "Sem atalho na Área de Trabalho" }
+          if (-not (Test-Path "$start\Fotolote.lnk")) { throw "Sem atalho no menu Iniciar" }
+          $out = Join-Path $env:RUNNER_TEMP 'fumaca-instalado'
+          $run = Start-Process -FilePath "$app\Fotolote.exe" -ArgumentList '--selftest', $out -Wait -PassThru
+          if (Test-Path "$out\resultado.json") { Get-Content "$out\resultado.json" }
+          if ($run.ExitCode -ne 0) { throw "O programa instalado falhou no teste de fumaça ($($run.ExitCode))" }
+
+      - name: Desinstalar em silêncio
+        shell: pwsh
+        run: |
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\Fotolote'
+          $p = Start-Process -FilePath "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Desinstalação silenciosa falhou ($($p.ExitCode))" }
+          Start-Sleep -Seconds 3
+          if (Test-Path "$app\Fotolote.exe") { throw "Fotolote.exe continuou instalado" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: instalador
+          path: |
+            dist/installer/Fotolote-Setup-*.exe
+            dist/installer/Fotolote-Setup-*.exe.sha256
+          if-no-files-found: error
+
+  publicar:
+    name: Publicar a Release
+    needs: instalador
+    if: ${{ github.ref_type == 'tag' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.instalador.outputs.versao }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: instalador
+          path: instalador
+
+      - name: Conferir o SHA-256 baixado
+        run: |
+          cd instalador
+          test "$(cut -d' ' -f1 "Fotolote-Setup-${VERSION}.exe.sha256")" = "$(sha256sum "Fotolote-Setup-${VERSION}.exe" | cut -d' ' -f1)"
+
+      - name: Criar a Release
+        run: |
+          notes="Fotolote ${VERSION}. Baixe Fotolote-Setup-${VERSION}.exe, abra e siga os passos (instruções em docs/instalar-no-windows.md)."
+          if [ -f "packaging/notas/${VERSION}.md" ]; then notes="$(cat "packaging/notas/${VERSION}.md")"; fi
+          gh release create "$TAG" \
+            "instalador/Fotolote-Setup-${VERSION}.exe" \
+            "instalador/Fotolote-Setup-${VERSION}.exe.sha256" \
+            --title "Fotolote ${VERSION}" \
+            --notes "$notes" \
+            --verify-tag

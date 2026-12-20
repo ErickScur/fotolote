@@ -221,3 +221,70 @@ def test_archive_retry(tmp_path, monkeypatch):
     save(tmp_path, new, expected=old)
     assert len(list((tmp_path / "local/harness").glob("*.json"))) == 2
     assert read_run(tmp_path) == new
+
+
+VALIDATING = {
+    "F01": {"deps": [], "state": "Aceita"},
+    "F02": {"deps": ["F01"], "state": "Em validação"},
+    "F03": {"deps": ["F02"], "state": "Proposta"},
+    "F04": {"deps": ["F03"], "state": "Proposta"},
+    "F05": {"deps": ["F02"], "state": "Proposta"},
+}
+
+
+def test_dependency_in_validation_does_not_wait_for_human_acceptance():
+    assert new_run(["F03"], VALIDATING)["current"] == "F03"
+    with pytest.raises(ValueError, match="depende"):
+        new_run(["F04"], VALIDATING)
+    with pytest.raises(ValueError, match="já aceita"):
+        new_run(["F01"], VALIDATING)
+
+
+def test_extend_appends_ids_to_open_and_finished_lots():
+    from harness.run import extend
+
+    run = advance(new_run(["F03"], VALIDATING), "plan", "plano")
+    longer = extend(run, ["F04", "F05"], VALIDATING)
+    assert longer["ids"] == ["F03", "F04", "F05"]
+    assert (longer["current"], longer["next"]) == ("F03", "red")
+    assert longer["history"] == run["history"]
+    for bad in (["F03"], ["F04", "F04"], ["F99"], []):
+        with pytest.raises(ValueError):
+            extend(run, bad, VALIDATING)
+    with pytest.raises(ValueError, match="depende"):
+        extend(new_run(["F05"], VALIDATING), ["F04"], VALIDATING)
+    done = run
+    for event in ["red", "build", "verify", "review", "docs"]:
+        done = advance(done, event, "teste")
+    assert done["next"] == "done"
+    reopened = extend(done, ["F04"], VALIDATING)
+    assert (reopened["current"], reopened["next"]) == ("F04", "plan")
+
+
+def test_skip_moves_to_the_next_feature_and_survives_reload(tmp_path):
+    from harness.run import extend
+
+    run = advance(new_run(["F03", "F05"], VALIDATING), "plan", "plano")
+    skipped = advance(run, "skip", "motor ausente, segue o lote")
+    assert (skipped["current"], skipped["next"]) == ("F05", "plan")
+    assert skipped["history"][-1]["event"] == "skip"
+    with pytest.raises(ValueError):
+        advance(advance(run, "block", "pausa"), "skip", "bloqueado não pula")
+    last = advance(skipped, "skip", "também pulada")
+    assert last["next"] == "done"
+    save(tmp_path, extend(skipped, ["F04"], VALIDATING))
+    assert read_run(tmp_path)["ids"] == ["F03", "F05", "F04"]
+
+
+def test_cli_extend_and_skip(project, monkeypatch, capsys):
+    def call(*args):
+        return invoke(monkeypatch, capsys, *args)
+
+    with pytest.raises(SystemExit):
+        call("extend", "F02")
+    assert call("start", "F01")["current"] == "F01"
+    assert call("extend", "F02")["ids"] == ["F01", "F02"]
+    with pytest.raises(SystemExit):
+        call("extend", "F02")
+    assert call("record", "F01", "skip", "pulada por impedimento")["current"] == "F02"
+    assert call("brief")["run"]["history"][-1]["event"] == "skip"

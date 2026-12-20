@@ -4,42 +4,43 @@
 
 A métrica principal é o tempo ativo entre inserir o cartão e terminar uma entrega conferida. Separar tempo de trabalho, espera que impede seguir e processamento que pode continuar enquanto ela descansa. Um recurso que economiza dez segundos em 600 fotos evita 100 minutos de trabalho se não criar retrabalho equivalente. É uma simulação, não uma previsão.
 
-## Ordem recomendada
+## Ordem recomendada (atualizada em 19/12/2026 para MVP rápido)
 
 | Onda | Entrega utilizável | Decisão para seguir |
 |---|---|---|
-| 1. Fidelidade | F01–F02, inventário e motor RAW | O 3313 abre, as cores têm gestão de perfil e a fotógrafa reconhece uma base útil. Obter também NEFs D7000 e luz difícil |
-| 2. Editar por exceção | F03–F06, depois F10. Grupos, referência, revisão, exportação básica e presets | Comparar uma sequência com a rotina manual. Descobrir quantas vezes precisou abrir uma foto individual |
-| 3. Poder se afastar | F12 e F13. Fila recuperável e várias saídas. F11 pode avançar em paralelo se a seleção consumir muito tempo | Deixar um lote pequeno sem intervenção, interromper, retomar e conferir pela manhã. Nenhuma aprovação implícita |
-| 4. Uso recorrente | F07, F08 e F20. Geometria revisável, piloto de 2 mil no Windows e restauração de sessões | Conferir originais, tempo completo, erros silenciosos, repetição de trabalhos e recuperação em outra pasta |
-| 5. Edição localizada | F14, F16, depois F15 e F17 conforme demanda. Luz seletiva, estilo, pele e estúdio | Provar vantagem sobre controles globais e nenhuma perda de detalhes importantes na amostra revisada |
-| 6. Expansão opcional | F19 para regras avançadas, F18 para composições e F09 para aprendizado local autorizado | Ativar só módulos úteis à rotina. Aprendizado deve superar o melhor preset já disponível |
+| 1. Fidelidade | F01–F02 (Aceitas). Inventário Nikon NEF/JPG e prova RAW | Obter NEFs reais D7000 + D750 e 1 bloco contínuo inédito de 150–300 fotos |
+| 2. Base tonal e grupos | F03–F04 (Em validação). Agrupamento por luz e motor linear base | Confirmar aceite técnico de F03–F04 sabendo que a exposição será ancorada na referência da fotógrafa em F05 |
+| 3. MVP utilizável no Windows 11 | **F05 → F06 → F08**. UI guiada em 4 passos (vocabulário Lightroom), referência por grupo, alertas + amostra 10%, exportação Pen Drive/Banlek (sRGB+ICC) e ícone por duplo clique sem terminal | Testar em ensaio real no notebook Windows 11 (i7-9750H, 16 GB, SSD 200 GB). Medir tempo ativo e facilidade de uso sem ajuda técnica |
+| 4. Poder se afastar | **F10, F13, F12 e F20**. Presets por cena, perfis prontos (Pen Drive limpo e Banlek), fila noturna com anti-suspensão do Windows e religação de sessão ao mover SSD → HD | Deixar um lote rodar sem supervisão, interromper, retomar, mover pasta do SSD para o HD e conferir pela manhã |
+| 5. Sob demanda real | **F07, F11, F14 e F16**. Corte/rotação simples, triagem de rajadas, máscaras/pincel e cor criativa/P&B | Só construir o que a fotógrafa sentir falta depois de usar o MVP em ensaios reais |
+| 6. Chegar à máquina dela | **F27**. Instalador único para Windows, repositório público, atualização automática e a lista do que precisa funcionar no Windows 11 | Ela instala sozinha, grava um ensaio real e recebe uma atualização sem ajuda |
+| Congeladas (`Hipótese`) | **F09, F15, F17, F18 e F19**. Aprendizado local, retoque de pele, fundo de estúdio, composições/céu e motor de regras/plugins | Mantidas fora do escopo próximo por relação custo × benefício; regras simples de cena/câmera entram em F10 |
 
-A ordem é uma recomendação de prioridade. Dependências técnicas estão no índice. As extensões não bloqueiam o piloto tonal. Se a seleção já chega pronta, pular F11. Se ela nunca trabalha com fundo infinito, adiar F17. Se a maioria dos minutos estiver na exportação, antecipar F13 depois de F06.
+A ordem prioriza colocar o aplicativo funcionando nas mãos da fotógrafa no menor tempo possível. F08 foi desacoplada de F07 para liberar uso no Windows 11 logo após F06.
 
 ## Como seria um ensaio de 2 mil fotos
 
-**Antes de sair do computador.** Escolher origem, destino e um modelo de trabalho. Exibir exemplos de cada condição de luz com a foto típica e as duas mais difíceis. A fotógrafa pode corrigir uma e marcar quais controles valem para o grupo. Antes de iniciar, mostrar quantas serão processadas, poupadas por já estarem prontas ou separadas para revisão. Disponibilizar estimativa baseada na máquina, intervalo de duração e espaço livre. Sem medição, mostrar “calculando”.
+**Antes de sair do computador.** Abrir pelo ícone na Área de Trabalho. Passo 1: escolher a pasta do ensaio no SSD e onde salvar (Pen Drive ou pasta para Banlek). Passo 2: ver a foto típica e as duas mais difíceis de cada grupo de luz, ajustar a referência com os controles familiares do Lightroom e clicar em "Aplicar a este grupo". Antes de iniciar, ver em português claro quantas fotos serão exportadas, quantas já estavam prontas e se há espaço livre no SSD/destino. Sem medição prévia, mostrar "calculando".
 
-**Enquanto ela descansa.** Analisar e gerar prévias das incertas, renderizar só versões aprovadas para entrega, pular etapas inaplicáveis e registrar falhas. Não abrir diálogos bloqueantes por arquivo. Ao perder o disco de destino, pausar apenas a fila afetada. Nunca prometer processamento com o computador desligado ou suspenso. Oferecer impedir suspensão apenas durante o trabalho e restaurar a preferência ao fim.
+**Enquanto ela descansa.** Analisar e gerar prévias das incertas, renderizar só versões aprovadas para entrega, pular etapas inaplicáveis e registrar falhas. Não abrir diálogos bloqueantes por arquivo. Ao perder o disco/pen drive de destino, pausar apenas a fila afetada com aviso simples ("Conecte o pen drive novamente para continuar"). Nunca prometer processamento com o computador desligado ou suspenso. Em F12, oferecer impedir suspensão do Windows apenas durante o trabalho e restaurar a preferência ao fim.
 
 **Na volta.** Abrir diretamente as pendências. Exemplo fictício com categorias exclusivas de foto: 1.780 verificadas + 160 para revisão + 45 semelhantes ainda sem escolha + 15 falhas = 2.000. Mostrar primeiro o problema que afeta mais fotos. Oferecer corrigir uma e reaplicar às parecidas após prévia. Repetir só falhas. O número de arquivos gerados em formatos diferentes é outra contagem. Entrega pronta apenas após conferir faltas e destinos.
 
-## Três níveis de controle
+## Níveis de controle (UI extremamente simples por padrão)
 
-- **Rápido** — modelo de trabalho, intensidade, exemplos por grupo, revisar e iniciar. Sem painel avançado obrigatório.
-- **Ajustar** — alternar original e proposta, comparar vizinhas, bloquear controles, desfazer lote, editar uma máscara e escolher a extensão da mudança.
-- **Avançado** — versionar presets, compor condições, ordenar módulos compatíveis, escolher limites de memória e criar saídas. Sempre oferecer restauração dos padrões e simulação sem escrever.
+- **Simples (padrão obrigatório)** — 4 passos visíveis no topo (`1. Escolher pasta` → `2. Ajustar luzes` → `3. Revisar avisos` → `4. Exportar`), botões grandes com texto claro, vocabulário do Lightroom (*Exposição, Realces, Sombras, Brancos, Pretos, Temperatura, Preto e Branco*), Desfazer visível e zero jargão técnico. Sem painel avançado aberto.
+- **Mais opções (recolhido por padrão)** — alternar original/proposta, ver fotos vizinhas, unir ou dividir grupos, bloquear ajuste de uma foto individual, escolher perfil de saída (Pen Drive limpo, Banlek ou Impressão) e preencher Copyright/Autor.
+- **Avançado (Onda 2+, opcional)** — gerenciar presets por cena (F10), limites de cache/fila (F12) e religar pasta movida para o HD (F20). Sempre oferecer "Voltar ao padrão".
 
 ## Biblioteca inicial para calibrar com a fotógrafa
 
 | Modelo | Base sugerida | Recalcular por foto | Trava e revisão |
 |---|---|---|---|
-| Palco | WB da captura, redução de ruído por ISO, preservar pretos profundos | Luz no assunto e altas luzes do figurino | Não neutralizar refletores coloridos. Alertar rostos sem detalhe |
+| Palco | WB da captura, redução de ruído por ISO, preservar pretos profundos | Luz no assunto e altas luzes do figurino | Não neutralizar refletores coloridos. Alertar rostos escuros |
 | Esporte em quadra | Textura e cor moderadas, comparar rajadas | Exposição, reflexos no vidro e nitidez do gesto | Nunca recortar raquete ou bola automaticamente. Movimento pode ser intencional |
 | Festa em contraluz | Proteger janela, curva suave, grupo por mudança de luz | Equilíbrio entre sujeito e fundo, flash isolado | Não clarear toda a sala para corrigir uma face. Revisar roupa branca e halos |
-| Retrato de estúdio | Fundo e pessoa em máscaras separadas, opção de pele desligada | Contorno, sombra de contato, textura | Sem remover adereços. Mostrar cabelo a 100% |
-| Provas e entrega | Seleção aprovada, nomes ordenados e versões de saída | Orientação e ajuste de tamanho | Prova com marca opcional separada da entrega limpa. Confirmar ICC do laboratório |
+| Entrega Pen Drive | JPEG sRGB limpo, sem marca d'água, alta qualidade, data de captura preservada | Orientação | Remover GPS e histórico. Validar escrita sem hard links em FAT32/exFAT |
+| Entrega Banlek | JPEG sRGB otimizado para galeria/venda individual, data de captura preservada, Copyright opcional | Orientação e tamanho padrão | Sem marca d'água própria. Conferir cores em sRGB e contagem final |
 
 São propostas próprias. Nenhum pacote de terceiros será copiado. Não gravar valores Adobe diretamente em outro motor.
 

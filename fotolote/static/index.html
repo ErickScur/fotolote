@@ -1,0 +1,993 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="fotolote-chave" content="__CHAVE_SESSAO__">
+  <title>Estúdio de Revisão de Fotos</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header id="app-top" class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">◉</span>
+      <span class="brand-title">Estúdio de Revisão</span>
+    </div>
+
+    <nav class="steps-nav" aria-label="Etapas do trabalho">
+      <button type="button" class="step-btn active" data-step="1">1. Fotos</button>
+      <button type="button" class="step-btn" data-step="2" disabled>2. Editar as fotos</button>
+      <button type="button" class="step-btn" data-step="4" disabled>3. Gravar</button>
+    </nav>
+
+    <div class="topbar-actions">
+      <!-- AVISOS-INDICADOR (F24) -->
+      <button type="button" id="attention-indicator" class="attention-pill hidden" title="Olhar é opcional: as fotos com aviso também são gravadas."></button>
+      <span id="timer-display" class="timer-pill" title="Tempo de trabalho ativo nesta revisão">Tempo ativo: 00:00</span>
+      <button type="button" id="btn-undo" class="btn btn-secondary" disabled title="Voltar a última alteração (Ctrl+Z; no Mac, ⌘Z)">
+        ↶ Desfazer
+      </button>
+      <button type="button" id="btn-close-app" class="btn btn-quiet" title="Encerrar o programa neste computador">
+        Fechar o programa
+      </button>
+    </div>
+  </header>
+  <!-- UPDATE-UI-BEGIN (F27) -->
+  <div id="update-notice" class="update-notice hidden" role="status" aria-live="polite">
+    <p class="update-text"><span id="update-title"></span> <span id="update-notes" class="update-notes"></span></p>
+    <p id="update-message" class="update-message" aria-live="polite"></p>
+    <div class="update-actions">
+      <button type="button" id="btn-update-apply" class="btn btn-primary">Atualizar</button>
+      <button type="button" id="btn-update-later" class="btn btn-quiet">Depois</button>
+    </div>
+  </div>
+  <!-- UPDATE-UI-END -->
+
+  <div id="close-confirm" class="close-confirm hidden" role="alertdialog" aria-labelledby="close-confirm-text">
+    <span id="close-confirm-text">Fechar o programa agora? Seu trabalho já está salvo.</span>
+    <span id="close-confirm-queue" class="hidden">A fila de gravação está rodando. Se fechar agora, ela para e continua da próxima vez.</span>
+    <button type="button" id="btn-close-yes" class="btn btn-warn">Sim, fechar</button>
+    <button type="button" id="btn-close-no" class="btn btn-secondary">Voltar</button>
+  </div>
+
+  <div class="status-banner-row">
+    <div id="status-banner" class="status-banner hidden" role="status" aria-live="polite"></div>
+    <button type="button" id="btn-banner-close" class="banner-close hidden" aria-label="Fechar o aviso" title="Fechar o aviso">×</button>
+  </div>
+
+  <section id="queue-panel" class="queue-panel hidden" aria-labelledby="queue-title">
+    <button type="button" id="btn-queue-toggle" class="queue-toggle" aria-expanded="false" aria-controls="queue-body">
+      <span id="queue-title" class="queue-title">Fila de gravação</span>
+      <span id="queue-toggle-summary" class="queue-toggle-summary"></span>
+    </button>
+    <div id="queue-live" class="sr-only" role="status" aria-live="polite"></div>
+    <div id="queue-body" class="queue-body hidden">
+      <p id="queue-warning" class="queue-warning hidden" role="alert"></p>
+      <div id="queue-summary" class="queue-summary hidden" role="region" aria-labelledby="queue-summary-title" tabindex="-1">
+        <h2 id="queue-summary-title">Enquanto você estava fora</h2>
+        <p id="queue-summary-text"></p>
+        <p id="queue-summary-duration" class="helper-text"></p>
+        <ul id="queue-summary-list" class="queue-summary-list" aria-label="Situação de cada ensaio"></ul>
+        <button type="button" id="btn-queue-dismiss" class="btn btn-secondary">Já vi, pode fechar</button>
+      </div>
+      <ul id="queue-list" class="queue-list" aria-label="Ensaios na fila"></ul>
+      <p id="queue-state-text" class="helper-text" role="status"></p>
+      <div class="queue-controls">
+        <button type="button" id="btn-queue-start" class="btn btn-primary hidden">Começar a fila</button>
+        <button type="button" id="btn-queue-pause" class="btn btn-secondary hidden">Pausar a fila</button>
+        <button type="button" id="btn-queue-cancel" class="btn btn-warn hidden">Cancelar o ensaio atual</button>
+      </div>
+      <div id="queue-cancel-confirm" class="export-notice hidden" role="alertdialog" aria-labelledby="queue-cancel-question">
+        <p id="queue-cancel-question"><strong>Cancelar o ensaio atual?</strong> As fotos que já foram gravadas continuam no destino.</p>
+        <div class="export-actions">
+          <button type="button" id="btn-queue-cancel-no" class="btn btn-secondary">Não, continuar</button>
+          <button type="button" id="btn-queue-cancel-yes" class="btn btn-warn">Sim, cancelar</button>
+        </div>
+      </div>
+      <label class="check-row" for="chk-queue-awake">
+        <input type="checkbox" id="chk-queue-awake" aria-describedby="queue-awake-help queue-awake-unavailable">
+        <span>Não deixar o computador dormir enquanto grava</span>
+      </label>
+      <p id="queue-awake-help" class="helper-text">O computador volta ao normal quando a fila termina.</p>
+      <p id="queue-awake-unavailable" class="helper-text hidden">Este computador não permite controlar isso pelo programa.</p>
+      <p id="queue-message" class="export-message" role="status"></p>
+    </div>
+  </section>
+
+  <main id="app-main" class="workspace">
+    <!-- AVISO: PASTA DAS FOTOS MUDOU DE LUGAR (qualquer passo) -->
+    <section id="origin-notice" class="origin-notice hidden" role="status" aria-live="polite" aria-labelledby="origin-title">
+      <h2 id="origin-title" tabindex="-1">A pasta das fotos mudou de lugar</h2>
+      <p id="origin-text" class="origin-text"></p>
+      <p id="origin-help" class="helper-text">Seus ajustes estão guardados. Mostre onde a pasta está agora.</p>
+      <div id="relink-form" class="relink-form">
+        <label for="relink-input" class="field-label">Onde a pasta está agora</label>
+        <div class="folder-input-row">
+          <input id="relink-input" type="text" class="text-input" autocomplete="off" aria-describedby="relink-error relink-pick-note" placeholder="Exemplo: /Volumes/HD/Ensaios/Evento">
+          <button type="button" id="btn-relink-pick" class="btn btn-secondary btn-large">Escolher pasta…</button>
+          <button type="button" id="btn-relink-search" class="btn btn-primary btn-large">Procurar as fotos nesta pasta</button>
+          <button type="button" id="btn-relink-close" class="btn btn-quiet hidden">Agora não</button>
+        </div>
+        <p id="relink-pick-note" class="helper-text pick-note hidden" role="status"></p>
+        <p id="relink-error" class="relink-error" role="alert"></p>
+      </div>
+      <p id="relink-note" class="helper-text" role="status"></p>
+      <div id="relink-progress" class="relink-progress hidden">
+        <p id="relink-progress-text" class="export-progress-text"></p>
+        <div id="relink-bar" class="progress-bar" role="progressbar" aria-label="Andamento da conferência" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div id="relink-bar-fill" class="progress-fill"></div>
+        </div>
+        <div class="export-actions">
+          <button type="button" id="btn-relink-stop" class="btn btn-warn btn-large">Parar</button>
+        </div>
+      </div>
+      <div id="relink-result" class="relink-result hidden">
+        <p id="relink-result-text" class="export-result"></p>
+        <ul id="relink-result-lines" class="relink-lines" aria-label="O que a conferência encontrou"></ul>
+        <p id="relink-careful" class="relink-careful hidden">As fotos que não foram encontradas continuam no ensaio, mas não poderão ser gravadas até aparecerem.</p>
+        <div class="export-actions">
+          <button type="button" id="btn-relink-apply" class="btn btn-primary btn-large">Usar esta pasta</button>
+          <button type="button" id="btn-relink-retry" class="btn btn-secondary btn-large">Tentar outra pasta</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- PASSO 1: FOTOS -->
+    <section id="step-1" class="step-panel start">
+      <div class="welcome-card">
+        <h1>Escolha a pasta com as fotos do evento</h1>
+        <p class="lead">
+          As fotos originais nunca são alteradas. Tudo o que você ajustar fica salvo automaticamente neste computador.
+        </p>
+
+        <form id="folder-form" class="folder-form">
+          <label for="folder-input" class="field-label">Pasta das fotos</label>
+          <p id="folder-input-help" class="helper-text">Clique em Escolher pasta ou cole o caminho.</p>
+          <div class="folder-input-row">
+            <input
+              id="folder-input"
+              type="text"
+              class="text-input"
+              placeholder="Exemplo: /Users/Fotografa/Fotos/Evento"
+              autocomplete="off"
+              aria-describedby="folder-input-help"
+              required
+            >
+            <button type="button" id="btn-pick-folder" class="btn btn-secondary btn-large">
+              Escolher pasta…
+            </button>
+            <button type="submit" id="btn-open-folder" class="btn btn-primary btn-large">
+              Abrir pasta de fotos
+            </button>
+          </div>
+          <p id="folder-pick-note" class="helper-text pick-note hidden" role="status"></p>
+        </form>
+
+        <div id="session-summary-box" class="summary-box hidden">
+          <div class="summary-head">
+            <h2>Pasta carregada com sucesso</h2>
+            <div class="summary-actions">
+              <button type="button" id="btn-go-step2" class="btn btn-primary btn-large">
+                Continuar para 2. Editar as fotos →
+              </button>
+            </div>
+          </div>
+          <div class="summary-grid">
+            <div class="stat-card">
+              <span class="stat-number" id="sum-readable">0</span>
+              <span class="stat-label">Fotos que o programa leu</span>
+            </div>
+            <div class="stat-card">
+              <span class="stat-number" id="sum-groups">0</span>
+              <span class="stat-label">Grupos de luz parecida</span>
+            </div>
+            <div class="stat-card">
+              <span class="stat-number" id="sum-failures">0</span>
+              <span class="stat-label">Falhas de leitura</span>
+            </div>
+          </div>
+          <p id="export-done-notice" class="export-done-notice hidden">
+            Sua última gravação de fotos prontas terminou.
+            <button type="button" id="btn-export-view-result" class="btn btn-secondary">Ver resultado da gravação</button>
+          </p>
+        </div>
+
+        <details id="care-details" class="care-details">
+          <summary id="care-summary">Cuidar deste ensaio e do computador</summary>
+
+          <div class="care-block">
+            <h3>Mudei a pasta de lugar</h3>
+            <p class="helper-text">Se você levou as fotos do ensaio para outro disco ou outra pasta, mostre onde elas estão agora. Seus ajustes são mantidos.</p>
+            <button type="button" id="btn-relink-open" class="btn btn-secondary" disabled>Mostrar onde a pasta está agora</button>
+          </div>
+
+          <div class="care-block">
+            <h3>Espaço das prévias</h3>
+            <p id="cache-text" class="helper-text" role="status" aria-live="polite">Abra esta área para ver quanto espaço as prévias ocupam.</p>
+            <button type="button" id="btn-cache-clear" class="btn btn-secondary">Liberar espaço</button>
+            <div id="cache-confirm" class="export-notice hidden" role="alertdialog" aria-labelledby="cache-confirm-text">
+              <p id="cache-confirm-text">As prévias serão refeitas quando você abrir as fotos. Suas fotos, ajustes e entregas não são apagados.</p>
+              <div class="export-actions">
+                <button type="button" id="btn-cache-no" class="btn btn-secondary">Não, deixar como está</button>
+                <button type="button" id="btn-cache-yes" class="btn btn-warn">Sim, liberar espaço</button>
+              </div>
+            </div>
+            <p id="cache-message" class="export-message" role="status" aria-live="polite"></p>
+          </div>
+
+          <div class="care-block">
+            <h3>Guardar as decisões</h3>
+            <p class="helper-text">Guarda seus ajustes em um arquivo pequeno, sem copiar as fotos.</p>
+            <label for="archive-dest-input" class="field-label">Pasta onde guardar</label>
+            <div class="folder-input-row">
+              <input id="archive-dest-input" type="text" class="text-input" autocomplete="off">
+              <button type="button" id="btn-archive-pick" class="btn btn-secondary">Escolher pasta…</button>
+              <button type="button" id="btn-archive-save" class="btn btn-primary" disabled>Guardar as decisões deste ensaio</button>
+            </div>
+            <p id="archive-pick-note" class="helper-text pick-note hidden" role="status"></p>
+            <p id="archive-message" class="export-message" role="status" aria-live="polite"></p>
+          </div>
+
+          <div class="care-block">
+            <h3>Trazer decisões guardadas</h3>
+            <p class="helper-text">Cria um ensaio novo com as decisões guardadas, usando as fotos da pasta que você indicar.</p>
+            <label for="restore-file-input" class="field-label">Arquivo de decisões</label>
+            <input id="restore-file-input" type="text" class="text-input" autocomplete="off" placeholder="Cole aqui o caminho completo do arquivo">
+            <label for="restore-folder-input" class="field-label">Pasta das fotos</label>
+            <div class="folder-input-row">
+              <input id="restore-folder-input" type="text" class="text-input" autocomplete="off">
+              <button type="button" id="btn-restore-pick" class="btn btn-secondary">Escolher pasta…</button>
+              <button type="button" id="btn-restore-start" class="btn btn-primary">Trazer</button>
+            </div>
+            <p id="restore-pick-note" class="helper-text pick-note hidden" role="status"></p>
+            <p id="restore-message" class="export-message" role="status" aria-live="polite"></p>
+            <p id="restore-engine" class="relink-careful hidden" role="status"></p>
+            <button type="button" id="btn-restore-open" class="btn btn-primary hidden">Abrir o ensaio trazido</button>
+          </div>
+
+          <!-- UPDATE-UI-BEGIN (F27) -->
+          <div class="care-block">
+            <h3>Versão do programa</h3>
+            <p id="update-version" class="helper-text"></p>
+            <label class="stacks-check"><input type="checkbox" id="chk-update-check" checked> Procurar versão nova ao abrir</label>
+            <p class="helper-text">O programa só pergunta, uma vez ao abrir, qual é a versão mais nova. Nenhuma foto nem informação sua é enviada.</p>
+            <p id="update-pref-message" class="export-message" role="status" aria-live="polite"></p>
+          </div>
+          <!-- UPDATE-UI-END -->
+
+          <div class="care-block">
+            <h3>Algo não funcionou?</h3>
+            <p class="helper-text">Junta em um arquivo as informações que ajudam a entender o problema. Suas fotos não entram nele.</p>
+            <button type="button" id="btn-diagnostics" class="btn btn-secondary">Gerar pacote de diagnóstico</button>
+            <p id="diagnostics-note" class="helper-text" role="status"></p>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- PASSO 2: EDITAR AS FOTOS -->
+    <section id="step-2" class="step-panel bench hidden">
+      <!-- VISAO-GERAL-INICIO (F25) -->
+      <section id="overview" class="overview" aria-label="Todas as fotos do ensaio">
+        <div class="ov-top">
+          <div class="ov-words">
+            <p id="ov-summary" class="ov-summary" role="status" aria-live="polite"></p>
+            <p id="ov-guide" class="ov-guide"></p>
+          </div>
+          <div class="ov-next" role="group" aria-label="Próximo passo">
+            <button type="button" id="btn-ov-attention" class="btn btn-secondary hidden" title="Abre, uma por uma, as fotos em que o programa viu algo para você olhar">Ver as com aviso</button>
+            <button type="button" id="btn-ov-export" class="btn btn-secondary hidden" title="Vai para o passo de gravar todas as fotos, menos as que você deixou de fora">Ir para Gravar</button>
+            <button type="button" id="btn-ov-retry-read" class="btn btn-quiet hidden" title="O programa tenta abrir de novo os arquivos que não conseguiu ler. Confira antes se a pasta das fotos está ligada."></button>
+          </div>
+        </div>
+        <div class="ov-bar">
+          <div class="view-switch" role="group" aria-label="Como ver as fotos">
+            <button type="button" id="btn-view-grid" class="btn btn-secondary" aria-pressed="true" title="Todas as fotos lado a lado (tecla G)">▦ Grade (G)</button>
+            <button type="button" id="btn-view-photo" class="btn btn-secondary" aria-pressed="false" title="Abre a foto marcada para ajustar (tecla E). Dois cliques numa foto fazem o mesmo.">▭ Foto (E)</button>
+          </div>
+          <div class="ov-filters" role="group" aria-label="Quais fotos mostrar">
+            <button type="button" id="ov-filter-todas" class="btn btn-quiet ov-filter active" aria-pressed="true">Todas (<span id="ov-count-todas">…</span>)</button>
+            <button type="button" id="ov-filter-atencao" class="btn btn-quiet ov-filter" aria-pressed="false" title="Fotos com aviso para você olhar ou que não puderam ser lidas">Com aviso (<span id="ov-count-atencao">…</span>)</button>
+            <button type="button" id="ov-filter-fora" class="btn btn-quiet ov-filter" aria-pressed="false" title="Fotos que você deixou de fora: elas não serão gravadas">Fora da gravação (<span id="ov-count-fora">…</span>)</button>
+            <button type="button" id="btn-ov-stacks" class="btn btn-quiet ov-filter" title="Fotos quase iguais, juntas, para você escolher a melhor">Fotos parecidas<span id="ov-count-stacks"></span></button>
+            <label class="ov-group-label" for="ov-group">Grupo</label>
+            <select id="ov-group" class="select-input ov-group">
+              <option value="">Todos os grupos</option>
+            </select>
+          </div>
+          <span id="ov-count" class="filmstrip-count" role="status" aria-live="polite"></span>
+        </div>
+        <div id="ov-error" class="ov-error hidden" role="alert">
+          <span id="ov-error-text"></span>
+          <button type="button" id="btn-ov-retry" class="btn btn-secondary">Tentar de novo</button>
+        </div>
+        <p id="ov-empty" class="ov-empty hidden"></p>
+        <div id="ov-grid" class="ov-grid" role="listbox" aria-multiselectable="true" tabindex="0" aria-label="Fotos do ensaio. Use as setas para andar e Enter para abrir.">
+          <div id="ov-grid-track" class="ov-grid-track"></div>
+        </div>
+        <div class="ov-foot">
+          <button type="button" id="btn-legend-grid" class="btn btn-quiet legend-help" aria-expanded="false" aria-controls="legend-pop" aria-label="O que significam os símbolos nas fotos" title="O que significam os símbolos nas fotos">?</button>
+          <span class="filmstrip-legend" aria-hidden="true">
+            <span class="film-mark film-mark-ref">★</span> referência
+            <span class="film-mark film-mark-alert">!</span> aviso
+            <span class="film-mark film-mark-single">✎</span> ajuste só dela
+            <span class="film-mark film-mark-out">✕</span> fora da gravação
+          </span>
+          <label class="ov-size" for="ov-size" title="Muda o tamanho das fotos na grade">
+            <span>Tamanho</span>
+            <input id="ov-size" type="range" min="110" max="260" step="10" value="160">
+          </label>
+          <button type="button" id="btn-ov-redo-auto" class="btn btn-quiet" title="O programa calcula de novo a edição das fotos em que você ainda não mexeu. As outras ficam como estão.">Refazer a edição automática das fotos que eu não mexi</button>
+          <span class="ov-help" title="Clique marca uma foto. Shift ou Ctrl (⌘ no Mac) com clique marca várias. Dois cliques, Enter ou a tecla E abrem a foto. As setas andam pela grade. Ctrl+A marca todas.">Clique: marcar · Shift ou Ctrl + clique: várias · Dois cliques ou Enter: abrir · Setas: andar</span>
+        </div>
+      </section>
+      <!-- VISAO-GERAL-FIM -->
+      <div id="step2-bench" class="bench-main">
+        <aside class="bench-left" aria-label="Grupos de luz">
+          <div class="left-head">
+            <h2>Grupos de luz</h2>
+            <button type="button" id="btn-left-toggle-2" class="btn btn-quiet left-toggle" aria-expanded="true" aria-controls="groups-body" title="Esconder a lista de grupos">‹</button>
+          </div>
+          <div id="groups-body" class="left-body">
+            <p class="helper-text">Fotos com luz parecida ficam juntas. Ajuste uma e aplique ao grupo.</p>
+            <div id="groups-list" class="groups-list"></div>
+            <details id="group-more" class="group-more">
+              <summary>Mais opções do grupo</summary>
+              <p class="helper-text">Se o grupo juntou fotos de luz diferente, abra a primeira foto diferente e separe o grupo ali.</p>
+              <button type="button" id="btn-split-group" class="btn btn-secondary btn-block">
+                Dividir grupo nesta foto
+              </button>
+            </details>
+          </div>
+        </aside>
+
+        <section class="viewer-column" aria-label="Foto aberta">
+          <div class="viewer-toolbar">
+            <div class="viewer-title-group">
+              <button type="button" id="btn-bench-grid" class="btn btn-secondary" title="Volta para todas as fotos do ensaio (tecla G ou Esc)">▦ Grade (G)</button>
+              <strong id="step2-photo-name">Foto selecionada</strong>
+              <span id="step2-photo-badges" class="badge-row"></span>
+              <!-- VIEWER-ZOOM-BEGIN -->
+              <div class="zoom-pair" role="group" aria-label="Ampliação">
+                <button type="button" id="btn-zoom-reset" class="btn btn-quiet" title="Mostra a foto inteira">Ajustar</button>
+                <button type="button" id="btn-zoom-actual" class="btn btn-quiet" title="Amplia até 100%: um ponto da imagem para cada ponto da tela. É uma prévia ampliada, não o arquivo final. Clique na foto para alternar entre Ajustar e 100%.">100%</button>
+              </div>
+              <label class="zoom-control" for="zoom-range" title="Aproxima a foto. Com a foto aproximada, arraste para ver outra parte. Ctrl (ou Cmd) com a roda do mouse também aproxima.">
+                <input id="zoom-range" type="range" min="100" max="500" step="10" value="100" aria-label="Ampliação">
+                <span id="zoom-value">Inteira</span>
+              </label>
+              <span id="viewer-detail-note" class="viewer-detail-note hidden" role="status" aria-live="polite">carregando detalhe…</span>
+              <!-- VIEWER-ZOOM-END -->
+            </div>
+            <div class="viewer-controls">
+              <button type="button" id="btn-crop-open-bar" class="btn btn-secondary" aria-pressed="false" title="Corta e gira a foto aberta (tecla R)">Cortar e girar (R)</button>
+              <button type="button" id="btn-leave-out" class="btn btn-quiet" aria-pressed="false" title="Deixa esta foto fora da gravação (tecla X). Ela continua aqui e você pode voltar atrás.">Não gravar (X)</button>
+              <button type="button" id="btn-toggle-compare" class="btn btn-secondary" title="Mostra a foto original e a foto com ajustes (tecla Espaço)">
+                Antes / Depois (Espaço)
+              </button>
+              <label class="side-by-side-toggle" title="Mostra a original e a ajustada ao mesmo tempo">
+                <input type="checkbox" id="chk-side-by-side" checked>
+                <span>Ver lado a lado</span>
+              </label>
+            </div>
+          </div>
+
+          <div id="step2-stage" class="compare-stage side-by-side">
+            <figure id="pane-before" class="image-pane">
+              <figcaption class="pane-tag">Original</figcaption>
+              <div class="pan-viewport" data-pane="before">
+                <div id="geo-wrap" class="geo-wrap">
+                  <img id="img-before" alt="Foto original sem ajustes">
+                </div>
+              </div>
+            </figure>
+            <figure id="pane-after" class="image-pane">
+              <figcaption class="pane-tag pane-tag-accent">Com ajustes</figcaption>
+              <div class="pan-viewport" data-pane="after">
+                <img id="img-after" alt="Foto com proposta de ajustes">
+                <div id="alert-region-2" class="alert-region hidden" aria-hidden="true"></div>
+              </div>
+            </figure>
+            <!-- CROP-UI-BEGIN: moldura de corte sobre a foto inteira -->
+            <div id="crop-stage" class="crop-stage hidden" aria-label="Cortar e girar a foto">
+              <div id="crop-canvas" class="crop-canvas">
+                <img id="crop-img" class="crop-img" alt="Foto inteira para cortar e girar" draggable="false">
+                <div id="crop-frame" class="crop-frame" aria-hidden="true">
+                  <span class="crop-handle crop-h-nw"></span><span class="crop-handle crop-h-n"></span><span class="crop-handle crop-h-ne"></span>
+                  <span class="crop-handle crop-h-w"></span><span class="crop-handle crop-h-e"></span>
+                  <span class="crop-handle crop-h-sw"></span><span class="crop-handle crop-h-s"></span><span class="crop-handle crop-h-se"></span>
+                </div>
+              </div>
+              <p id="crop-hint" class="crop-hint" role="status" aria-live="polite"></p>
+            </div>
+            <!-- CROP-UI-END -->
+          </div>
+        </section>
+
+        <aside class="bench-right" aria-label="Ajustes da foto">
+          <div class="panel-scroll">
+            <!-- AVISOS-INICIO (F24) -->
+            <details id="sec-alerts-2" class="panel-section alerts-section">
+              <summary><span id="alerts-title-2">Avisos desta foto</span></summary>
+              <div id="alerts-card-2" class="section-body alerts-card"></div>
+            </details>
+            <!-- AVISOS-FIM -->
+            <!-- MODELOS-INICIO -->
+            <details id="presets-panel" class="presets-panel panel-section" open>
+              <summary>Modelos prontos</summary>
+              <div class="presets-body">
+                <p class="helper-text">Clique para aplicar nesta foto.</p>
+                <div id="presets-list" class="presets-list" role="radiogroup" aria-label="Modelos disponíveis"></div>
+                <p id="presets-status" class="helper-text presets-status" role="status" aria-live="polite"></p>
+              </div>
+            </details>
+            <!-- MODELOS-FIM -->
+
+            <details id="sec-light" class="panel-section" open>
+              <summary>Luz e Cor</summary>
+              <div class="section-body">
+                <div class="sliders-stack">
+                  <div class="slider-field">
+                    <label for="ctrl-exposure" id="lbl-exposure" title="Duplo clique no nome volta este controle ao zero">Exposição</label>
+                    <input id="ctrl-exposure" type="range" min="-3" max="3" step="0.05" value="0">
+                    <output id="out-exposure" for="ctrl-exposure">0.00</output>
+                  </div>
+                  <div class="slider-field">
+                    <label for="ctrl-highlights" id="lbl-highlights" title="Duplo clique no nome volta este controle ao zero">Realces</label>
+                    <input id="ctrl-highlights" type="range" min="-100" max="100" step="1" value="0">
+                    <output id="out-highlights" for="ctrl-highlights">0</output>
+                  </div>
+                  <div class="slider-field">
+                    <label for="ctrl-shadows" id="lbl-shadows" title="Duplo clique no nome volta este controle ao zero">Sombras</label>
+                    <input id="ctrl-shadows" type="range" min="-100" max="100" step="1" value="0">
+                    <output id="out-shadows" for="ctrl-shadows">0</output>
+                  </div>
+                  <div class="slider-field">
+                    <label for="ctrl-whites" id="lbl-whites" title="Duplo clique no nome volta este controle ao zero">Brancos</label>
+                    <input id="ctrl-whites" type="range" min="-100" max="100" step="1" value="0">
+                    <output id="out-whites" for="ctrl-whites">0</output>
+                  </div>
+                  <div class="slider-field">
+                    <label for="ctrl-blacks" id="lbl-blacks" title="Duplo clique no nome volta este controle ao zero">Pretos</label>
+                    <input id="ctrl-blacks" type="range" min="-100" max="100" step="1" value="0">
+                    <output id="out-blacks" for="ctrl-blacks">0</output>
+                  </div>
+                  <div class="slider-field">
+                    <label for="ctrl-temperature" id="lbl-temperature" title="Duplo clique no nome volta este controle ao zero">Temperatura</label>
+                    <input id="ctrl-temperature" type="range" min="-100" max="100" step="1" value="0">
+                    <output id="out-temperature" for="ctrl-temperature">0</output>
+                  </div>
+                </div>
+                <div class="light-row">
+                  <button type="button" id="btn-bw-toggle" class="btn btn-secondary" aria-pressed="false">
+                    Preto e Branco: Desligado
+                  </button>
+                  <button type="button" id="btn-reset-controls" class="btn btn-quiet" title="Volta todos os controles de luz e cor ao zero">Zerar tudo</button>
+                </div>
+                <p class="helper-text">Duplo clique no nome zera só aquele controle.</p>
+              </div>
+            </details>
+
+            <!-- CROP-UI-BEGIN: cortar e girar -->
+            <section id="crop-panel" class="crop-panel panel-section" aria-label="Cortar e girar">
+              <button type="button" id="btn-crop-open" class="btn btn-secondary btn-block crop-open" aria-pressed="false" title="Corta e gira a foto aberta. Tecla R.">Cortar e girar (R)</button>
+              <div id="crop-controls" class="crop-controls hidden">
+                <div class="crop-block">
+                  <h3>Proporção</h3>
+                  <div class="crop-ratios" role="group" aria-label="Proporção do corte">
+                    <button type="button" id="btn-crop-ratio-original" class="btn btn-secondary crop-chip" data-ratio="original" aria-pressed="false">Original</button>
+                    <button type="button" id="btn-crop-ratio-livre" class="btn btn-secondary crop-chip" data-ratio="livre" aria-pressed="true">Livre</button>
+                    <button type="button" id="btn-crop-ratio-1x1" class="btn btn-secondary crop-chip" data-ratio="1:1" aria-pressed="false">1:1</button>
+                    <button type="button" id="btn-crop-ratio-4x5" class="btn btn-secondary crop-chip" data-ratio="4:5" aria-pressed="false">4:5</button>
+                    <button type="button" id="btn-crop-ratio-3x2" class="btn btn-secondary crop-chip" data-ratio="3:2" aria-pressed="false">3:2</button>
+                    <button type="button" id="btn-crop-ratio-16x9" class="btn btn-secondary crop-chip" data-ratio="16:9" aria-pressed="false">16:9</button>
+                  </div>
+                  <div class="crop-row">
+                    <button type="button" id="btn-crop-flip" class="btn btn-quiet" disabled title="Troca entre foto deitada e em pé">Deitada / em pé</button>
+                    <button type="button" id="btn-crop-lock" class="btn btn-quiet" aria-pressed="false" title="Mantém a proporção ao arrastar">Travar proporção</button>
+                  </div>
+                </div>
+                <div class="crop-block">
+                  <h3>Ângulo</h3>
+                  <div class="crop-angle-row">
+                    <input id="crop-angle" type="range" min="-45" max="45" step="0.1" value="0" aria-label="Ângulo em graus" title="Duplo clique volta a zero">
+                    <input id="crop-angle-num" type="number" min="-45" max="45" step="0.1" value="0" aria-label="Ângulo em graus (número)">
+                    <span class="crop-degree" aria-hidden="true">°</span>
+                  </div>
+                  <div class="crop-row">
+                    <button type="button" id="btn-crop-auto" class="btn btn-secondary" disabled title="Endireita a foto pela linha do horizonte, quando o programa encontra uma">Automático</button>
+                  </div>
+                  <p id="crop-auto-note" class="helper-text crop-note" role="status" aria-live="polite"></p>
+                </div>
+                <p id="crop-status" class="helper-text crop-note" role="status" aria-live="polite"></p>
+                <div class="crop-row crop-end">
+                  <button type="button" id="btn-crop-reset" class="btn btn-quiet" disabled title="Tira o corte e o giro desta foto">Voltar ao original</button>
+                  <button type="button" id="btn-crop-done" class="btn btn-primary" title="Fecha o corte. Tecla Enter.">Concluir</button>
+                </div>
+              </div>
+            </section>
+            <!-- CROP-UI-END -->
+          </div>
+
+          <div id="step2-actions" class="panel-footer" role="group" aria-label="Levar os ajustes para outras fotos">
+            <p id="adapt-line" class="helper-text adapt-line hidden" role="status"></p>
+            <p id="autosave-status" class="helper-text autosave-status" role="status" aria-live="polite"></p>
+            <fieldset id="apply-mode" class="apply-mode">
+              <legend>Ao aplicar ao grupo</legend>
+              <label class="apply-mode-option" title="Ajustar cada foto pela referência: o programa usa esta foto como referência e ajusta a exposição de cada uma para o assunto ficar com a mesma luz.">
+                <input type="radio" name="apply-mode" id="apply-mode-adaptar" value="adaptar" checked aria-describedby="apply-mode-adaptar-help">
+                <span>Ajustar cada foto</span>
+              </label>
+              <label class="apply-mode-option" title="Copiar os mesmos valores: todas recebem exatamente os mesmos números.">
+                <input type="radio" name="apply-mode" id="apply-mode-copiar" value="copiar" aria-describedby="apply-mode-copiar-help">
+                <span>Copiar igual</span>
+              </label>
+              <p id="apply-mode-adaptar-help" class="sr-only apply-mode-help">Ajustar cada foto pela referência: o programa usa esta foto como referência e ajusta a exposição de cada uma para o assunto ficar com a mesma luz.</p>
+              <p id="apply-mode-copiar-help" class="sr-only apply-mode-help">Copiar os mesmos valores: todas recebem exatamente os mesmos números.</p>
+            </fieldset>
+            <div id="apply-actions" class="apply-actions">
+              <button type="button" id="btn-apply-group" class="btn btn-primary" title="Leva os ajustes desta foto para as outras do grupo. Antes de valer, o programa mostra quantas fotos mudam.">
+                Aplicar a este grupo
+              </button>
+              <button type="button" id="btn-apply-single" class="btn btn-secondary" title="Deixa esta foto com o ajuste só dela: aplicar ao grupo não muda esta foto">
+                Só esta foto
+              </button>
+              <p id="single-note" class="helper-text single-note hidden" role="status"></p>
+              <button type="button" id="btn-follow-group" class="btn btn-quiet hidden" title="A foto passa a receber de novo o que você aplicar ao grupo. Os ajustes que ela tem agora continuam.">Voltar a seguir o grupo</button>
+            </div>
+            <button type="button" id="apply-limit-link" class="btn btn-quiet hidden">Ver essas fotos</button>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- FOTOS PARECIDAS (aberta pelo botão da visão geral; não é uma etapa da navegação) -->
+    <section id="step-3" class="step-panel bench hidden">
+      <div class="bench-main">
+        <aside class="bench-left" aria-label="Fotos parecidas">
+          <div class="left-head">
+            <h2>Fotos parecidas</h2>
+          </div>
+          <div id="filters-body" class="left-body">
+            <p class="helper-text">Escolha a melhor de cada grupo de fotos quase iguais. Nenhuma foto some.</p>
+            <button type="button" id="btn-stacks-back" class="btn btn-secondary btn-block">‹ Voltar às fotos</button>
+          </div>
+        </aside>
+
+        <section id="step3-viewer" class="viewer-column hidden" aria-hidden="true">
+          <strong id="step3-photo-name" class="hidden"></strong>
+          <div id="step3-alerts-badges" class="badge-row hidden"></div>
+          <div id="step3-stage" class="single-stage hidden">
+            <div class="pan-viewport" data-pane="review">
+              <img id="img-review" alt="">
+              <div id="alert-region-3" class="alert-region hidden" aria-hidden="true"></div>
+            </div>
+            <span id="step3-view-tag" class="floating-tag hidden"></span>
+            <div id="step3-unreadable-msg" class="unreadable-box hidden"></div>
+          </div>
+        </section>
+
+        <aside id="step3-side" class="bench-right hidden" aria-hidden="true">
+          <details id="sec-alerts-3" class="hidden"><summary><span id="alerts-title-3"></span></summary><div id="alerts-card-3"></div></details>
+          <div id="step3-info" class="hidden"></div>
+        </aside>
+
+        <section id="stacks-view" class="stacks-view hidden" aria-label="Fotos parecidas">
+          <div id="stacks-list-area" class="stacks-list-area">
+            <h2>Fotos parecidas</h2>
+            <p class="helper-text">Aqui as fotos quase iguais ficam juntas para você escolher. Nenhuma foto some.</p>
+            <p id="stacks-status" class="stacks-status" role="status" aria-live="polite"></p>
+            <p id="stacks-text" class="helper-text"></p>
+            <div id="stacks-empty" class="stacks-empty hidden">
+              <p id="stacks-empty-text"></p>
+              <button type="button" id="btn-stacks-build" class="btn btn-approve">Procurar fotos parecidas</button>
+            </div>
+            <div id="stacks-progress" class="stacks-progress hidden">
+              <p id="stacks-progress-text" class="export-progress-text" role="status" aria-live="polite"></p>
+              <div id="stacks-progress-bar" class="progress-bar" role="progressbar" aria-label="Andamento da procura" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <div id="stacks-progress-fill" class="progress-fill"></div>
+              </div>
+            </div>
+            <details id="stacks-criteria" class="stacks-criteria">
+              <summary>O que conta na sugestão</summary>
+              <p class="helper-text">Desmarque o que atrapalha o tipo de foto que você faz. A sugestão é só uma ajuda: a escolha é sua.</p>
+              <label class="stacks-check"><input type="checkbox" id="stacks-crit-nitidez" checked> Nitidez</label>
+              <label class="stacks-check"><input type="checkbox" id="stacks-crit-exposicao" checked> Luz equilibrada</label>
+              <label class="stacks-check"><input type="checkbox" id="stacks-crit-olhos"> Olhos abertos</label>
+              <p id="stacks-crit-olhos-note" class="helper-text"></p>
+              <button type="button" id="btn-stacks-rebuild" class="btn btn-secondary">Procurar de novo com estas opções</button>
+            </details>
+            <ol id="stacks-list" class="stacks-list" role="list" aria-label="Grupos de fotos parecidas"></ol>
+          </div>
+          <div id="stacks-compare" class="stacks-compare hidden" role="region" aria-label="Comparar fotos parecidas lado a lado">
+            <div class="stacks-compare-bar">
+              <button type="button" id="stacks-compare-close" class="btn btn-secondary">Fechar comparação</button>
+              <div class="stacks-zoom" role="group" aria-label="Ampliação das duas fotos">
+                <button type="button" id="stacks-zoom-out" class="btn btn-secondary" aria-label="Diminuir a ampliação">−</button>
+                <span id="stacks-zoom-label" class="stacks-zoom-label" aria-live="polite">100%</span>
+                <button type="button" id="stacks-zoom-in" class="btn btn-secondary" aria-label="Aumentar a ampliação">+</button>
+                <button type="button" id="stacks-zoom-fit" class="btn btn-secondary">Ajustar</button>
+              </div>
+            </div>
+            <p class="helper-text">Setas trocam a foto do lado ativo · Tab troca de lado · + e − mudam a ampliação · X deixa a foto fora da gravação · Esc fecha. Ao arrastar uma foto, a outra acompanha.</p>
+            <div class="stacks-sides">
+            <div id="stacks-cmp-left" class="stacks-side" role="group" aria-label="Foto da esquerda">
+              <div class="stacks-side-head">
+                <strong id="stacks-cmp-left-name" class="stacks-name"></strong>
+                <span id="stacks-cmp-left-seals" class="badge-row"></span>
+              </div>
+              <div id="stacks-cmp-left-pane" class="stacks-pane" tabindex="0" aria-label="Foto da esquerda. Arraste para deslocar.">
+                <img id="stacks-cmp-left-img" alt="Foto da esquerda da comparação">
+              </div>
+              <p id="stacks-cmp-left-info" class="helper-text"></p>
+              <p id="stacks-cmp-left-state" class="stacks-state"></p>
+              <div class="stacks-side-actions">
+                <button type="button" id="stacks-cmp-left-prev" class="btn btn-secondary" aria-label="Foto anterior, lado esquerdo">← Anterior</button>
+                <button type="button" id="stacks-cmp-left-next" class="btn btn-secondary" aria-label="Próxima foto, lado esquerdo">Próxima →</button>
+                <button type="button" id="stacks-cmp-left-choose" class="btn btn-secondary">Escolher esta</button>
+                <button type="button" id="stacks-cmp-left-review" class="btn btn-secondary">Não gravar</button>
+              </div>
+            </div>
+            <div id="stacks-cmp-right" class="stacks-side" role="group" aria-label="Foto da direita">
+              <div class="stacks-side-head">
+                <strong id="stacks-cmp-right-name" class="stacks-name"></strong>
+                <span id="stacks-cmp-right-seals" class="badge-row"></span>
+              </div>
+              <div id="stacks-cmp-right-pane" class="stacks-pane" tabindex="0" aria-label="Foto da direita. Arraste para deslocar.">
+                <img id="stacks-cmp-right-img" alt="Foto da direita da comparação">
+              </div>
+              <p id="stacks-cmp-right-info" class="helper-text"></p>
+              <p id="stacks-cmp-right-state" class="stacks-state"></p>
+              <div class="stacks-side-actions">
+                <button type="button" id="stacks-cmp-right-prev" class="btn btn-secondary" aria-label="Foto anterior, lado direito">← Anterior</button>
+                <button type="button" id="stacks-cmp-right-next" class="btn btn-secondary" aria-label="Próxima foto, lado direito">Próxima →</button>
+                <button type="button" id="stacks-cmp-right-choose" class="btn btn-secondary">Escolher esta</button>
+                <button type="button" id="stacks-cmp-right-review" class="btn btn-secondary">Não gravar</button>
+              </div>
+            </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- PASSO 4: GRAVAR -->
+    <section id="step-4" class="step-panel deliver hidden">
+      <div class="deliver-main">
+        <form id="export-form" class="export-form deliver-left" novalidate>
+          <div class="deliver-inner">
+          <h1>Gravar as fotos prontas</h1>
+          <p class="lead">
+            Todos os seus ajustes já estão guardados com segurança neste computador.
+            Aqui você grava as fotos em uma pasta ou pen drive. As fotos originais nunca são alteradas.
+          </p>
+
+          <div class="export-block">
+            <h2>1. Onde gravar as fotos prontas</h2>
+            <label for="export-dest-input" class="field-label">Pasta onde gravar</label>
+            <div class="dest-row">
+              <input
+                id="export-dest-input"
+                type="text"
+                class="text-input export-input"
+                placeholder="Exemplo: /Volumes/MEU_PEN_DRIVE/Fotos prontas"
+                autocomplete="off"
+                aria-describedby="export-dest-help"
+              >
+              <button type="button" id="btn-pick-export-dest" class="btn btn-secondary">
+                Escolher pasta…
+              </button>
+            </div>
+            <p id="export-pick-note" class="helper-text pick-note hidden" role="status"></p>
+            <p id="export-dest-help" class="helper-text">
+              Use a pasta do seu pen drive ou uma pasta nova. Nunca escolha a pasta das fotos originais.
+            </p>
+            <p id="export-dest-estimate" class="export-row-estimate" role="status" aria-live="polite"></p>
+            <div id="export-extras" class="export-extras">
+            <div id="export-extra-1" class="export-extra hidden" role="group" aria-label="Pasta extra 1">
+              <label for="export-extra-1-dest" class="field-label">Outra pasta de destino</label>
+              <div class="dest-row">
+                <input
+                  id="export-extra-1-dest"
+                  type="text"
+                  class="text-input export-input"
+                  placeholder="Exemplo: /Volumes/MEU_PEN_DRIVE/Provas"
+                  autocomplete="off"
+                >
+                <button type="button" id="btn-pick-extra-1" class="btn btn-secondary">
+                  Escolher pasta…
+                </button>
+                <label for="export-extra-1-type" class="sr-only">Tipo de entrega</label>
+                <select id="export-extra-1-type" class="select-input export-type-select" title="Tipo de entrega">
+                  <option value="pen_drive">Pen Drive</option>
+                  <option value="banlek">Banlek</option>
+                  <option value="prova">Prova com marca</option>
+                  <option value="impressao">Impressão</option>
+                </select>
+                <button type="button" id="btn-remove-extra-1" class="btn btn-quiet">Tirar esta pasta</button>
+              </div>
+              <p id="export-extra-1-note" class="helper-text pick-note hidden" role="status"></p>
+              <p id="export-extra-1-help" class="helper-text"></p>
+              <label id="export-extra-1-print-row" class="check-row hidden" for="export-extra-1-print">
+                <input type="checkbox" id="export-extra-1-print">
+                <span>Preparar para impressão em laboratório</span>
+              </label>
+              <p id="export-extra-1-warn" class="export-row-warn hidden" role="alert"></p>
+              <p id="export-extra-1-estimate" class="export-row-estimate" role="status" aria-live="polite"></p>
+            </div>
+            <div id="export-extra-2" class="export-extra hidden" role="group" aria-label="Pasta extra 2">
+              <label for="export-extra-2-dest" class="field-label">Outra pasta de destino</label>
+              <div class="dest-row">
+                <input
+                  id="export-extra-2-dest"
+                  type="text"
+                  class="text-input export-input"
+                  placeholder="Exemplo: /Volumes/MEU_PEN_DRIVE/Provas"
+                  autocomplete="off"
+                >
+                <button type="button" id="btn-pick-extra-2" class="btn btn-secondary">
+                  Escolher pasta…
+                </button>
+                <label for="export-extra-2-type" class="sr-only">Tipo de entrega</label>
+                <select id="export-extra-2-type" class="select-input export-type-select" title="Tipo de entrega">
+                  <option value="pen_drive">Pen Drive</option>
+                  <option value="banlek">Banlek</option>
+                  <option value="prova">Prova com marca</option>
+                  <option value="impressao">Impressão</option>
+                </select>
+                <button type="button" id="btn-remove-extra-2" class="btn btn-quiet">Tirar esta pasta</button>
+              </div>
+              <p id="export-extra-2-note" class="helper-text pick-note hidden" role="status"></p>
+              <p id="export-extra-2-help" class="helper-text"></p>
+              <label id="export-extra-2-print-row" class="check-row hidden" for="export-extra-2-print">
+                <input type="checkbox" id="export-extra-2-print">
+                <span>Preparar para impressão em laboratório</span>
+              </label>
+              <p id="export-extra-2-warn" class="export-row-warn hidden" role="alert"></p>
+              <p id="export-extra-2-estimate" class="export-row-estimate" role="status" aria-live="polite"></p>
+            </div>
+            <div id="export-extra-3" class="export-extra hidden" role="group" aria-label="Pasta extra 3">
+              <label for="export-extra-3-dest" class="field-label">Outra pasta de destino</label>
+              <div class="dest-row">
+                <input
+                  id="export-extra-3-dest"
+                  type="text"
+                  class="text-input export-input"
+                  placeholder="Exemplo: /Volumes/MEU_PEN_DRIVE/Provas"
+                  autocomplete="off"
+                >
+                <button type="button" id="btn-pick-extra-3" class="btn btn-secondary">
+                  Escolher pasta…
+                </button>
+                <label for="export-extra-3-type" class="sr-only">Tipo de entrega</label>
+                <select id="export-extra-3-type" class="select-input export-type-select" title="Tipo de entrega">
+                  <option value="pen_drive">Pen Drive</option>
+                  <option value="banlek">Banlek</option>
+                  <option value="prova">Prova com marca</option>
+                  <option value="impressao">Impressão</option>
+                </select>
+                <button type="button" id="btn-remove-extra-3" class="btn btn-quiet">Tirar esta pasta</button>
+              </div>
+              <p id="export-extra-3-note" class="helper-text pick-note hidden" role="status"></p>
+              <p id="export-extra-3-help" class="helper-text"></p>
+              <label id="export-extra-3-print-row" class="check-row hidden" for="export-extra-3-print">
+                <input type="checkbox" id="export-extra-3-print">
+                <span>Preparar para impressão em laboratório</span>
+              </label>
+              <p id="export-extra-3-warn" class="export-row-warn hidden" role="alert"></p>
+              <p id="export-extra-3-estimate" class="export-row-estimate" role="status" aria-live="polite"></p>
+            </div>
+            </div>
+            <button type="button" id="btn-add-dest" class="btn btn-quiet">Gravar também em outra pasta</button>
+          </div>
+
+          <div class="export-block">
+            <h2 id="export-profile-title">2. Para que serão as fotos?</h2>
+            <div class="profile-choices" role="group" aria-labelledby="export-profile-title">
+              <button type="button" id="btn-profile-pen" class="profile-btn" aria-pressed="true">
+                <span class="profile-name">Pen Drive</span>
+                <span class="profile-desc">Fotos limpas, com a melhor qualidade</span>
+              </button>
+              <button type="button" id="btn-profile-banlek" class="profile-btn" aria-pressed="false">
+                <span class="profile-name">Banlek</span>
+                <span class="profile-desc">Prontas para enviar ao site</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="deliver-sections">
+            <details id="sec-export-types" class="panel-section">
+              <summary>Prova para a cliente e impressão<span id="sec-export-types-state" class="section-state hidden">em uso</span></summary>
+              <div class="section-body">
+                <p id="export-types-title" class="helper-text">Outros jeitos de gravar a primeira pasta.</p>
+                <div class="profile-choices" role="group" aria-labelledby="export-types-title">
+                  <button type="button" id="btn-profile-prova" class="profile-btn" aria-pressed="false">
+                    <span class="profile-name">Prova com marca</span>
+                    <span class="profile-desc">Fotos menores com a palavra PROVA</span>
+                  </button>
+                  <button type="button" id="btn-profile-impressao" class="profile-btn" aria-pressed="false">
+                    <span class="profile-name">Impressão</span>
+                    <span class="profile-desc">Tamanho cheio para laboratório</span>
+                  </button>
+                </div>
+                <p id="export-profile-help" class="helper-text hidden"></p>
+                <label id="export-print-row" class="check-row" for="chk-print">
+                  <input type="checkbox" id="chk-print" aria-describedby="export-print-help">
+                  <span>Preparar para impressão em laboratório</span>
+                </label>
+                <p id="export-print-help" class="helper-text">
+                  Marque só se o laboratório pedir. Na dúvida, deixe desmarcado.
+                </p>
+              </div>
+            </details>
+
+            <details id="sec-export-sign" class="panel-section">
+              <summary>Assinatura nas fotos (opcional)<span id="sec-export-sign-state" class="section-state hidden">em uso</span></summary>
+              <div class="section-body">
+                <label for="export-creator-input" class="field-label">Nome da fotógrafa (assinatura nas fotos)</label>
+                <input id="export-creator-input" type="text" class="text-input export-input" maxlength="120" autocomplete="off">
+                <label for="export-copyright-input" class="field-label">Direitos autorais</label>
+                <input id="export-copyright-input" type="text" class="text-input export-input" maxlength="200" autocomplete="off">
+                <p class="helper-text">Os dois campos ficam lembrados neste computador para a próxima vez.</p>
+              </div>
+            </details>
+
+            <details id="sec-export-later" class="panel-section">
+              <summary>Gravar mais tarde<span id="sec-export-later-state" class="section-state hidden">em uso</span></summary>
+              <div class="section-body">
+                <p class="helper-text">Deixe este ensaio esperando e grave vários de uma vez, um depois do outro. A fila aparece no alto da tela.</p>
+                <button type="button" id="btn-export-queue" class="btn btn-secondary" disabled>Deixar na fila para gravar depois</button>
+                <p id="export-queue-message" class="export-message" role="status" aria-live="polite"></p>
+              </div>
+            </details>
+          </div>
+          </div>
+        </form>
+
+        <aside id="export-side" class="deliver-right" aria-labelledby="export-side-title">
+          <div class="deliver-side-body">
+            <h2 id="export-side-title">O que será gravado</h2>
+            <div class="summary-grid">
+              <div class="stat-card">
+                <span class="stat-number" id="exp-torecord">0</span>
+                <span class="stat-label">Fotos a gravar</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-number" id="exp-leftout">0</span>
+                <span class="stat-label">Fora da gravação</span>
+              </div>
+            </div>
+            <p id="export-summary-text" class="deliver-summary" role="status" aria-live="polite"></p>
+            <p id="export-summary-out" class="helper-text"></p>
+            <p id="export-summary-kept" class="helper-text"></p>
+            <ul id="export-summary-dests" class="deliver-dests" aria-label="Onde as fotos serão gravadas"></ul>
+
+            <div id="export-empty-notice" class="export-notice hidden" role="status">
+              <strong id="export-empty-title">Nenhuma foto para gravar.</strong>
+              <span id="export-empty-why">Todas as fotos ficaram de fora ou não puderam ser lidas. Volte a "2. Editar as fotos" e use "Voltar a gravar" nas fotos que você quer.</span>
+            </div>
+
+            <p id="export-estimate" class="export-estimate" role="status" aria-live="polite"></p>
+            <p id="export-message" class="export-message" role="status" aria-live="polite"></p>
+
+        <div id="export-progress-box" class="export-progress-box hidden">
+          <h2 id="export-progress-title">Andamento da gravação</h2>
+          <div
+            id="export-progress"
+            class="progress-bar"
+            role="progressbar"
+            aria-label="Andamento da gravação"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+          >
+            <div id="export-progress-fill" class="progress-fill"></div>
+          </div>
+          <p id="export-progress-text" class="export-progress-text" role="status" aria-live="polite"></p>
+          <ul id="export-dest-list" class="export-dest-list hidden" aria-label="Andamento de cada pasta"></ul>
+          <p id="export-reason" class="export-reason hidden" role="status" aria-live="polite"></p>
+          <p id="export-result" class="export-result" role="status" aria-live="polite" tabindex="-1"></p>
+          <ul id="export-failures" class="export-failures" aria-label="Fotos que não foram gravadas"></ul>
+        </div>
+          </div>
+          <footer id="export-footer" class="panel-footer">
+            <div id="export-progress-actions" class="export-actions hidden">
+              <button type="button" id="btn-export-pause" class="btn btn-secondary btn-large hidden">Pausar</button>
+              <button type="button" id="btn-export-resume" class="btn btn-primary btn-large hidden">Continuar</button>
+              <button type="button" id="btn-export-cancel" class="btn btn-warn btn-large hidden">Cancelar</button>
+            </div>
+            <div id="export-cancel-confirm" class="export-notice hidden" role="alertdialog" aria-labelledby="export-cancel-question">
+              <p id="export-cancel-question"><strong>Cancelar a gravação?</strong> As fotos que já foram gravadas continuam no destino.</p>
+              <div class="export-actions">
+                <button type="button" id="btn-export-cancel-no" class="btn btn-secondary btn-large">Não, continuar</button>
+                <button type="button" id="btn-export-cancel-yes" class="btn btn-warn btn-large">Sim, cancelar</button>
+              </div>
+            </div>
+            <p id="export-start-hint" class="helper-text" role="status" aria-live="polite"></p>
+            <button type="button" id="btn-export-check" class="btn btn-secondary btn-block">Conferir espaço</button>
+            <button type="button" id="btn-export-start" class="btn btn-primary btn-large btn-block" disabled>Gravar as fotos</button>
+          </footer>
+        </aside>
+      </div>
+    </section>
+    <!-- SELECAO-INICIO (F25): resultado da última ação em várias fotos e fotos selecionadas -->
+    <section id="bulk-result" class="bulk-result hidden" role="status" aria-live="polite" aria-label="Resultado da última ação">
+      <span id="bulk-result-text"></span>
+      <button type="button" id="btn-bulk-undo" class="btn btn-secondary" title="Volta ao que era antes desta ação (Ctrl+Z; no Mac, ⌘Z)">↶ Desfazer</button>
+      <button type="button" id="btn-bulk-close" class="btn btn-quiet">Fechar</button>
+    </section>
+    <section id="selection-bar" class="selection-bar hidden" aria-label="Fotos selecionadas">
+      <strong id="sel-count" role="status" aria-live="polite"></strong>
+      <span id="sel-source" class="sel-source"></span>
+      <button type="button" id="btn-sel-group" class="btn btn-quiet" title="Marca todas as fotos do mesmo grupo de luz da foto atual">Selecionar o grupo</button>
+      <span class="sel-apply">
+        <button type="button" id="btn-sel-apply" class="btn btn-primary" title="Leva os ajustes da foto atual para as fotos marcadas. Antes de valer, o programa mostra quantas mudam.">Aplicar os ajustes da foto atual às selecionadas</button>
+        <label class="sr-only" for="sel-apply-mode">Como aplicar</label>
+        <select id="sel-apply-mode" class="select-input" title="Ajustando cada foto: o programa acerta a exposição de cada uma para o assunto ficar com a mesma luz da foto atual. Copiando igual: todas recebem os mesmos números.">
+          <option value="adaptar">ajustando cada foto</option>
+          <option value="copiar">copiando igual</option>
+        </select>
+      </span>
+      <button type="button" id="btn-sel-leave" class="btn btn-secondary" title="Deixa as fotos marcadas fora da gravação. Elas continuam aqui e você pode voltar atrás.">Não gravar</button>
+      <button type="button" id="btn-sel-clear" class="btn btn-quiet" title="Desmarca todas as fotos (tecla Esc)">Limpar (Esc)</button>
+    </section>
+    <!-- SELECAO-FIM -->
+    <div id="legend-pop" class="legend-pop hidden" role="note" aria-label="O que significam os símbolos nas fotos">
+      <ul>
+        <li><span class="film-mark film-mark-ref" aria-hidden="true">★</span> Foto de referência do grupo</li>
+        <li><span class="film-mark film-mark-alert" aria-hidden="true">!</span> Tem aviso para você olhar</li>
+        <li><span class="film-mark film-mark-single" aria-hidden="true">✎</span> Tem ajuste só dela</li>
+        <li><span class="film-mark film-mark-out" aria-hidden="true">✕</span> Fora da gravação: não será gravada</li>
+      </ul>
+    </div>
+    <!-- TIRA DE FOTOS (passos 2 e 3) -->
+    <section id="filmstrip-bar" class="filmstrip-bar hidden" aria-label="Tira de fotos">
+      <div class="filmstrip-head">
+        <span id="filmstrip-groups" class="filmstrip-groups">
+          <button type="button" id="btn-strip-group-prev" class="btn btn-quiet" title="Abre o grupo anterior">‹ Grupo anterior</button>
+          <button type="button" id="btn-strip-group-next" class="btn btn-quiet" title="Abre o próximo grupo">Próximo grupo ›</button>
+        </span>
+        <strong id="filmstrip-label" class="filmstrip-label"></strong>
+        <span id="filmstrip-count" class="filmstrip-count" role="status" aria-live="polite"></span>
+        <button type="button" id="btn-legend-strip" class="btn btn-quiet legend-help" aria-expanded="false" aria-controls="legend-pop" aria-label="O que significam os símbolos nas fotos" title="O que significam os símbolos nas fotos">?</button>
+        <span class="filmstrip-legend" aria-hidden="true">
+          <span class="film-mark film-mark-ref">★</span> referência
+          <span class="film-mark film-mark-alert">!</span> aviso
+          <span class="film-mark film-mark-single">✎</span> ajuste só dela
+          <span class="film-mark film-mark-out">✕</span> fora da gravação
+        </span>
+        <span class="filmstrip-help" title="No Mac, use ⌘Z para desfazer. Shift ou Ctrl com clique marca várias fotos na tira.">Setas ← → trocam de foto · Espaço: antes e depois · R: cortar e girar · X: não gravar · G: grade · Ctrl+Z: desfazer</span>
+      </div>
+      <div id="filmstrip" class="filmstrip" role="listbox" tabindex="0" aria-label="Fotos. Use as setas para trocar de foto." aria-orientation="horizontal">
+        <div id="filmstrip-track" class="filmstrip-track"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL DE CONFIRMAÇÃO DE ALCANCE DO GRUPO -->
+  <div id="group-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <h2 id="modal-title">Confirmar aplicação no grupo</h2>
+      <p id="modal-reach-text" class="modal-body-text"></p>
+      <label id="modal-option-row" class="check-row modal-option hidden" for="modal-option">
+        <input type="checkbox" id="modal-option">
+        <span id="modal-option-text"></span>
+      </label>
+      <div class="modal-actions">
+        <button type="button" id="btn-modal-cancel" class="btn btn-secondary btn-large">
+          Cancelar
+        </button>
+        <button type="button" id="btn-modal-confirm" class="btn btn-primary btn-large">
+          Confirmar aplicação
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div id="app-closed-notice" class="app-closed hidden" role="alert" tabindex="-1">
+    <p>Pode fechar esta janela.</p>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

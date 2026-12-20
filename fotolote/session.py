@@ -1,0 +1,5212 @@
+"""Versioned SQLite persistence for review sessions, immutable recipes, approvals, and undo."""
+
+import hashlib
+import json
+import math
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+import unicodedata
+from datetime import UTC, datetime
+from pathlib import Path
+
+from . import (
+    alerts,
+    applog,
+    autoadjust,
+    features,
+    geometry,
+    groups,
+    inventory,
+    presets,
+    stacks,
+    tone,
+)
+from .preview import validate_outside_source
+
+SCHEMA_VERSION = 8
+LENS_NOTE = {
+    "ligada": False,
+    "texto": "Correção de lente desligada: não há perfil confiável para esta lente.",
+}
+GEOMETRY_THUMB = 512  # long side, in pixels, of the thumbnail the proposal is computed from
+ORIGIN_SAMPLE = 20  # files looked up when checking that the photo folder is still there
+ORIGIN_MISSING_TEXT = "Não encontrei a pasta das fotos deste ensaio. Ela pode ter mudado de lugar."
+STEPS = ("1", "2", "3", "4")
+UNDO_LIMIT = 500  # small undo steps (one photo) kept per session; older ones are pruned
+UNDO_MASS_LIMIT = 100  # whole-session undo steps kept; small steps never push one of these out
+# Steps whose snapshot holds one photo (or one stack). Everything else is a mass step: it
+# carries a copy of the whole session, so those are the ones that make the file grow.
+UNDO_SMALL_ACTIONS = (
+    "approval",
+    "autosave",
+    "alert_fix",
+    "alert_dismiss",
+    "alert_restore",
+    "stack",
+    "preset_photo",
+    "photo_follow",
+)
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    source_dir TEXT NOT NULL,
+    sample_seed INTEGER NOT NULL,
+    active_seconds_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS groups (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    camera_label TEXT NOT NULL,
+    reference_source_id TEXT,
+    FOREIGN KEY(session_id) REFERENCES sessions(id)
+);
+
+CREATE TABLE IF NOT EXISTS sources (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    rel_path TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    camera TEXT NOT NULL,
+    capture TEXT NOT NULL,
+    iso INTEGER,
+    readable INTEGER NOT NULL,
+    error_reason TEXT,
+    group_id TEXT,
+    position INTEGER NOT NULL,
+    is_exception INTEGER NOT NULL DEFAULT 0,
+    exception_reason TEXT,
+    in_sample INTEGER NOT NULL DEFAULT 0,
+    alerts_json TEXT NOT NULL,
+    detector_status TEXT NOT NULL,
+    current_revision_id INTEGER,
+    FOREIGN KEY(session_id) REFERENCES sessions(id)
+);
+
+CREATE TABLE IF NOT EXISTS recipe_revisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    revision_number INTEGER NOT NULL,
+    controls_json TEXT NOT NULL,
+    author TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(session_id) REFERENCES sessions(id),
+    FOREIGN KEY(source_id) REFERENCES sources(id)
+);
+
+CREATE TABLE IF NOT EXISTS approvals (
+    source_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    recipe_revision_id INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(source_id) REFERENCES sources(id),
+    FOREIGN KEY(session_id) REFERENCES sessions(id),
+    FOREIGN KEY(recipe_revision_id) REFERENCES recipe_revisions(id)
+);
+
+CREATE TABLE IF NOT EXISTS undo_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    action_type TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(session_id) REFERENCES sessions(id)
+);
+"""
+
+EXPORT_SCHEMA_SQL = (
+    """
+CREATE TABLE export_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    profile TEXT NOT NULL,
+    color_space TEXT NOT NULL,
+    copyright TEXT,
+    creator TEXT,
+    state TEXT NOT NULL,
+    pause_reason TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(session_id) REFERENCES sessions(id)
+)
+""",
+    """
+CREATE TABLE export_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL,
+    source_id TEXT NOT NULL,
+    recipe_revision_id INTEGER NOT NULL,
+    item_key TEXT NOT NULL,
+    output_name TEXT NOT NULL,
+    state TEXT NOT NULL,
+    bytes INTEGER,
+    output_sha256 TEXT,
+    reason TEXT,
+    reservation_state TEXT,
+    reservation_ident TEXT,
+    temp_name TEXT,
+    pending_bytes INTEGER,
+    pending_sha256 TEXT,
+    updated_at TEXT NOT NULL,
+    UNIQUE(job_id, source_id, item_key),
+    FOREIGN KEY(job_id) REFERENCES export_jobs(id),
+    FOREIGN KEY(source_id) REFERENCES sources(id)
+)
+""",
+    """
+CREATE TABLE export_leases (
+    session_id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    renewed_at REAL NOT NULL,
+    FOREIGN KEY(session_id) REFERENCES sessions(id)
+)
+""",
+)
+
+
+PRESET_SCHEMA_SQL = (
+    """
+CREATE TABLE presets (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    scene TEXT NOT NULL,
+    favorite INTEGER NOT NULL DEFAULT 0,
+    revision INTEGER NOT NULL DEFAULT 1,
+    model_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+)
+""",
+    """
+CREATE TABLE preset_applications (
+    source_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    preset_id TEXT NOT NULL,
+    preset_revision INTEGER NOT NULL,
+    intensity REAL NOT NULL,
+    base_revision_id INTEGER NOT NULL,
+    result_revision_id INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(source_id) REFERENCES sources(id),
+    FOREIGN KEY(session_id) REFERENCES sessions(id)
+)
+""",
+)
+
+GEOMETRY_SCHEMA_SQL = (
+    """
+CREATE TABLE geometry_proposals (
+    source_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    proposal_json TEXT NOT NULL,
+    source_sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL
+)
+""",
+)
+
+QUEUE_SCHEMA_SQL = (
+    """
+CREATE TABLE queue_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    lines_json TEXT NOT NULL,
+    copyright TEXT,
+    creator TEXT,
+    priority INTEGER NOT NULL DEFAULT 0,
+    position INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    reason TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT
+)
+""",
+    """
+CREATE TABLE queue_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    summary_json TEXT,
+    keep_awake INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT
+)
+""",
+)
+
+
+AUTO_ADJUST_SCHEMA_SQL = (
+    """
+CREATE TABLE auto_adjustments (
+    source_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    revision_id INTEGER NOT NULL,
+    medida TEXT NOT NULL,
+    no_limite INTEGER NOT NULL,
+    exposicao REAL NOT NULL,
+    updated_at TEXT NOT NULL
+)
+""",
+)
+
+STACK_SCHEMA_SQL = (
+    """
+CREATE TABLE stacks (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    group_id TEXT,
+    position INTEGER NOT NULL,
+    keep_all INTEGER NOT NULL DEFAULT 0
+)
+""",
+    """
+CREATE TABLE stack_members (
+    stack_id TEXT NOT NULL,
+    source_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    sharpness REAL NOT NULL,
+    exposure TEXT NOT NULL,
+    eyes TEXT NOT NULL,
+    suggested INTEGER NOT NULL,
+    chosen INTEGER NOT NULL,
+    reason TEXT NOT NULL
+)
+""",
+    "CREATE INDEX idx_stack_members_stack ON stack_members (stack_id)",
+    """
+CREATE TABLE stack_state (
+    session_id TEXT PRIMARY KEY,
+    criteria_json TEXT NOT NULL,
+    built_at TEXT NOT NULL
+)
+""",
+)
+
+STACK_EXPOSURES = ("boa", "clara", "escura")
+STACK_EYES = ("abertos", "fechados", stacks.EYES_UNAVAILABLE)
+STACK_NOT_FOUND_TEXT = "Não encontrei este grupo de fotos parecidas."
+STACK_FOREIGN_TEXT = "Esta foto não está neste grupo de fotos parecidas."
+STACK_CRITERIA_TEXT = "Os critérios precisam ser ligados ou desligados."
+DEFAULT_STACK_CRITERIA = {"nitidez": True, "exposicao": True, "olhos": False}
+APPLY_MODES = ("copiar", "adaptar")
+ADAPT_AUTHOR = "grupo-adaptado"
+REDO_AUTHOR = "automática"  # F22: a redone automatic edit is still the program's own first edit
+
+# ---- L05 (F24 + F25): dismissed alerts, overview, selection, autosave
+DISMISSAL_SCHEMA_SQL = (
+    """
+CREATE TABLE IF NOT EXISTS alert_dismissals (
+    source_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    alert TEXT NOT NULL,
+    revision_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (source_id, alert)
+)
+""",
+)
+OVERVIEW_FILTERS = ("todas", "atencao", "prontas", "aprovadas", "nao_aprovadas", "fora")
+LEFT_OUT_MARK = "|f26"  # written after the time of a "left out" mark made by this version
+LEFT_OUT = "review"  # F26: the old "marked to review" state now means "left out of the export"
+DROP_APPROVAL = "DELETE FROM approvals WHERE source_id = ? AND status = 'approved'"
+DROP_MODEL_MARK = "DELETE FROM preset_applications WHERE source_id = ?"
+OVERVIEW_LIMIT = 200  # default page size of the overview listing
+OVERVIEW_MAX_LIMIT = 500
+SELECTION_MAX = 5000  # photo ids accepted in one selection request
+AUTOMATIC_AUTHOR = "automática"  # revisions written by the program alone start with this
+AUTOSAVE_AUTHOR = "individual-auto"
+AUTOSAVE_WINDOW = 10.0  # seconds between saves of one photo that still merge into one undo step
+AUTOSAVE_KEY_MAX = 40
+SELECTION_AUTHOR = "selecao"
+FIX_AUTHOR = "correcao-aviso"
+THUMB_MEMORY = 6  # linear thumbnails kept in memory for the photo being worked on
+SCOPED_UNDO = ("photo", "approvals", "dismissal")
+PHOTO_NOT_FOUND_TEXT = "Foto não encontrada."
+BAD_CONTROLS_TEXT = "Os valores dos ajustes são inválidos."
+BAD_REQUEST_TEXT = "O pedido é inválido."
+FOREIGN_IDS_TEXT = "Há fotos na seleção que não são deste ensaio."
+TOO_MANY_TEXT = f"Selecione no máximo {SELECTION_MAX} fotos de cada vez."
+BAD_REFERENCE_TEXT = "A foto de referência precisa ser uma foto legível deste ensaio."
+NO_SUCH_ALERT_TEXT = "Esta foto não tem este aviso."
+UNREADABLE_NOW_TEXT = (
+    "Não consegui ler esta foto agora, então nada foi guardado. "
+    "Confira se o arquivo continua na pasta das fotos."
+)
+FIX_WOULD_ALERT_TEXT = (
+    "Esta correção criaria outro aviso nesta foto, então não foi aplicada. "
+    'Ajuste à mão ou clique em "Está bom assim".'
+)
+NOT_FAILING_TEXT = "Esta foto não está com falha de leitura."
+RETRY_ON_OPEN_MAX = 50  # failures read again when the session opens; more waits for the button
+PLAN_TTL = 120.0  # seconds a previewed plan may be reused by the apply that follows it
+PLAN_MEMORY = 2  # previewed plans kept at a time
+
+
+def _autosave_clock():
+    return time.time()
+
+
+def _plan_clock():
+    return time.monotonic()
+
+
+def _count_pt(count):
+    """1234 -> '1.234', the way numbers are written in Brazil."""
+    return f"{int(count):,}".replace(",", ".")
+
+
+def _photos_pt(count, singular="foto", plural="fotos"):
+    return f"{_count_pt(count)} {singular if count == 1 else plural}"
+
+
+def _now_iso():
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _camera_label_for(cameras):
+    ordered = []
+    for cam in cameras:
+        label = (cam or "").strip() or "Câmera sem identificação"
+        if label not in ordered:
+            ordered.append(label)
+    return " + ".join(ordered) if ordered else "Câmera sem identificação"
+
+
+def _integrity_ok(path):
+    conn = sqlite3.connect(str(path))
+    try:
+        rows = conn.execute("PRAGMA integrity_check").fetchall()
+    finally:
+        conn.close()
+    return rows == [("ok",)]
+
+
+def _backup_database(conn, db_file, version=1):
+    """Copy the database with the SQLite backup API to a brand-new sibling file."""
+    for attempt in range(1, 1000):
+        suffix = f".v{version}.bak" if attempt == 1 else f".v{version}.{attempt}.bak"
+        target = db_file.with_name(db_file.name + suffix)
+        try:
+            os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except FileExistsError:
+            continue
+        break
+    else:
+        raise ValueError("Não foi possível criar a cópia de segurança do banco")
+    # `conn` holds the write lock; a separate reader connection copies the committed state.
+    reader = sqlite3.connect(str(db_file))
+    dest = sqlite3.connect(str(target))
+    try:
+        reader.backup(dest)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    finally:
+        dest.close()
+        reader.close()
+    return target
+
+
+class DatabaseTooNew(ValueError):
+    """The database was saved by a newer program version; it is never touched."""
+
+
+TOO_NEW_MESSAGE = (
+    "Este ensaio foi salvo por uma versão mais nova do programa. Atualize o programa para abrir."
+)
+
+
+def _step_v1_to_v2(conn):
+    for statement in EXPORT_SCHEMA_SQL:
+        conn.execute(statement)
+
+
+def _step_v2_to_v3(conn):
+    for statement in PRESET_SCHEMA_SQL:
+        conn.execute(statement)
+
+
+def _step_v3_to_v4(conn):
+    for statement in QUEUE_SCHEMA_SQL:
+        conn.execute(statement)
+
+
+def _step_v4_to_v5(conn):
+    for statement in GEOMETRY_SCHEMA_SQL:
+        conn.execute(statement)
+
+
+def _step_v5_to_v6(conn):
+    for statement in AUTO_ADJUST_SCHEMA_SQL:
+        conn.execute(statement)
+
+
+def _step_v6_to_v7(conn):
+    for statement in STACK_SCHEMA_SQL:
+        conn.execute(statement)
+
+
+def _step_v7_to_v8(conn):
+    for statement in DISMISSAL_SCHEMA_SQL:
+        conn.execute(statement)
+
+
+# Each step upgrades the schema from `key` to `key + 1`; add one step per new SCHEMA_VERSION.
+MIGRATIONS = {
+    1: _step_v1_to_v2,
+    2: _step_v2_to_v3,
+    3: _step_v3_to_v4,
+    4: _step_v4_to_v5,
+    5: _step_v5_to_v6,
+    6: _step_v6_to_v7,
+    7: _step_v7_to_v8,
+}
+
+
+def _migrate(conn, db_file):
+    """Back up once, then run every pending step in one transaction (all or nothing)."""
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError:
+        raise ValueError("O banco da sessão está em uso por outra janela; tente de novo.") from None
+    backup = None
+    try:
+        # Re-read under the write lock so concurrent openers migrate only once.
+        start = conn.execute("PRAGMA user_version").fetchone()[0]
+        if start == SCHEMA_VERSION:
+            conn.rollback()
+            return
+        if start > SCHEMA_VERSION:
+            raise DatabaseTooNew(TOO_NEW_MESSAGE)
+        if any(step not in MIGRATIONS for step in range(start, SCHEMA_VERSION)):
+            raise ValueError("Versão do banco incompatível")
+        try:
+            backup = _backup_database(conn, db_file, start)
+        except (sqlite3.Error, OSError) as exc:
+            raise ValueError("Não foi possível criar a cópia de segurança do banco") from exc
+        if not _integrity_ok(backup):
+            raise ValueError("A cópia de segurança do banco não passou na verificação")
+        for step in range(start, SCHEMA_VERSION):
+            MIGRATIONS[step](conn)
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        if backup is not None:
+            backup.unlink(missing_ok=True)
+        raise
+
+
+def _open_db(db_path):
+    db_file = Path(db_path).absolute()
+    db_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    conn = sqlite3.connect(str(db_file), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise DatabaseTooNew(TOO_NEW_MESSAGE)
+        if version == 0:
+            conn.executescript(SCHEMA_SQL)
+            for statement in (
+                *EXPORT_SCHEMA_SQL,
+                *PRESET_SCHEMA_SQL,
+                *QUEUE_SCHEMA_SQL,
+                *GEOMETRY_SCHEMA_SQL,
+                *AUTO_ADJUST_SCHEMA_SQL,
+                *STACK_SCHEMA_SQL,
+                *DISMISSAL_SCHEMA_SQL,
+            ):
+                conn.execute(statement)
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            conn.commit()
+        elif version < SCHEMA_VERSION:
+            _migrate(conn, db_file)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(sources)").fetchall()}
+        if "iso" not in cols:
+            conn.execute("ALTER TABLE sources ADD COLUMN iso INTEGER")
+            conn.commit()
+        job_cols = {r[1] for r in conn.execute("PRAGMA table_info(export_jobs)").fetchall()}
+        for column in ("batch_id", "batch_pos"):  # F13: groups the jobs of one pass
+            if job_cols and column not in job_cols:
+                conn.execute(f"ALTER TABLE export_jobs ADD COLUMN {column} INTEGER")
+                conn.commit()
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _tone_changed(before, after):
+    """True when light, colour or detail differ; a crop or rotation alone is not a tone change."""
+
+    def tone_part(controls):
+        return {k: v for k, v in tone.normalize_controls(controls).items() if k != "geometry"}
+
+    return tone_part(before) != tone_part(after)
+
+
+def _merge_controls_for_photo(existing_controls, incoming, iso, *, allow_geometry=False):
+    """Light and colour merge. Geometry is per photo: it comes only from the photo itself,
+    or from an explicit individual adjustment (`allow_geometry`); None never clears it."""
+    if type(incoming) is not dict:
+        raise ValueError("Controles devem ser um dicionário")
+    base = tone.normalize_controls(existing_controls or tone.neutral())
+    candidate = {**base, **incoming}
+    if not allow_geometry or incoming.get("geometry") is None:
+        candidate.pop("geometry", None)
+        if "geometry" in base:
+            candidate["geometry"] = base["geometry"]
+    if incoming.get("wb") is None:
+        candidate["wb"] = base["wb"]
+    normalized = tone.normalize_controls(candidate)
+    if "denoise" not in incoming or "sharpen" not in incoming:
+        if iso is not None and int(iso) > 0:
+            auto_denoise, auto_sharpen = tone.noise(int(iso), normalized["exposure_ev"])
+        else:
+            auto_denoise, auto_sharpen = base["denoise"], base["sharpen"]
+        if "denoise" not in incoming:
+            normalized["denoise"] = auto_denoise
+        if "sharpen" not in incoming:
+            normalized["sharpen"] = auto_sharpen
+    return normalized
+
+
+class StackNotFound(ValueError):
+    """The stack id does not exist in this session."""
+
+
+def _split_alerts(all_alerts, dismissed):
+    """(pending, dismissed) of one photo. "Falha de leitura" can never be dismissed."""
+    gone = [a for a in all_alerts if a in dismissed and a != alerts.ALERT_READ_FAILURE]
+    return [a for a in all_alerts if a not in gone], gone
+
+
+def clean_stack_criteria(raw):
+    """Validated criteria; the eye criterion is accepted but ignored (no detector with eyes)."""
+    if raw is None:
+        return dict(DEFAULT_STACK_CRITERIA)
+    if not isinstance(raw, dict):
+        raise ValueError(STACK_CRITERIA_TEXT)  # noqa: TRY004 - plain text for the screen
+    out = dict(DEFAULT_STACK_CRITERIA)
+    for key in DEFAULT_STACK_CRITERIA:
+        if key in raw:
+            if not isinstance(raw[key], bool):
+                raise ValueError(STACK_CRITERIA_TEXT)
+            out[key] = raw[key]
+    out["olhos"] = False
+    return out
+
+
+def stack_id_for(session_id, source_ids):
+    """Stable id: the same set of photos always yields the same stack id."""
+    digest = hashlib.sha1(f"{session_id}|{','.join(sorted(source_ids))}".encode()).hexdigest()
+    return "k" + digest[:12]
+
+
+def _capture_epoch(text):
+    moment = groups.moment(text)
+    return None if moment is None else (moment - datetime(1970, 1, 1)).total_seconds()
+
+
+class RevisionConflict(ValueError):
+    """The visible recipe was replaced before the decision was saved."""
+
+
+class ReviewRefused(ValueError):
+    """A request refused with a plain Portuguese sentence that the screen may show as is."""
+
+
+class PhotoNotFound(ReviewRefused):
+    """The photo id does not exist in this session."""
+
+
+class GroupNotFound(ReviewRefused):
+    """The group id does not exist in this session."""
+
+
+class OriginMissing(ReviewRefused):
+    """The photo folder cannot be reached right now: nothing may be computed or written."""
+
+
+class ReviewSession:
+    """Thread-safe persistent review session backed by versioned SQLite."""
+
+    def __init__(self, conn, db_path, session_id, detector=None):
+        self._conn = conn
+        self.db_path = Path(db_path).absolute()
+        self.session_id = session_id
+        self._detector = alerts.YuNetFaceDetector() if detector is None else detector
+        self._lock = threading.RLock()
+
+    def close(self):
+        with self._lock:
+            self._conn.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+
+    def _session_row(self):
+        row = self._conn.execute(
+            "SELECT * FROM sessions WHERE id = ?", (self.session_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError("Sessão não encontrada")
+        return row
+
+    def _capture_snapshot(self):
+        grp_rows = [
+            dict(r)
+            for r in self._conn.execute(
+                "SELECT id, position, camera_label, reference_source_id "
+                "FROM groups WHERE session_id = ? ORDER BY position ASC",
+                (self.session_id,),
+            ).fetchall()
+        ]
+        src_rows = [
+            dict(r)
+            for r in self._conn.execute(
+                "SELECT id, group_id, position, is_exception, exception_reason, "
+                "in_sample, alerts_json, detector_status, current_revision_id "
+                "FROM sources WHERE session_id = ? ORDER BY id ASC",
+                (self.session_id,),
+            ).fetchall()
+        ]
+        app_rows = [
+            dict(r)
+            for r in self._conn.execute(
+                "SELECT source_id, status, recipe_revision_id, updated_at "
+                "FROM approvals WHERE session_id = ? ORDER BY source_id ASC",
+                (self.session_id,),
+            ).fetchall()
+        ]
+        preset_rows = [
+            dict(r)
+            for r in self._conn.execute(
+                "SELECT source_id, preset_id, preset_revision, intensity, base_revision_id, "
+                "result_revision_id, updated_at FROM preset_applications "
+                "WHERE session_id = ? ORDER BY source_id ASC",
+                (self.session_id,),
+            ).fetchall()
+        ]
+        auto_rows = [
+            dict(r)
+            for r in self._conn.execute(
+                "SELECT source_id, revision_id, medida, no_limite, exposicao, updated_at "
+                "FROM auto_adjustments WHERE session_id = ? ORDER BY source_id ASC",
+                (self.session_id,),
+            ).fetchall()
+        ]
+        return {
+            "groups": grp_rows,
+            "sources": src_rows,
+            "approvals": app_rows,
+            "preset_applications": preset_rows,
+            "auto_adjustments": auto_rows,
+        }
+
+    def _push_undo(self, action_type, snapshot):
+        self._conn.execute(
+            "INSERT INTO undo_entries (session_id, action_type, snapshot_json, created_at) "
+            "VALUES (?, ?, ?, ?)",
+            (self.session_id, action_type, json.dumps(snapshot, sort_keys=True), _now_iso()),
+        )
+        # Each kind has its own limit, so a run of small steps never prunes a mass step.
+        small = action_type in UNDO_SMALL_ACTIONS
+        kind = (
+            f"action_type {'' if small else 'NOT '}IN ({','.join('?' * len(UNDO_SMALL_ACTIONS))})"
+        )
+        self._conn.execute(
+            f"DELETE FROM undo_entries WHERE session_id = ? AND {kind} AND id NOT IN ("
+            f"SELECT id FROM undo_entries WHERE session_id = ? AND {kind} "
+            "ORDER BY id DESC LIMIT ?)",
+            (
+                self.session_id,
+                *UNDO_SMALL_ACTIONS,
+                self.session_id,
+                *UNDO_SMALL_ACTIONS,
+                UNDO_LIMIT if small else UNDO_MASS_LIMIT,
+            ),
+        )
+
+    def _approval_snapshot(self, source_id):
+        """One photo's approval only: a full-session snapshot per approval grows quadratically."""
+        row = self._conn.execute(
+            "SELECT source_id, status, recipe_revision_id, updated_at "
+            "FROM approvals WHERE session_id = ? AND source_id = ?",
+            (self.session_id, source_id),
+        ).fetchone()
+        return {"scope": "approval", "source_id": source_id, "approval": row and dict(row)}
+
+    def _restore_approval(self, snapshot):
+        self._conn.execute(
+            "DELETE FROM approvals WHERE session_id = ? AND source_id = ?",
+            (self.session_id, snapshot["source_id"]),
+        )
+        previous = snapshot["approval"]
+        if previous:
+            self._conn.execute(
+                "INSERT INTO approvals "
+                "(source_id, session_id, status, recipe_revision_id, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    previous["source_id"],
+                    self.session_id,
+                    previous["status"],
+                    previous["recipe_revision_id"],
+                    previous["updated_at"],
+                ),
+            )
+
+    def _insert_revision(self, source_id, controls, author):
+        max_rev = self._conn.execute(
+            "SELECT COALESCE(MAX(revision_number), 0) FROM recipe_revisions WHERE source_id = ?",
+            (source_id,),
+        ).fetchone()[0]
+        next_num = int(max_rev) + 1
+        cur = self._conn.execute(
+            "INSERT INTO recipe_revisions "
+            "(session_id, source_id, revision_number, controls_json, author, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                self.session_id,
+                source_id,
+                next_num,
+                json.dumps(controls, sort_keys=True),
+                author,
+                _now_iso(),
+            ),
+        )
+        return int(cur.lastrowid)
+
+    def _drop_model_mark(self, row, new_controls):
+        """Light or colour changed by a path other than a model: the model is part of the
+        adjustments now, so the photo stops being marked with it (Undo gives the mark back).
+        A crop or rotation alone keeps it."""
+        existing = json.loads(row["controls_json"]) if row["controls_json"] else tone.neutral()
+        if _tone_changed(existing, new_controls):
+            self._conn.execute(DROP_MODEL_MARK, (row["id"],))
+
+    def _evaluate_photo_alerts(self, source_dir, rel_path, kind, controls):
+        try:
+            thumb = features.linear_thumbnail(Path(source_dir) / rel_path, kind)
+        except Exception:  # noqa: BLE001 - safe fallback if source became unreadable
+            return alerts.evaluate_alerts(None, read_error=True)
+        thumb = geometry.apply(thumb, (controls or {}).get("geometry"))  # "Corte próximo" is
+        return alerts.evaluate_alerts(thumb, controls=controls, detector=self._detector)
+
+    def _refresh_group_sample(self, group_id, sample_seed):
+        rows = self._conn.execute(
+            "SELECT s.id, s.alerts_json, a.no_limite AS off_reference FROM sources s "
+            "LEFT JOIN auto_adjustments a ON a.source_id = s.id "
+            "AND a.revision_id = s.current_revision_id "
+            "WHERE s.session_id = ? AND s.group_id = ? AND s.readable = 1 "
+            "ORDER BY s.position ASC",
+            (self.session_id, group_id),
+        ).fetchall()
+        member_ids = [r["id"] for r in rows]
+        alerted_ids = {r["id"] for r in rows if json.loads(r["alerts_json"]) or r["off_reference"]}
+        sampled = set(
+            alerts.select_random_sample(
+                member_ids, alerted_ids, ratio=0.10, minimum=5, seed=sample_seed
+            )
+        )
+        for mid in member_ids:
+            self._conn.execute(
+                "UPDATE sources SET in_sample = ? WHERE id = ?",
+                (1 if mid in sampled else 0, mid),
+            )
+
+    def get_source_for_preview(self, source_id, draft_controls=None):
+        """Internal source details for proxy rendering; never exposed directly in public API."""
+        with self._lock:
+            sess = self._session_row()
+            row = self._conn.execute(
+                "SELECT s.rel_path, s.sha256, s.kind, s.iso, s.readable, s.current_revision_id, "
+                "r.controls_json "
+                "FROM sources s LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
+                "WHERE s.session_id = ? AND s.id = ?",
+                (self.session_id, source_id),
+            ).fetchone()
+            if row is None or not row["readable"]:
+                raise ValueError("Foto indisponível para prévia")
+            saved_controls = (
+                json.loads(row["controls_json"]) if row["controls_json"] else tone.neutral()
+            )
+            controls = (
+                _merge_controls_for_photo(
+                    saved_controls, draft_controls, row["iso"], allow_geometry=True
+                )
+                if draft_controls is not None
+                else saved_controls
+            )
+            return {
+                "source_dir": Path(sess["source_dir"]),
+                "recipe_revision_id": row["current_revision_id"],
+                "rel_path": row["rel_path"],
+                "sha256": row["sha256"],
+                "kind": row["kind"],
+                "controls": controls,
+            }
+
+    def get_revision_history(self, source_id):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, revision_number, controls_json, author, created_at "
+                "FROM recipe_revisions WHERE session_id = ? AND source_id = ? "
+                "ORDER BY revision_number ASC",
+                (self.session_id, source_id),
+            ).fetchall()
+            return [
+                {
+                    "id": r["id"],
+                    "revision_number": r["revision_number"],
+                    "controls": json.loads(r["controls_json"]),
+                    "author": r["author"],
+                    "created_at": r["created_at"],
+                }
+                for r in rows
+            ]
+
+    def get_state(self):
+        with self._lock:
+            sess = self._session_row()
+            by_step = json.loads(sess["active_seconds_json"])
+            active_seconds = {
+                "by_step": {k: round(float(by_step.get(k, 0.0)), 3) for k in STEPS},
+                "total": round(sum(float(by_step.get(k, 0.0)) for k in STEPS), 3),
+            }
+            grp_rows = self._conn.execute(
+                "SELECT * FROM groups WHERE session_id = ? ORDER BY position ASC",
+                (self.session_id,),
+            ).fetchall()
+            src_rows = self._conn.execute(
+                "SELECT s.*, r.revision_number, r.controls_json, "
+                "a.status AS approval_status, a.recipe_revision_id AS approval_rev_id, "
+                "a.updated_at AS approval_at, "
+                "x.medida AS adapt_medida, x.no_limite AS adapt_limit, "
+                "x.exposicao AS adapt_ev, pm.preset_id AS model_id "
+                "FROM sources s "
+                "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
+                "LEFT JOIN approvals a ON a.source_id = s.id "
+                "LEFT JOIN preset_applications pm ON pm.source_id = s.id "
+                "LEFT JOIN auto_adjustments x ON x.source_id = s.id "
+                "AND x.revision_id = s.current_revision_id "
+                "WHERE s.session_id = ? "
+                "ORDER BY CASE WHEN s.group_id IS NULL THEN 1 ELSE 0 END ASC, s.position ASC",
+                (self.session_id,),
+            ).fetchall()
+            undo_count = self._conn.execute(
+                "SELECT COUNT(*) FROM undo_entries WHERE session_id = ?",
+                (self.session_id,),
+            ).fetchone()[0]
+            stored = {
+                r["source_id"]: (r["source_sha256"], r["proposal_json"])
+                for r in self._conn.execute(
+                    "SELECT source_id, source_sha256, proposal_json FROM geometry_proposals "
+                    "WHERE session_id = ?",
+                    (self.session_id,),
+                ).fetchall()
+            }
+
+            piles = {
+                r["source_id"]: {
+                    "id": r["stack_id"],
+                    "escolhida": bool(r["chosen"]) and not r["keep_all"],
+                    "tamanho": r["size"],
+                }
+                for r in self._conn.execute(
+                    "SELECT m.source_id, m.stack_id, m.chosen, k.keep_all, "
+                    "(SELECT COUNT(*) FROM stack_members n WHERE n.stack_id = m.stack_id) "
+                    "AS size FROM stack_members m JOIN stacks k ON k.id = m.stack_id "
+                    "WHERE m.session_id = ?",
+                    (self.session_id,),
+                ).fetchall()
+            }
+            group_order = {g["id"]: g["position"] for g in grp_rows}
+            ref_by_group = {g["id"]: g["reference_source_id"] for g in grp_rows}
+            dismissed_by = self._dismissed_map()  # F24
+            sorted_sources = sorted(
+                src_rows,
+                key=lambda r: (
+                    0 if r["group_id"] in group_order else 1,
+                    group_order.get(r["group_id"], 999999),
+                    r["position"],
+                    r["rel_path"],
+                ),
+            )
+            readable_ids = [r["id"] for r in sorted_sources if r["readable"]]
+            neighbor_map = {}
+            for idx, rid in enumerate(readable_ids):
+                neighbor_map[rid] = {
+                    "prev_id": readable_ids[idx - 1] if idx > 0 else None,
+                    "next_id": readable_ids[idx + 1] if idx + 1 < len(readable_ids) else None,
+                }
+
+            photos = []
+            by_group_members = {g["id"]: [] for g in grp_rows}
+            by_group_exceptions = {g["id"]: [] for g in grp_rows}
+            by_group_samples = {g["id"]: [] for g in grp_rows}
+            by_group_alerts = {g["id"]: 0 for g in grp_rows}
+
+            for r in sorted_sources:
+                photo_alerts = json.loads(r["alerts_json"])
+                adaptacao = None
+                if r["adapt_medida"] is not None:
+                    adaptacao = {
+                        "modo": "adaptar",
+                        "medida": r["adapt_medida"],
+                        "no_limite": bool(r["adapt_limit"]),
+                        "exposicao": r["adapt_ev"],
+                    }
+                    if adaptacao["no_limite"]:
+                        photo_alerts = [*photo_alerts, alerts.ALERT_OFF_REFERENCE]
+                controls = json.loads(r["controls_json"]) if r["controls_json"] else None
+                pending, dismissed = _split_alerts(photo_alerts, dismissed_by.get(r["id"], ()))
+                approval = None
+                if (
+                    r["approval_status"] is not None
+                    and r["approval_rev_id"] == r["current_revision_id"]
+                ):
+                    approval = {
+                        "status": r["approval_status"],
+                        "recipe_revision_id": r["approval_rev_id"],
+                    }
+                gid = r["group_id"]
+                if gid in by_group_members:
+                    by_group_members[gid].append(r["id"])
+                    if r["is_exception"]:
+                        by_group_exceptions[gid].append(r["id"])
+                    if r["in_sample"]:
+                        by_group_samples[gid].append(r["id"])
+                    if photo_alerts:
+                        by_group_alerts[gid] += 1
+
+                photos.append(
+                    {
+                        "id": r["id"],
+                        "rel_path": r["rel_path"],
+                        "filename": Path(r["rel_path"]).name,
+                        "camera": r["camera"],
+                        "capture": r["capture"],
+                        "kind": r["kind"],
+                        "readable": bool(r["readable"]),
+                        "group_id": gid,
+                        "position": r["position"],
+                        "is_reference": bool(gid and ref_by_group.get(gid) == r["id"]),
+                        "is_exception": bool(r["is_exception"]),
+                        "in_sample": bool(r["in_sample"]),
+                        "alerts": photo_alerts,
+                        "avisos_pendentes": pending,
+                        "avisos_dispensados": dismissed,
+                        "detector_status": r["detector_status"],
+                        "recipe_revision_id": r["current_revision_id"],
+                        "revision_number": r["revision_number"],
+                        "controls": controls,
+                        "geometria": (controls or {}).get("geometry"),
+                        "proposta_geometria": self._proposal_kind(stored.get(r["id"]), r["sha256"]),
+                        "adaptacao": adaptacao,
+                        "modelo": r["model_id"],
+                        "approval": approval,
+                        "left_out": r["approval_status"] == LEFT_OUT,
+                        "left_out_old": r["approval_status"] == LEFT_OUT
+                        and not str(r["approval_at"]).endswith(LEFT_OUT_MARK),
+                        "pilha": piles.get(r["id"]),
+                        "neighbors": neighbor_map.get(r["id"], {"prev_id": None, "next_id": None}),
+                    }
+                )
+
+            groups_out = [
+                {
+                    "id": g["id"],
+                    "position": g["position"],
+                    "camera_label": g["camera_label"],
+                    "reference_source_id": g["reference_source_id"],
+                    "member_ids": by_group_members[g["id"]],
+                    "exception_ids": by_group_exceptions[g["id"]],
+                    "sample_ids": by_group_samples[g["id"]],
+                    "alerted_count": by_group_alerts[g["id"]],
+                }
+                for g in grp_rows
+            ]
+
+            summary = {
+                "total_photos": len(photos),
+                "readable_photos": sum(1 for p in photos if p["readable"]),
+                "read_failures": sum(1 for p in photos if not p["readable"]),
+                "groups_count": len(groups_out),
+                "alerted_photos": sum(1 for p in photos if p["alerts"]),
+                "pending_alert_photos": sum(1 for p in photos if p["avisos_pendentes"]),
+                "sampled_photos": sum(1 for p in photos if p["in_sample"]),
+                "approved_photos": sum(
+                    1 for p in photos if p["approval"] and p["approval"]["status"] == "approved"
+                ),
+                "review_photos": sum(
+                    1 for p in photos if p["approval"] and p["approval"]["status"] == "review"
+                ),
+                "left_out_photos": sum(1 for p in photos if p["left_out"]),
+                "left_out_old_photos": sum(1 for p in photos if p["left_out_old"]),
+                "to_record_photos": sum(1 for p in photos if p["readable"] and not p["left_out"]),
+                "exceptions_count": sum(1 for p in photos if p["is_exception"]),
+                "can_undo": undo_count > 0,
+            }
+
+            return {
+                "session_id": self.session_id,
+                "summary": summary,
+                "origem": self.source_status(),
+                "active_seconds": active_seconds,
+                "groups": groups_out,
+                "photos": photos,
+            }
+
+    def source_status(self):
+        """Cheap check that the photo folder is reachable: no hashing, at most 20 lookups."""
+        with self._lock:
+            folder = Path(self._session_row()["source_dir"])
+            names = [
+                r["rel_path"]
+                for r in self._conn.execute(
+                    "SELECT rel_path FROM sources WHERE session_id = ? AND readable = 1 "
+                    "ORDER BY rel_path ASC LIMIT ?",
+                    (self.session_id, ORIGIN_SAMPLE),
+                ).fetchall()
+            ]
+        try:
+            # Any sampled photo is enough: after a partial relink the missing ones keep
+            # their old path, and they must not make the whole session look unreachable.
+            ok = os.path.isdir(folder) and (
+                not names or any(os.path.isfile(folder / name) for name in names)
+            )
+        except (OSError, ValueError):
+            ok = False
+        return {"disponivel": ok, "texto": None if ok else ORIGIN_MISSING_TEXT}
+
+    def decisions_snapshot(self):
+        """Folder, groups and per-photo decisions (readable photos only)."""
+        with self._lock:
+            sess = self._session_row()
+            groups_rows = self._conn.execute(
+                "SELECT id, position, camera_label, reference_source_id FROM groups "
+                "WHERE session_id = ? ORDER BY position ASC",
+                (self.session_id,),
+            ).fetchall()
+            rows = self._conn.execute(
+                "SELECT s.id, s.rel_path, s.sha256, s.kind, s.camera, s.capture, s.iso, "
+                "s.group_id, s.position, s.is_exception, s.exception_reason, "
+                "s.current_revision_id, r.controls_json, r.revision_number, "
+                "a.status AS approval_status, a.recipe_revision_id AS approval_rev_id, "
+                "p.preset_id, p.preset_revision, p.intensity "
+                "FROM sources s "
+                "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
+                "LEFT JOIN approvals a ON a.source_id = s.id "
+                "LEFT JOIN preset_applications p ON p.source_id = s.id "
+                "WHERE s.session_id = ? AND s.readable = 1 AND s.sha256 != '' "
+                "AND s.group_id IS NOT NULL",
+                (self.session_id,),
+            ).fetchall()
+            dismissed = self._dismissed_map()  # F24: "Está bom assim" on the current revision
+            photos = [{**dict(r), "dismissed": sorted(dismissed.get(r["id"], ()))} for r in rows]
+            return Path(sess["source_dir"]), [dict(g) for g in groups_rows], photos
+
+    def _drop_decisions_of(self, source_id):
+        for table in (
+            "approvals",
+            "preset_applications",
+            "auto_adjustments",
+            "alert_dismissals",
+            "recipe_revisions",
+            "geometry_proposals",
+        ):
+            self._conn.execute(f"DELETE FROM {table} WHERE source_id = ?", (source_id,))
+
+    def restore_overlay(self, spec, approvals=True):
+        """Replace a freshly created session's decisions by stored ones, in one transaction.
+
+        `spec` = {"groups": [{"label", "reference", "members": [source ids in order]}],
+        "photos": {source id: {"controls", "revision", "exception", "reason", "approval"}}}.
+        Photos that are not in `spec["photos"]` are dropped from the session.
+        """
+        with self._lock:
+            sess = self._session_row()
+            current = {
+                r["id"]: r
+                for r in self._conn.execute(
+                    "SELECT s.id, s.rel_path, s.kind, s.iso, r.controls_json FROM sources s "
+                    "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
+                    "WHERE s.session_id = ?",
+                    (self.session_id,),
+                ).fetchall()
+            }
+            fresh = {}
+            for source_id, item in spec["photos"].items():
+                row = current[source_id]
+                before = json.loads(row["controls_json"]) if row["controls_json"] else None
+                if before != item["controls"]:
+                    fresh[source_id] = self._evaluate_photo_alerts(
+                        sess["source_dir"], row["rel_path"], row["kind"], item["controls"]
+                    )
+            with self._conn:
+                sid = self.session_id
+                for source_id in current:
+                    self._drop_decisions_of(source_id)
+                    if source_id not in spec["photos"]:
+                        self._conn.execute("DELETE FROM sources WHERE id = ?", (source_id,))
+                for table in ("undo_entries", "groups"):
+                    self._conn.execute(f"DELETE FROM {table} WHERE session_id = ?", (sid,))
+                now = _now_iso()
+                for position, group in enumerate(spec["groups"]):
+                    group_id = "g_" + secrets.token_hex(5)
+                    self._conn.execute(
+                        "INSERT INTO groups (id, session_id, position, camera_label, "
+                        "reference_source_id) VALUES (?, ?, ?, ?, ?)",
+                        (group_id, sid, position, group["label"], group["reference"]),
+                    )
+                    for index, source_id in enumerate(group["members"]):
+                        item = spec["photos"][source_id]
+                        cur = self._conn.execute(
+                            "INSERT INTO recipe_revisions (session_id, source_id, "
+                            "revision_number, controls_json, author, created_at) "
+                            "VALUES (?, ?, ?, ?, 'restaurada', ?)",
+                            (
+                                sid,
+                                source_id,
+                                item["revision"],
+                                json.dumps(item["controls"], sort_keys=True),
+                                now,
+                            ),
+                        )
+                        revision_id = int(cur.lastrowid)
+                        self._conn.execute(
+                            "UPDATE sources SET group_id = ?, position = ?, is_exception = ?, "
+                            "exception_reason = ?, current_revision_id = ? WHERE id = ?",
+                            (
+                                group_id,
+                                index,
+                                1 if item["exception"] else 0,
+                                item["reason"],
+                                revision_id,
+                                source_id,
+                            ),
+                        )
+                        if source_id in fresh:
+                            self._conn.execute(
+                                "UPDATE sources SET alerts_json = ?, detector_status = ? "
+                                "WHERE id = ?",
+                                (
+                                    json.dumps(fresh[source_id]["alerts"], ensure_ascii=False),
+                                    fresh[source_id]["detector_status"],
+                                    source_id,
+                                ),
+                            )
+                        if (
+                            item["approval"] == LEFT_OUT
+                        ):  # F26: kept whatever the engine; approvals are ignored
+                            self._conn.execute(
+                                "INSERT INTO approvals (source_id, session_id, status, "
+                                "recipe_revision_id, updated_at) VALUES (?, ?, ?, ?, ?)",
+                                (
+                                    source_id,
+                                    sid,
+                                    item["approval"],
+                                    revision_id,
+                                    now + LEFT_OUT_MARK,
+                                ),
+                            )
+                        # like approvals, a dismissal is only kept when the picture is the same
+                        for alert in item.get("dismissed", ()) if approvals else ():
+                            self._conn.execute(
+                                "INSERT OR REPLACE INTO alert_dismissals (source_id, "
+                                "session_id, alert, revision_id, created_at) "
+                                "VALUES (?, ?, ?, ?, ?)",
+                                (source_id, sid, alert, revision_id, now),
+                            )
+                    self._refresh_group_sample(group_id, int(sess["sample_seed"]))
+
+    def relink_rows(self):
+        """Folder and photo identities (id, path, content hash) for matching a moved folder."""
+        with self._lock:
+            sess = self._session_row()
+            rows = self._conn.execute(
+                "SELECT id, rel_path, sha256 FROM sources "
+                "WHERE session_id = ? AND readable = 1 AND sha256 != '' ORDER BY rel_path ASC",
+                (self.session_id,),
+            ).fetchall()
+            return Path(sess["source_dir"]), [dict(r) for r in rows]
+
+    def relink_apply(self, new_dir, new_paths):
+        """Point the session at `new_dir` and the given photos at new relative paths, atomically."""
+        with self._lock, self._conn:
+            self._session_row()
+            self._conn.execute(
+                "UPDATE sessions SET source_dir = ? WHERE id = ?", (str(new_dir), self.session_id)
+            )
+            for source_id, rel_path in new_paths.items():
+                self._conn.execute(
+                    "UPDATE sources SET rel_path = ? WHERE session_id = ? AND id = ?",
+                    (rel_path, self.session_id, source_id),
+                )
+
+    def apply_individual_controls(self, source_id, controls):
+        tone.normalize_controls(controls)
+        with self._lock:
+            sess = self._session_row()
+            row = self._conn.execute(
+                "SELECT s.*, r.controls_json FROM sources s "
+                "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
+                "WHERE s.session_id = ? AND s.id = ?",
+                (self.session_id, source_id),
+            ).fetchone()
+            if row is None or not row["readable"]:
+                raise ValueError("Foto inválida para ajuste")
+            existing = json.loads(row["controls_json"]) if row["controls_json"] else tone.neutral()
+            normalized = _merge_controls_for_photo(
+                existing, controls, row["iso"], allow_geometry=True
+            )
+            snapshot = self._capture_snapshot()
+            alert_res = self._evaluate_photo_alerts(
+                sess["source_dir"], row["rel_path"], row["kind"], normalized
+            )
+            with self._conn:
+                self._push_undo("individual_controls", snapshot)
+                rev_id = self._insert_revision(source_id, normalized, "individual")
+                self._conn.execute(
+                    "UPDATE sources SET current_revision_id = ?, is_exception = 1, "
+                    "exception_reason = 'ajuste individual', alerts_json = ?, detector_status = ? "
+                    "WHERE id = ?",
+                    (
+                        rev_id,
+                        json.dumps(alert_res["alerts"], ensure_ascii=False),
+                        alert_res["detector_status"],
+                        source_id,
+                    ),
+                )
+                self._conn.execute(DROP_APPROVAL, (source_id,))
+                self._drop_model_mark(row, normalized)
+                if row["group_id"]:
+                    self._refresh_group_sample(row["group_id"], int(sess["sample_seed"]))
+            return self.get_state()
+
+    def preview_group_apply(
+        self, group_id, controls=None, *, mode="copiar", reference_source_id=None
+    ):
+        if mode not in APPLY_MODES:
+            raise ValueError("Modo de aplicação inválido.")
+        if mode == "adaptar":
+            with self._lock:
+                prep = self._adapt_prepare(group_id, controls, reference_source_id)
+            plan = self._adapt_plan(prep)  # reads the photos: never under the lock
+            return {**self._adapt_reach(plan), **self._adapt_summary(plan)}
+        if controls is not None:
+            tone.normalize_controls(controls)
+        with self._lock:
+            grp = self._conn.execute(
+                "SELECT id FROM groups WHERE session_id = ? AND id = ?",
+                (self.session_id, group_id),
+            ).fetchone()
+            if grp is None:
+                raise ValueError("Grupo não encontrado")
+            rows = self._conn.execute(
+                "SELECT id, is_exception FROM sources "
+                "WHERE session_id = ? AND group_id = ? AND readable = 1 ORDER BY position ASC",
+                (self.session_id, group_id),
+            ).fetchall()
+            target_ids = [r["id"] for r in rows if not r["is_exception"]]
+            exc_ids = [r["id"] for r in rows if r["is_exception"]]
+            return {
+                "group_id": group_id,
+                "total_in_group": len(rows),
+                "will_update": len(target_ids),
+                "preserved_exceptions": len(exc_ids),
+                "target_source_ids": target_ids,
+                "exception_source_ids": exc_ids,
+            }
+
+    # --------------------------------------------- adapt each photo to the reference (F21)
+
+    def _read_for_adapt(self, source_dir, row, existing):
+        """One thumbnail read per photo, with its own geometry applied and faces detected."""
+        try:
+            thumb = features.linear_thumbnail(Path(source_dir) / row["rel_path"], row["kind"])
+            thumb = geometry.apply(thumb, existing.get("geometry"))
+        except Exception:  # noqa: BLE001 - an unreadable photo is skipped, never fatal
+            return None
+        return thumb, alerts.detect_faces(thumb, detector=self._detector)
+
+    def _require_origin(self):
+        """Refuse to compute or write anything while the photo folder cannot be reached."""
+        if not self.source_status()["disponivel"]:
+            raise OriginMissing(ORIGIN_MISSING_TEXT)
+
+    def _adapt_prepare(self, group_id, controls, reference_source_id):
+        """Under the lock: check the request and copy the rows the calculation will read."""
+        if type(controls) is not dict:
+            raise ValueError("Informe os valores da foto de referência.")
+        tone.normalize_controls(controls)
+        sess = self._session_row()
+        grp = self._conn.execute(
+            "SELECT id, reference_source_id FROM groups WHERE session_id = ? AND id = ?",
+            (self.session_id, group_id),
+        ).fetchone()
+        if grp is None:
+            raise ValueError("Grupo não encontrado")
+        rows = self._conn.execute(
+            "SELECT s.*, r.controls_json FROM sources s "
+            "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
+            "WHERE s.session_id = ? AND s.group_id = ? AND s.readable = 1 "
+            "ORDER BY s.position ASC",
+            (self.session_id, group_id),
+        ).fetchall()
+        ref_id = grp["reference_source_id"] if reference_source_id is None else reference_source_id
+        by_id = {r["id"]: r for r in rows}
+        if type(ref_id) is not str or ref_id not in by_id:
+            raise ValueError("A foto de referência precisa ser uma foto legível deste grupo.")
+        self._require_origin()
+        return {
+            "group_id": group_id,
+            "sess": sess,
+            "rows": rows,
+            "ref_row": by_id[ref_id],
+            "controls": controls,
+        }
+
+    def _adapt_plan(self, prep):
+        """Outside the lock: what adapting the group to its reference would do; writes nothing."""
+        rows = prep["rows"]
+        return {
+            "group_id": prep["group_id"],
+            "rows": rows,
+            "targets": self._adapt_targets(prep["sess"], rows, prep["ref_row"], prep["controls"]),
+            "exceptions": [r["id"] for r in rows if r["is_exception"]],
+        }
+
+    def _unchanged_since(self, rows, group_id=None):
+        """Under the lock: ids of `rows` whose revision, exception mark and group are as read."""
+        now = {
+            r["id"]: r
+            for r in self._conn.execute(
+                "SELECT id, current_revision_id, is_exception, group_id, readable FROM sources "
+                "WHERE session_id = ?",
+                (self.session_id,),
+            )
+        }
+        same = set()
+        for row in rows:
+            seen = now.get(row["id"])
+            if (
+                seen is not None
+                and seen["readable"]
+                and seen["current_revision_id"] == row["current_revision_id"]
+                and bool(seen["is_exception"]) == bool(row["is_exception"])
+                and (group_id is None or seen["group_id"] == group_id)
+            ):
+                same.add(row["id"])
+        return same
+
+    @staticmethod
+    def _moved_text(moved):
+        if moved == 1:
+            return " 1 foto mudou enquanto o programa calculava e ficou como está."
+        if moved:
+            return f" {_count_pt(moved)} fotos mudaram enquanto o programa calculava e ficaram como estão."
+        return ""
+
+    def _adapt_targets(self, sess, rows, ref_row, controls, *, include_exceptions=False):
+        """Adapt each row to the adjusted reference (the F21 calculation); writes nothing."""
+        ref_id = ref_row["id"]
+        existing_of = {
+            r["id"]: json.loads(r["controls_json"]) if r["controls_json"] else tone.neutral()
+            for r in (*rows, ref_row)
+        }
+        source_dir = sess["source_dir"]
+
+        def read(row):  # nothing but the reference is kept: 2 000 thumbnails would be 1 GB
+            return self._read_for_adapt(source_dir, row, existing_of[row["id"]])
+
+        ref_read = read(ref_row)
+        if ref_read is None:
+            raise ValueError("Não consegui ler a foto de referência.")
+        ref_controls = _merge_controls_for_photo(existing_of[ref_id], controls, ref_row["iso"])
+        reference = autoadjust.measure_reference(ref_read[0], ref_controls, ref_read[1]["boxes"])
+        targets = []
+        for row in rows:
+            if row["is_exception"] and not include_exceptions:
+                continue
+            existing = tone.normalize_controls(existing_of[row["id"]])
+            if row["id"] == ref_id:
+                got = ref_read
+                merged = ref_controls
+                medida, limit = reference["medida"], False
+            else:
+                got = read(row)
+                if got is None:
+                    continue
+                solve_in = {**ref_controls, "wb": existing["wb"]}
+                result = autoadjust.adapt(got[0], reference, solve_in, got[1]["boxes"])
+                incoming = {
+                    **controls,
+                    "exposure_ev": result["exposicao"],
+                    "temperature": result["controls"]["temperature"],
+                }
+                merged = _merge_controls_for_photo(existing_of[row["id"]], incoming, row["iso"])
+                medida, limit = result["medida"], result["no_limite"]
+            changed = merged != existing
+            ev = None
+            if changed:
+                ev = alerts.evaluate_alerts(
+                    got[0], controls=merged, detector=self._detector, face_result=got[1]
+                )
+            targets.append(
+                {
+                    "row": row,
+                    "merged": merged,
+                    "changed": changed,
+                    "medida": medida,
+                    "no_limite": limit,
+                    "alerts": ev,
+                }
+            )
+        return targets
+
+    @staticmethod
+    def _adapt_reach(plan):
+        changed = [t["row"]["id"] for t in plan["targets"] if t["changed"]]
+        return {
+            "group_id": plan["group_id"],
+            "total_in_group": len(plan["rows"]),
+            "will_update": len(changed),
+            "preserved_exceptions": len(plan["exceptions"]),
+            "target_source_ids": changed,
+            "exception_source_ids": plan["exceptions"],
+        }
+
+    @staticmethod
+    def _adapt_summary(plan):
+        targets = plan["targets"]
+        measures = {t["medida"] for t in targets}
+        medida = measures.pop() if len(measures) == 1 else ("mista" if measures else "centro")
+        limit = sum(1 for t in targets if t["no_limite"])
+        count = len(targets)
+        if count == 0:
+            text = "Nenhuma foto para ajustar neste grupo."
+        else:
+            text = (
+                "A foto será ajustada para ficar com a luz da foto de referência."
+                if count == 1
+                else f"Cada uma das {count} fotos será ajustada para ficar com a luz "
+                "da foto de referência."
+            )
+        if limit == 1:
+            text += " 1 foto tem luz muito diferente e vai para a revisão."
+        elif limit:
+            text += f" {limit} fotos têm luz muito diferente e vão para a revisão."
+        return {"modo": "adaptar", "medida": medida, "no_limite": limit, "texto": text}
+
+    def apply_group_controls(self, group_id, controls, *, mode="copiar", reference_source_id=None):
+        if mode not in APPLY_MODES:
+            raise ValueError("Modo de aplicação inválido.")
+        tone.normalize_controls(controls)
+        if mode == "adaptar":
+            return self._apply_adapted(group_id, controls, reference_source_id)
+        with self._lock:
+            sess = self._session_row()
+            reach = self.preview_group_apply(group_id, controls)
+            self._require_origin()
+            rows = self._conn.execute(
+                "SELECT s.*, r.controls_json FROM sources s "
+                "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
+                "WHERE s.session_id = ? AND s.group_id = ? AND s.readable = 1 "
+                "ORDER BY s.position ASC",
+                (self.session_id, group_id),
+            ).fetchall()
+            targets = [r for r in rows if not r["is_exception"]]
+            merged_by_id = {
+                r["id"]: _merge_controls_for_photo(
+                    json.loads(r["controls_json"]) if r["controls_json"] else tone.neutral(),
+                    controls,
+                    r["iso"],
+                )
+                for r in targets
+            }
+        evaluated = {  # reads every photo: outside the lock, so the rest of the program answers
+            r["id"]: self._evaluate_photo_alerts(
+                sess["source_dir"], r["rel_path"], r["kind"], merged_by_id[r["id"]]
+            )
+            for r in targets
+        }
+        with self._lock:
+            same = self._unchanged_since(targets, group_id)
+            # a photo that cannot be read right now gets no revision (never a false failure)
+            readable = [
+                r for r in targets if alerts.ALERT_READ_FAILURE not in evaluated[r["id"]]["alerts"]
+            ]
+            writable = [r for r in readable if r["id"] in same]
+            if writable or not targets:
+                snapshot = self._capture_snapshot()
+                with self._conn:
+                    self._push_undo("group_controls", snapshot)
+                    for r in writable:
+                        rev_id = self._insert_revision(r["id"], merged_by_id[r["id"]], "grupo")
+                        ev = evaluated[r["id"]]
+                        self._conn.execute(
+                            "UPDATE sources SET current_revision_id = ?, alerts_json = ?, "
+                            "detector_status = ? WHERE id = ?",
+                            (
+                                rev_id,
+                                json.dumps(ev["alerts"], ensure_ascii=False),
+                                ev["detector_status"],
+                                r["id"],
+                            ),
+                        )
+                        self._conn.execute(DROP_APPROVAL, (r["id"],))
+                        self._drop_model_mark(r, merged_by_id[r["id"]])
+                    self._refresh_group_sample(group_id, int(sess["sample_seed"]))
+            written = [r["id"] for r in writable]
+            return {
+                **reach,
+                "will_update": len(written),
+                "target_source_ids": written,
+                "sem_leitura": len(targets) - len(readable),
+                "mudaram_no_meio": len(readable) - len(writable),
+                "state": self.get_state(),
+            }
+
+    def _apply_adapted(self, group_id, controls, reference_source_id):
+        with self._lock:
+            prep = self._adapt_prepare(group_id, controls, reference_source_id)
+        plan = self._adapt_plan(prep)  # reads the photos: never under the lock
+        with self._lock:
+            sess = self._session_row()
+            same = self._unchanged_since([t["row"] for t in plan["targets"]], group_id)
+            moved = len(plan["targets"]) - len(same)
+            plan = {**plan, "targets": [t for t in plan["targets"] if t["row"]["id"] in same]}
+            summary = self._adapt_summary(plan)
+            changed = [t for t in plan["targets"] if t["changed"]]
+            if changed:
+                snapshot = self._capture_snapshot()
+                now = _now_iso()
+                with self._conn:
+                    self._push_undo("group_adapt", snapshot)
+                    for t in changed:
+                        sid, ev = t["row"]["id"], t["alerts"]
+                        rev_id = self._insert_revision(sid, t["merged"], ADAPT_AUTHOR)
+                        self._conn.execute(
+                            "UPDATE sources SET current_revision_id = ?, alerts_json = ?, "
+                            "detector_status = ? WHERE id = ?",
+                            (
+                                rev_id,
+                                json.dumps(ev["alerts"], ensure_ascii=False),
+                                ev["detector_status"],
+                                sid,
+                            ),
+                        )
+                        self._conn.execute(DROP_APPROVAL, (sid,))
+                        self._drop_model_mark(t["row"], t["merged"])
+                        self._conn.execute(
+                            "INSERT OR REPLACE INTO auto_adjustments (source_id, session_id, "
+                            "revision_id, medida, no_limite, exposicao, updated_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                sid,
+                                self.session_id,
+                                rev_id,
+                                t["medida"],
+                                1 if t["no_limite"] else 0,
+                                t["merged"]["exposure_ev"],
+                                now,
+                            ),
+                        )
+                    self._refresh_group_sample(group_id, int(sess["sample_seed"]))
+            limit = summary["no_limite"]
+            count = len(changed)
+            if count == 0:
+                text = "Nenhuma foto precisou de ajuste."
+            elif count == 1:
+                text = "1 foto ajustada pela referência."
+            else:
+                text = f"{count} fotos ajustadas pela referência."
+            if limit == 1:
+                text += " 1 ficou no limite e foi para a revisão."
+            elif limit:
+                text += f" {limit} ficaram no limite e foram para a revisão."
+            return {
+                **self._adapt_reach(plan),
+                "modo": "adaptar",
+                "medida": summary["medida"],
+                "ajustadas": count,
+                "no_limite": limit,
+                "mudaram_no_meio": moved,
+                "texto": text + self._moved_text(moved),
+                "state": self.get_state(),
+            }
+
+    def set_approval(self, source_id, status, *, expected_revision=None):
+        if status not in {"approved", "review"}:
+            raise ValueError("Estado de aprovação inválido")
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id, readable, current_revision_id FROM sources "
+                "WHERE session_id = ? AND id = ?",
+                (self.session_id, source_id),
+            ).fetchone()
+            if row is None or not row["readable"] or row["current_revision_id"] is None:
+                raise ValueError("Foto não pode ser aprovada")
+            if expected_revision is not None and expected_revision != row["current_revision_id"]:
+                raise RevisionConflict
+            snapshot = self._approval_snapshot(source_id)
+            with self._conn:
+                self._push_undo("approval", snapshot)
+                self._conn.execute(
+                    "INSERT INTO approvals "
+                    "(source_id, session_id, status, recipe_revision_id, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT(source_id) DO UPDATE SET "
+                    "status = excluded.status, "
+                    "recipe_revision_id = excluded.recipe_revision_id, "
+                    "updated_at = excluded.updated_at",
+                    (
+                        source_id,
+                        self.session_id,
+                        status,
+                        row["current_revision_id"],
+                        _now_iso(),
+                    ),
+                )
+            return self.get_state()
+
+    # F26-BEGIN: leave one photo out of the export, and let an exception follow its group again
+
+    def set_left_out(self, source_id, left_out, *, expected_revision=None):
+        """Leave a photo out of the export ("Não gravar") or put it back; one undo step."""
+        if type(left_out) is not bool:
+            raise ReviewRefused("O pedido é inválido.")
+        with self._lock:
+            row = self._photo_row(source_id)
+            if not row["readable"] or row["current_revision_id"] is None:
+                raise ReviewRefused("Esta foto não foi lida, então não entra na gravação.")
+            if expected_revision is not None and expected_revision != row["current_revision_id"]:
+                raise RevisionConflict
+            snapshot = self._approval_snapshot(source_id)
+            current = snapshot["approval"] and snapshot["approval"]["status"] == LEFT_OUT
+            if bool(current) == left_out:
+                return {"mudou": False, "state": self.get_state()}
+            with self._conn:
+                self._push_undo("approval", snapshot)
+                if left_out:
+                    self._conn.execute(
+                        "INSERT INTO approvals "
+                        "(source_id, session_id, status, recipe_revision_id, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?) ON CONFLICT(source_id) DO UPDATE SET "
+                        "status = excluded.status, "
+                        "recipe_revision_id = excluded.recipe_revision_id, "
+                        "updated_at = excluded.updated_at",
+                        (
+                            source_id,
+                            self.session_id,
+                            LEFT_OUT,
+                            row["current_revision_id"],
+                            _now_iso() + LEFT_OUT_MARK,
+                        ),
+                    )
+                else:
+                    self._conn.execute("DELETE FROM approvals WHERE source_id = ?", (source_id,))
+            return {"mudou": True, "state": self.get_state()}
+
+    def set_left_out_many(self, source_ids, left_out):
+        """Leave several photos out (or put them back) in one undo step."""
+        if type(left_out) is not bool:
+            raise ReviewRefused(BAD_REQUEST_TEXT)
+        with self._lock:
+            self._session_row()
+            rows = {
+                r["id"]: r
+                for r in self._conn.execute(
+                    "SELECT id, readable, current_revision_id FROM sources WHERE session_id = ?",
+                    (self.session_id,),
+                )
+            }
+            wanted = self._checked_ids(source_ids, set(rows), "A lista de fotos é inválida.")
+            stored = {
+                r["source_id"]: dict(r)
+                for r in self._conn.execute(
+                    "SELECT source_id, status, recipe_revision_id, updated_at FROM approvals "
+                    "WHERE session_id = ?",
+                    (self.session_id,),
+                )
+            }
+            targets = [
+                sid
+                for sid in wanted
+                if rows[sid]["readable"]
+                and rows[sid]["current_revision_id"] is not None
+                and (stored.get(sid, {}).get("status") == LEFT_OUT) != left_out
+            ]
+            unread = sum(1 for sid in wanted if not rows[sid]["readable"])
+            if targets:
+                snapshot = {
+                    "scope": "approvals",
+                    "approvals": [{"source_id": sid, "row": stored.get(sid)} for sid in targets],
+                }
+                now = _now_iso() + LEFT_OUT_MARK
+                with self._conn:
+                    self._push_undo("approve_ready", snapshot)
+                    for sid in targets:
+                        if left_out:
+                            self._conn.execute(
+                                "INSERT INTO approvals "
+                                "(source_id, session_id, status, recipe_revision_id, updated_at) "
+                                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(source_id) DO UPDATE SET "
+                                "status = excluded.status, "
+                                "recipe_revision_id = excluded.recipe_revision_id, "
+                                "updated_at = excluded.updated_at",
+                                (
+                                    sid,
+                                    self.session_id,
+                                    LEFT_OUT,
+                                    rows[sid]["current_revision_id"],
+                                    now,
+                                ),
+                            )
+                        else:
+                            self._conn.execute("DELETE FROM approvals WHERE source_id = ?", (sid,))
+            return {"mudaram": len(targets), "sem_leitura": unread, "state": self.get_state()}
+
+    def follow_group_again(self, source_id, *, expected_revision=None):
+        """Turn the "only this photo" mark off; the adjustments stay as they are."""
+        with self._lock:
+            row = self._photo_row(source_id)
+            if expected_revision is not None and expected_revision != row["current_revision_id"]:
+                raise RevisionConflict
+            if not row["is_exception"]:
+                return {"mudou": False, "state": self.get_state()}
+            snapshot = self._photo_snapshot(row)
+            with self._conn:
+                self._push_undo("photo_follow", snapshot)
+                self._conn.execute(
+                    "UPDATE sources SET is_exception = 0, exception_reason = NULL WHERE id = ?",
+                    (source_id,),
+                )
+            return {"mudou": True, "state": self.get_state()}
+
+    # F26-END
+
+    # ------------------------------------------------ F22: redo the first automatic edit
+
+    def _redo_rows(self):
+        """Readable photos in group order, with what tells a human touched each one."""
+        has_dismissals = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'alert_dismissals'"
+        ).fetchone()
+        dismissed = (
+            "(SELECT COUNT(*) FROM alert_dismissals d WHERE d.source_id = s.id)"
+            if has_dismissals
+            else "0"
+        )
+        return self._conn.execute(
+            "SELECT s.id, s.rel_path, s.kind, s.group_id, s.is_exception, "
+            "s.sha256, s.capture, s.current_revision_id, r.controls_json, r.author, "
+            "(SELECT COUNT(*) FROM approvals a WHERE a.source_id = s.id) AS approved, "
+            "(SELECT COUNT(*) FROM preset_applications p WHERE p.source_id = s.id) AS modeled, "
+            f"{dismissed} AS dismissed "
+            "FROM sources s JOIN groups g ON g.id = s.group_id "
+            "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
+            "WHERE s.session_id = ? AND s.readable = 1 "
+            "ORDER BY g.position ASC, s.position ASC",
+            (self.session_id,),
+        ).fetchall()
+
+    @staticmethod
+    def _redo_untouched(row):
+        """True when the photo still carries the program's own first edit and nothing else."""
+        return (
+            row["author"] == REDO_AUTHOR
+            and not row["is_exception"]
+            and not row["approved"]
+            and not row["modeled"]
+            and not row["dismissed"]
+        )
+
+    @staticmethod
+    def _redo_text(changed, preserved, unread):
+        if changed == 0:
+            text = "Nenhuma foto precisou mudar: a edição automática já está atualizada."
+        elif changed == 1:
+            text = "A edição automática foi refeita em 1 foto."
+        else:
+            text = f"A edição automática foi refeita em {changed} fotos."
+        if preserved == 1:
+            text += " 1 foto que você já ajustou ou deixou de fora ficou como estava."
+        elif preserved:
+            text += (
+                f" {preserved} fotos que você já ajustou ou deixou de fora ficaram como estavam."
+            )
+        if unread == 1:
+            text += " Não consegui ler 1 foto; ela ficou como estava."
+        elif unread:
+            text += f" Não consegui ler {unread} fotos; elas ficaram como estavam."
+        return text
+
+    def _redo_plan(self, source_root, rows):
+        """Read, measure and propose WITHOUT the session lock: (plan, photos not read).
+
+        The whole group is measured so neighbours stay even and the frames the grouper set
+        apart at creation are set apart again. A file whose content is no longer the one the
+        session knows is not used at all.
+        """
+        by_group = {}
+        for row in rows:
+            by_group.setdefault(row["group_id"], []).append(row)
+        plan, unread = [], 0
+        for members in by_group.values():
+            if not any(self._redo_untouched(row) for row in members):
+                continue
+            entries, read = {}, []
+            for row in members:
+                path = source_root / row["rel_path"]
+                try:
+                    if inventory.digest(path) != row["sha256"]:
+                        raise ValueError("fonte alterada")
+                    thumb = features.linear_thumbnail(path, row["kind"])
+                    entries[row["id"]] = (
+                        thumb,
+                        features.measure(path, row["kind"], thumb=thumb),
+                    )
+                    read.append(row)
+                except Exception:  # noqa: BLE001 - an unreadable photo is skipped, never fatal
+                    unread += 1 if self._redo_untouched(row) else 0
+            resolved = _automatic_proposals(
+                entries, _isolated_frames(read, entries), self._detector
+            )
+            for row in read:
+                if not self._redo_untouched(row):
+                    continue
+                proposal = resolved[row["id"]]
+                controls = tone.normalize_controls(proposal["controls"])
+                if controls == tone.normalize_controls(json.loads(row["controls_json"])):
+                    continue
+                found = alerts.evaluate_alerts(
+                    entries[row["id"]][0], controls=controls, detector=self._detector
+                )
+                names = [*found["alerts"], *alerts.light_alerts(proposal["review"])]
+                plan.append((row, controls, names, found["detector_status"]))
+        return plan, unread
+
+    def redo_automatic(self):
+        """Recompute the first automatic edit on the photos nobody touched; one undo step.
+
+        A photo is left alone when its current edit is not the program's own, when it is a
+        "Só esta foto" exception, when it was approved or marked, had a model applied or an
+        alert dismissed. The whole group is measured so neighbours stay even, but only the
+        untouched photos are written. The photos are read and measured outside the session
+        lock; under it, a photo whose revision changed meanwhile is dropped and kept as it is.
+        """
+        with self._lock:
+            sess = self._session_row()
+            source_root = Path(sess["source_dir"])
+            if not source_root.is_dir():
+                raise ValueError(ORIGIN_MISSING_TEXT)
+            rows = self._redo_rows()
+        plan, unread = self._redo_plan(source_root, rows)
+        with self._lock:
+            current = {row["id"]: row for row in self._redo_rows()}
+            preserved = sum(1 for row in current.values() if not self._redo_untouched(row))
+            fresh = []
+            for item in plan:
+                now = current.get(item[0]["id"])
+                if now is None:
+                    continue
+                if now["current_revision_id"] != item[0]["current_revision_id"]:
+                    preserved += 1 if self._redo_untouched(now) else 0
+                elif self._redo_untouched(now):
+                    fresh.append(item)
+            if fresh:
+                snapshot = self._capture_snapshot()
+                with self._conn:
+                    self._push_undo("redo_automatic", snapshot)
+                    for row, controls, names, detector_status in fresh:
+                        rev_id = self._insert_revision(row["id"], controls, REDO_AUTHOR)
+                        self._conn.execute(
+                            "UPDATE sources SET current_revision_id = ?, alerts_json = ?, "
+                            "detector_status = ? WHERE id = ?",
+                            (
+                                rev_id,
+                                json.dumps(names, ensure_ascii=False),
+                                detector_status,
+                                row["id"],
+                            ),
+                        )
+                    for group_id in {item[0]["group_id"] for item in fresh}:
+                        self._refresh_group_sample(group_id, int(sess["sample_seed"]))
+            return {
+                "mudadas": len(fresh),
+                "preservadas": preserved,
+                "sem_leitura": unread,
+                "texto": self._redo_text(len(fresh), preserved, unread),
+                "state": self.get_state(),
+            }
+
+    # ===================================================== L05: F24 (alerts) + F25 (whole shoot)
+    # One rule for the whole program: an alert is PENDING unless it was dismissed on the
+    # photo's current revision; a photo is READY when it is readable and has no pending alert.
+
+    def _dismissed_map(self):
+        """source id -> alerts dismissed on that photo's CURRENT revision."""
+        found = {}
+        for r in self._conn.execute(
+            "SELECT d.source_id, d.alert FROM alert_dismissals d "
+            "JOIN sources s ON s.id = d.source_id AND s.current_revision_id = d.revision_id "
+            "WHERE d.session_id = ?",
+            (self.session_id,),
+        ):
+            found.setdefault(r["source_id"], set()).add(r["alert"])
+        return found
+
+    def _photo_row(self, source_id):
+        row = None
+        if isinstance(source_id, str) and source_id:
+            row = self._conn.execute(
+                "SELECT s.*, r.controls_json, x.no_limite AS off_reference FROM sources s "
+                "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
+                "LEFT JOIN auto_adjustments x ON x.source_id = s.id "
+                "AND x.revision_id = s.current_revision_id "
+                "WHERE s.session_id = ? AND s.id = ?",
+                (self.session_id, source_id),
+            ).fetchone()
+        if row is None:
+            raise PhotoNotFound(PHOTO_NOT_FOUND_TEXT)
+        return row
+
+    @staticmethod
+    def _row_alerts(row):
+        found = json.loads(row["alerts_json"]) if row["alerts_json"] != "[]" else []
+        if row["off_reference"]:
+            found = [*found, alerts.ALERT_OFF_REFERENCE]
+        return found
+
+    def thumb_source(self, source_id):
+        """What the thumbnail route needs to render the photo's current revision."""
+        with self._lock:
+            sess = self._session_row()
+            row = self._photo_row(source_id)
+            if not row["readable"] or row["current_revision_id"] is None:
+                raise ReviewRefused("Esta foto não pôde ser lida, então não tem miniatura.")
+            return {
+                "source_dir": Path(sess["source_dir"]),
+                "rel_path": row["rel_path"],
+                "sha256": row["sha256"],
+                "kind": row["kind"],
+                "controls": json.loads(row["controls_json"])
+                if row["controls_json"]
+                else tone.neutral(),
+                "recipe_revision_id": row["current_revision_id"],
+            }
+
+    # ------------------------------------------------------------------ overview listing
+
+    def _overview_rows(self):
+        """Every photo in the order of the state, with its alert, approval and ready status."""
+        rows = self._conn.execute(
+            "SELECT s.id, s.rel_path, s.readable, s.group_id, s.is_exception, s.in_sample, "
+            "s.alerts_json, s.current_revision_id, g.id AS known_group, "
+            "g.position AS group_position, g.camera_label, g.reference_source_id, "
+            "r.revision_number, r.author, a.status AS approval_status, "
+            "a.recipe_revision_id AS approval_rev_id, x.no_limite AS off_reference "
+            "FROM sources s "
+            "LEFT JOIN groups g ON g.id = s.group_id AND g.session_id = s.session_id "
+            "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
+            "LEFT JOIN approvals a ON a.source_id = s.id "
+            "LEFT JOIN auto_adjustments x ON x.source_id = s.id "
+            "AND x.revision_id = s.current_revision_id "
+            "WHERE s.session_id = ? "
+            "ORDER BY CASE WHEN g.id IS NULL THEN 1 ELSE 0 END ASC, g.position ASC, "
+            "s.position ASC, s.rel_path ASC",
+            (self.session_id,),
+        ).fetchall()
+        dismissed_by = self._dismissed_map()
+        out = []
+        for r in rows:
+            found = self._row_alerts(r)
+            pending, dismissed = _split_alerts(found, dismissed_by.get(r["id"], ()))
+            readable = bool(r["readable"])
+            approval = None
+            if (
+                r["approval_status"] is not None
+                and r["approval_rev_id"] == r["current_revision_id"]
+            ):
+                approval = r["approval_status"]
+            out.append(
+                {
+                    "row": r,
+                    "pending": pending,
+                    "dismissed": dismissed,
+                    "failed": not readable or alerts.ALERT_READ_FAILURE in found,
+                    "approval": approval,
+                    "left_out": r["approval_status"] == LEFT_OUT,
+                    "ready": readable and r["current_revision_id"] is not None and not pending,
+                }
+            )
+        return out
+
+    def _overview_item(self, entry):
+        r = entry["row"]
+        revision = r["current_revision_id"]
+        readable = bool(r["readable"])
+        thumb = None
+        if readable and revision is not None:
+            thumb = f"/api/sessions/{self.session_id}/photos/{r['id']}/thumb?rev={revision}"
+        return {
+            "id": r["id"],
+            "nome": Path(r["rel_path"]).name,
+            "legivel": readable,
+            "grupo_id": r["group_id"],
+            "grupo_posicao": None if r["known_group"] is None else r["group_position"] + 1,
+            "grupo_rotulo": r["camera_label"],
+            "referencia": bool(r["known_group"] and r["reference_source_id"] == r["id"]),
+            "avisos_pendentes": entry["pending"],
+            "avisos_dispensados": entry["dismissed"],
+            "excecao": bool(r["is_exception"]),
+            "aprovacao": entry["approval"],
+            "fora_da_gravacao": entry["left_out"],
+            "pronta": entry["ready"],
+            "revisao": revision,
+            "numero_revisao": r["revision_number"],
+            "automatica": bool(r["author"] and r["author"].startswith(AUTOMATIC_AUTHOR)),
+            "miniatura": thumb,
+        }
+
+    @staticmethod
+    def _overview_text(total, ready, attention, approved):
+        if total == 0:
+            return "Este ensaio não tem fotos."
+        text = "1 foto pronta." if ready == 1 else f"{_count_pt(ready)} fotos prontas."
+        if attention == 0:
+            text += " Nenhuma com aviso."
+        else:
+            text += f" {_count_pt(attention)} com aviso."
+        return text
+
+    def _overview_summary(self, entries):
+        total = len(entries)
+        ready = sum(1 for e in entries if e["ready"])
+        approved = sum(1 for e in entries if e["approval"] == "approved")
+        left_out = sum(1 for e in entries if e["left_out"])
+        sample = [e for e in entries if e["row"]["in_sample"]]
+        undo_count = self._conn.execute(
+            "SELECT COUNT(*) FROM undo_entries WHERE session_id = ?", (self.session_id,)
+        ).fetchone()[0]
+        return {
+            "total": total,
+            "prontas": ready,
+            "precisam_atencao": total - ready,
+            "aprovadas": approved,
+            "falhas_leitura": sum(1 for e in entries if e["failed"]),
+            "fora_da_gravacao": left_out,
+            "a_gravar": sum(1 for e in entries if e["row"]["readable"] and not e["left_out"]),
+            "prontas_para_aprovar": sum(1 for e in entries if e["ready"] and not e["approval"]),
+            "marcadas_revisar": sum(1 for e in entries if e["approval"] == "review"),
+            "amostra": {
+                "total": len(sample),
+                "aprovadas": sum(1 for e in sample if e["approval"] == "approved"),
+            },
+            "pode_desfazer": undo_count > 0,
+            "passos_desfazer": undo_count,
+            "texto": self._overview_text(total, ready, total - ready, approved),
+        }
+
+    def overview(self, filtro="todas", grupo=None, offset=0, limit=OVERVIEW_LIMIT, so_ids=False):
+        """Paged, filterable listing of every photo plus whole-shoot counts; reads no pixels."""
+        if not isinstance(filtro, str) or filtro not in OVERVIEW_FILTERS:
+            raise ReviewRefused("Filtro desconhecido.")
+        for number, low, high in ((offset, 0, None), (limit, 1, OVERVIEW_MAX_LIMIT)):
+            if type(number) is not int or number < low or (high is not None and number > high):
+                raise ReviewRefused("Página inválida.")
+        with self._lock:
+            self._session_row()
+            entries = self._overview_rows()
+            groups_out = {}
+            for g in self._conn.execute(
+                "SELECT id, position, camera_label, reference_source_id FROM groups "
+                "WHERE session_id = ? ORDER BY position ASC",
+                (self.session_id,),
+            ):
+                groups_out[g["id"]] = {
+                    "id": g["id"],
+                    "posicao": g["position"] + 1,
+                    "rotulo": g["camera_label"],
+                    "total": 0,
+                    "precisam_atencao": 0,
+                    "aprovadas": 0,
+                    "referencia": g["reference_source_id"],
+                }
+            if grupo is not None and (not isinstance(grupo, str) or grupo not in groups_out):
+                raise GroupNotFound("Grupo não encontrado.")
+            for e in entries:
+                group = groups_out.get(e["row"]["group_id"])
+                if group is not None:
+                    group["total"] += 1
+                    group["precisam_atencao"] += 0 if e["ready"] else 1
+                    group["aprovadas"] += 1 if e["approval"] == "approved" else 0
+            keep = {
+                "todas": lambda e: True,
+                "atencao": lambda e: not e["ready"],
+                "prontas": lambda e: e["ready"],
+                "aprovadas": lambda e: e["approval"] == "approved",
+                "nao_aprovadas": lambda e: e["approval"] != "approved",
+                "fora": lambda e: e["left_out"],
+            }[filtro]
+            chosen = [
+                e for e in entries if keep(e) and (grupo is None or e["row"]["group_id"] == grupo)
+            ]
+            body = {
+                "filtro": filtro,
+                "grupo": grupo,
+                "offset": offset,
+                "limit": limit,
+                "total_filtrado": len(chosen),
+            }
+            if so_ids:
+                body["ids"] = [e["row"]["id"] for e in chosen]
+            else:
+                page = chosen[offset : offset + limit]
+                more = offset + limit < len(chosen)
+                body["proximo_offset"] = offset + limit if more else None
+                body["itens"] = [self._overview_item(e) for e in page]
+            body["resumo"] = self._overview_summary(entries)
+            body["grupos"] = list(groups_out.values())
+            return body
+
+    # ------------------------------------------------------------------ small undo steps
+
+    def _photo_snapshot(self, row):
+        """One photo's own state (and its group's sample), never the whole session."""
+        source = {
+            key: row[key]
+            for key in (
+                "id",
+                "is_exception",
+                "exception_reason",
+                "in_sample",
+                "alerts_json",
+                "detector_status",
+                "current_revision_id",
+            )
+        }
+        sample = None
+        if row["group_id"]:
+            sample = [
+                r[0]
+                for r in self._conn.execute(
+                    "SELECT id FROM sources WHERE session_id = ? AND group_id = ? "
+                    "AND in_sample = 1 ORDER BY id ASC",
+                    (self.session_id, row["group_id"]),
+                )
+            ]
+        approval = self._approval_snapshot(row["id"])["approval"]
+        stored = self._conn.execute(
+            "SELECT * FROM preset_applications WHERE source_id = ?", (row["id"],)
+        ).fetchone()
+        return {
+            "scope": "photo",
+            "source": source,
+            "group_id": row["group_id"],
+            "sample_ids": sample,
+            "approval": approval,
+            "preset_application": dict(stored) if stored else None,
+        }
+
+    def _restore_scoped(self, snapshot):
+        scope = snapshot["scope"]
+        if scope == "approvals":
+            for item in snapshot["approvals"]:
+                self._restore_approval({"source_id": item["source_id"], "approval": item["row"]})
+            return
+        if scope == "dismissal":
+            self._conn.execute(
+                "DELETE FROM alert_dismissals WHERE session_id = ? AND source_id = ? AND alert = ?",
+                (self.session_id, snapshot["source_id"], snapshot["alert"]),
+            )
+            previous = snapshot["row"]
+            if previous:
+                self._conn.execute(
+                    "INSERT INTO alert_dismissals (source_id, session_id, alert, revision_id, "
+                    "created_at) VALUES (?, ?, ?, ?, ?)",
+                    (
+                        snapshot["source_id"],
+                        self.session_id,
+                        snapshot["alert"],
+                        previous["revision_id"],
+                        previous["created_at"],
+                    ),
+                )
+            if snapshot.get("approval"):  # the approval the restore took back
+                self._restore_approval(
+                    {"source_id": snapshot["source_id"], "approval": snapshot["approval"]}
+                )
+            return
+        source = snapshot["source"]
+        self._conn.execute(
+            "UPDATE sources SET is_exception = ?, exception_reason = ?, in_sample = ?, "
+            "alerts_json = ?, detector_status = ?, current_revision_id = ? "
+            "WHERE session_id = ? AND id = ?",
+            (
+                source["is_exception"],
+                source["exception_reason"],
+                source["in_sample"],
+                source["alerts_json"],
+                source["detector_status"],
+                source["current_revision_id"],
+                self.session_id,
+                source["id"],
+            ),
+        )
+        self._restore_approval({"source_id": source["id"], "approval": snapshot["approval"]})
+        if "preset_application" in snapshot:  # PRESETS-SIMPLE: the model marked on the photo
+            self._restore_photo_preset(source["id"], snapshot["preset_application"])
+        if snapshot["sample_ids"] is not None:
+            members = self._conn.execute(
+                "SELECT id FROM sources WHERE session_id = ? AND group_id = ?",
+                (self.session_id, snapshot["group_id"]),
+            ).fetchall()
+            sampled = set(snapshot["sample_ids"])
+            for member in members:
+                self._conn.execute(
+                    "UPDATE sources SET in_sample = ? WHERE id = ?",
+                    (1 if member["id"] in sampled else 0, member["id"]),
+                )
+
+    # ------------------------------------------------------------------ one photo: save
+
+    def _linear_thumb(self, sess, row):
+        """The photo's small linear thumbnail (before geometry), kept for the last few photos."""
+        cache = self.__dict__.setdefault("_l05_thumbs", {})
+        key = (row["id"], row["sha256"])
+        if key in cache:
+            cache[key] = cache.pop(key)  # most recently used goes last
+            return cache[key]
+        try:
+            thumb = features.linear_thumbnail(
+                Path(sess["source_dir"]) / row["rel_path"], row["kind"]
+            )
+        except Exception:  # noqa: BLE001 - unreadable right now: the caller degrades
+            return None
+        cache[key] = thumb
+        while len(cache) > THUMB_MEMORY:
+            cache.pop(next(iter(cache)))
+        return thumb
+
+    def _photo_frame(self, sess, row, controls):
+        """Thumbnail with the photo's own geometry and its face boxes, or None if unreadable."""
+        thumb = self._linear_thumb(sess, row)
+        if thumb is None:
+            return None
+        try:
+            frame = geometry.apply(thumb, (controls or {}).get("geometry"))
+        except Exception:  # noqa: BLE001 - a geometry that cannot be drawn is a read failure
+            return None
+        return frame
+
+    def _evaluate_cached(self, sess, row, controls):
+        frame = self._photo_frame(sess, row, controls)
+        if frame is None:
+            return alerts.evaluate_alerts(None, read_error=True)
+        return alerts.evaluate_alerts(frame, controls=controls, detector=self._detector)
+
+    def _merge_request(self, row, key):
+        """The undo entry a new autosave of this photo may join, or None."""
+        entry = self._conn.execute(
+            "SELECT id, action_type, snapshot_json FROM undo_entries "
+            "WHERE session_id = ? ORDER BY id DESC LIMIT 1",
+            (self.session_id,),
+        ).fetchone()
+        if entry is None or entry["action_type"] != "autosave":
+            return None
+        snapshot = json.loads(entry["snapshot_json"])
+        mark = snapshot.get("autosave") or {}
+        age = _autosave_clock() - float(mark.get("at", 0.0))
+        if (
+            snapshot.get("scope") != "photo"
+            or snapshot["source"]["id"] != row["id"]
+            or mark.get("key") != key
+            or mark.get("revision_id") != row["current_revision_id"]
+            or not 0.0 <= age <= AUTOSAVE_WINDOW
+        ):
+            return None
+        return entry["id"], snapshot
+
+    def _revision_in_use(self, revision_id):
+        for table, column in (
+            ("approvals", "recipe_revision_id"),
+            ("preset_applications", "base_revision_id"),
+            ("preset_applications", "result_revision_id"),
+            ("auto_adjustments", "revision_id"),
+            ("alert_dismissals", "revision_id"),
+            ("export_items", "recipe_revision_id"),
+        ):
+            used = self._conn.execute(
+                f"SELECT 1 FROM {table} WHERE {column} = ? LIMIT 1", (revision_id,)
+            ).fetchone()
+            if used is not None:
+                return True
+        return False
+
+    def _write_photo_revision(
+        self, sess, row, normalized, author, action, *, merge_key=False, alert_res=None
+    ):
+        """New revision of one photo as an individual adjustment, with a small undo step.
+
+        With `merge_key` (None or a text; False means "never merge") the save joins the
+        previous autosave of the same photo and key: one undo step, one revision.
+        `alert_res` is the evaluation of `normalized` when the caller already has it.
+        Returns True when it joined.
+        """
+        if alert_res is None:
+            alert_res = self._evaluate_cached(sess, row, normalized)
+        joined = None if merge_key is False else self._merge_request(row, merge_key)
+        snapshot = joined[1] if joined else self._photo_snapshot(row)
+        with self._conn:
+            self._conn.execute(DROP_APPROVAL, (row["id"],))
+            self._drop_model_mark(row, normalized)
+            if joined and not self._revision_in_use(row["current_revision_id"]):
+                self._conn.execute(  # the in-between revision of the run is replaced
+                    "DELETE FROM recipe_revisions WHERE id = ? AND source_id = ?",
+                    (row["current_revision_id"], row["id"]),
+                )
+            rev_id = self._insert_revision(row["id"], normalized, author)
+            if merge_key is not False:
+                snapshot["autosave"] = {
+                    "key": merge_key,
+                    "revision_id": rev_id,
+                    "at": _autosave_clock(),
+                }
+            if joined:
+                self._conn.execute(
+                    "UPDATE undo_entries SET snapshot_json = ? WHERE id = ?",
+                    (json.dumps(snapshot, sort_keys=True), joined[0]),
+                )
+            else:
+                self._push_undo(action, snapshot)
+            # F26: cropping or rotating is always just this photo, so it never makes an exception
+            mark = (
+                ", is_exception = 1, exception_reason = 'ajuste individual'"
+                if _tone_changed(self._existing_controls(row), normalized)
+                else ""
+            )
+            self._conn.execute(
+                f"UPDATE sources SET current_revision_id = ?{mark}, alerts_json = ?, "
+                "detector_status = ? WHERE id = ?",
+                (
+                    rev_id,
+                    json.dumps(alert_res["alerts"], ensure_ascii=False),
+                    alert_res["detector_status"],
+                    row["id"],
+                ),
+            )
+            if row["group_id"]:
+                self._refresh_group_sample(row["group_id"], int(sess["sample_seed"]))
+        return bool(joined)
+
+    @staticmethod
+    def _existing_controls(row):
+        return json.loads(row["controls_json"]) if row["controls_json"] else tone.neutral()
+
+    def autosave_controls(self, source_id, controls, *, key=None, expected_revision=None):
+        """Save one photo's controls as the screen changes them (F25).
+
+        Consecutive saves of the same photo with the same `key`, less than AUTOSAVE_WINDOW
+        seconds apart and with nothing else in between, are one undo step and one revision;
+        the revision before the run is kept and is where Undo goes back to.
+        """
+        if key is not None and (not isinstance(key, str) or len(key) > AUTOSAVE_KEY_MAX):
+            raise ReviewRefused(BAD_CONTROLS_TEXT)
+        with self._lock:
+            sess = self._session_row()
+            row = self._photo_row(source_id)
+            if not row["readable"]:
+                raise ReviewRefused("Esta foto não pôde ser lida e não aceita ajustes.")
+            if expected_revision is not None and expected_revision != row["current_revision_id"]:
+                raise RevisionConflict
+            existing = self._existing_controls(row)
+            try:
+                normalized = _merge_controls_for_photo(
+                    existing, controls, row["iso"], allow_geometry=True
+                )
+            except (ValueError, TypeError, AttributeError):
+                raise ReviewRefused(BAD_CONTROLS_TEXT) from None
+            if normalized == tone.normalize_controls(existing):
+                return {"gravou": False, "fundiu": False, "state": self.get_state()}
+            self._require_origin()
+            alert_res = self._evaluate_cached(sess, row, normalized)
+            if alerts.ALERT_READ_FAILURE in alert_res["alerts"]:
+                raise ReviewRefused(UNREADABLE_NOW_TEXT)  # never a revision marked as failed
+            joined = self._write_photo_revision(
+                sess,
+                row,
+                normalized,
+                AUTOSAVE_AUTHOR,
+                "autosave",
+                merge_key=key,
+                alert_res=alert_res,
+            )
+            return {"gravou": True, "fundiu": joined, "state": self.get_state()}
+
+    # ------------------------------------------------------------------ alerts of one photo
+
+    def _reference_controls(self, row):
+        """Current controls of the group's reference photo; None for the reference itself."""
+        ref = self._conn.execute(
+            "SELECT s.id, r.controls_json FROM groups g "
+            "JOIN sources s ON s.id = g.reference_source_id AND s.readable = 1 "
+            "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
+            "WHERE g.session_id = ? AND g.id = ?",
+            (self.session_id, row["group_id"]),
+        ).fetchone()
+        if ref is None or ref["id"] == row["id"] or not ref["controls_json"]:
+            return None
+        return json.loads(ref["controls_json"])
+
+    def _alerts_body(self, sess, row):
+        found = self._row_alerts(row)
+        gone = self._conn.execute(
+            "SELECT alert FROM alert_dismissals WHERE session_id = ? AND source_id = ? "
+            "AND revision_id IS ?",
+            (self.session_id, row["id"], row["current_revision_id"]),
+        ).fetchall()
+        pending, dismissed = _split_alerts(found, {r["alert"] for r in gone})
+        existing = tone.normalize_controls(self._existing_controls(row))
+        frame, details, faces, reference = None, {}, None, None
+        if found and row["readable"]:
+            frame = self._photo_frame(sess, row, existing)
+            reference = self._reference_controls(row)
+        if frame is not None:
+            measured = alerts.alert_details(frame, controls=existing, detector=self._detector)
+            details = measured["detalhes"]
+            faces = {"boxes": measured["faces"], "status": measured["detector_status"]}
+        cards = []
+        for name in found:
+            try:
+                card = alerts.describe(name)
+            except ValueError:  # a name this version does not know: shown, never fatal
+                card = {
+                    "aviso": name,
+                    "titulo": name,
+                    "explicacao": "O programa marcou esta foto para você conferir.",
+                    "o_que_fazer": "Confira a foto.",
+                    "botao": None,
+                    "pode_dispensar": True,
+                }
+            label = card.pop("botao")
+            fix = None
+            if label and frame is not None:
+
+                def as_saved(candidate):  # the controls a save of this candidate would store
+                    delta = {
+                        key: candidate[key]
+                        for key in alerts.LIGHT_KEYS
+                        if candidate[key] != existing[key]
+                    }
+                    return _merge_controls_for_photo(existing, delta, row["iso"])
+
+                suggested = alerts.suggest_fix(
+                    name,
+                    frame,
+                    existing,
+                    detector=self._detector,
+                    face_result=faces,
+                    reference_controls=reference,
+                    finalize=as_saved,
+                )
+                if suggested is not None:
+                    result = suggested["controls"]
+                    lines = alerts.describe_changes(existing, result)
+                    fix = {
+                        "rotulo": label,
+                        "resolve": suggested["resolve"],
+                        "controles": result,
+                        "mudancas": lines,
+                        "texto": alerts.changes_text(lines),
+                    }
+            cards.append(
+                {
+                    **card,
+                    "estado": "dispensado" if name in dismissed else "pendente",
+                    "regiao": details.get(name, {}).get("regiao"),
+                    "correcao": fix,
+                }
+            )
+        return {
+            "source_id": row["id"],
+            "recipe_revision_id": row["current_revision_id"],
+            "pendentes": len(pending),
+            "dispensados": len(dismissed),
+            "avisos": cards,
+        }
+
+    def photo_alerts(self, source_id):
+        """Every alert of the photo with its texts, place, state and suggested fix (F24)."""
+        with self._lock:
+            return self._alerts_body(self._session_row(), self._photo_row(source_id))
+
+    @staticmethod
+    def _known_alert(alert):
+        if not isinstance(alert, str) or alert not in alerts.ALERT_TEXTS:
+            raise ReviewRefused(alerts.UNKNOWN_ALERT_TEXT)
+        return alert
+
+    def fix_alert(self, source_id, alert, *, expected_revision=None):
+        """Apply the suggested fix as a normal individual revision: one small undo step."""
+        self._known_alert(alert)
+        with self._lock:
+            sess = self._session_row()
+            row = self._photo_row(source_id)
+            if expected_revision is not None and expected_revision != row["current_revision_id"]:
+                raise RevisionConflict
+            self._require_origin()
+            body = self._alerts_body(sess, row)
+            card = next((c for c in body["avisos"] if c["aviso"] == alert), None)
+            if card is None:
+                raise ReviewRefused(NO_SUCH_ALERT_TEXT)
+            fix = card["correcao"]
+            if fix is None:
+                raise ReviewRefused("Não há correção automática para este aviso nesta foto.")
+            # checked once more by the very evaluation that is stored with the revision
+            alert_res = self._evaluate_cached(sess, row, fix["controles"])
+            if set(alert_res["alerts"]) - set(self._row_alerts(row)):
+                raise ReviewRefused(FIX_WOULD_ALERT_TEXT)
+            self._write_photo_revision(
+                sess, row, fix["controles"], FIX_AUTHOR, "alert_fix", alert_res=alert_res
+            )
+            resolved = alert not in alert_res["alerts"]
+            lead = alerts.fixed_text(alert)
+            if not resolved:  # it helped as far as it was safe; the alert stays for her to decide
+                lead = alerts.partial_text(alert) or lead
+            text = " ".join(t for t in (lead, fix["texto"]) if t)
+            return {
+                "texto": text,
+                "resolveu": resolved,
+                "avisos": self._alerts_body(sess, self._photo_row(source_id)),
+                "state": self.get_state(),
+            }
+
+    def _dismissal_change(self, source_id, alert, dismiss):
+        self._known_alert(alert)
+        with self._lock:
+            sess = self._session_row()
+            row = self._photo_row(source_id)
+            if alert not in self._row_alerts(row):
+                raise ReviewRefused(NO_SUCH_ALERT_TEXT)
+            if alert == alerts.ALERT_READ_FAILURE or row["current_revision_id"] is None:
+                raise ReviewRefused(
+                    "Este aviso não pode ser dispensado: a foto não pôde ser lida e "
+                    "não entra na gravação."
+                )
+            previous = self._conn.execute(
+                "SELECT revision_id, created_at FROM alert_dismissals "
+                "WHERE session_id = ? AND source_id = ? AND alert = ?",
+                (self.session_id, source_id, alert),
+            ).fetchone()
+            active = previous is not None and previous["revision_id"] == row["current_revision_id"]
+            if dismiss and active:
+                raise ReviewRefused("Este aviso já foi dispensado.")
+            if not dismiss and not active:
+                raise ReviewRefused("Este aviso não está dispensado.")
+            snapshot = {
+                "scope": "dismissal",
+                "source_id": source_id,
+                "alert": alert,
+                "row": previous and dict(previous),
+            }
+            # A pending alert and an approval cannot live together: bringing the alert back
+            # on an approved photo takes the approval away, in this same undo step.
+            approval = None if dismiss else self._approval_snapshot(source_id)["approval"]
+            unapprove = bool(
+                approval
+                and approval["status"] == "approved"
+                and approval["recipe_revision_id"] == row["current_revision_id"]
+            )
+            if unapprove:
+                snapshot["approval"] = approval
+            with self._conn:
+                self._push_undo("alert_dismiss" if dismiss else "alert_restore", snapshot)
+                if unapprove:
+                    self._conn.execute(DROP_APPROVAL, (source_id,))
+                self._conn.execute(
+                    "DELETE FROM alert_dismissals WHERE session_id = ? AND source_id = ? "
+                    "AND alert = ?",
+                    (self.session_id, source_id, alert),
+                )
+                if dismiss:
+                    self._conn.execute(
+                        "INSERT INTO alert_dismissals (source_id, session_id, alert, "
+                        "revision_id, created_at) VALUES (?, ?, ?, ?, ?)",
+                        (source_id, self.session_id, alert, row["current_revision_id"], _now_iso()),
+                    )
+            text = "Aviso dispensado nesta foto." if dismiss else "O aviso voltou para esta foto."
+            if unapprove:
+                text += " Como ela estava aprovada, a aprovação foi retirada."
+            return {
+                "texto": text,
+                "aprovacao_retirada": unapprove,
+                "avisos": self._alerts_body(sess, self._photo_row(source_id)),
+                "state": self.get_state(),
+            }
+
+    def dismiss_alert(self, source_id, alert):
+        """ "Está bom assim": the alert stops counting while this revision is the current one."""
+        return self._dismissal_change(source_id, alert, True)
+
+    def restore_alert(self, source_id, alert):
+        return self._dismissal_change(source_id, alert, False)
+
+    # ------------------------------------------------------------------ approve the ready ones
+
+    def _checked_ids(self, source_ids, known, empty_text):
+        if not isinstance(source_ids, list) or not source_ids:
+            raise ReviewRefused(empty_text)
+        if len(source_ids) > SELECTION_MAX:
+            raise ReviewRefused(TOO_MANY_TEXT)
+        if any(not isinstance(i, str) or i not in known for i in source_ids):
+            raise ReviewRefused(FOREIGN_IDS_TEXT)
+        return list(dict.fromkeys(source_ids))
+
+    @staticmethod
+    def _approve_text(done, alerted, failed, marked, simulate):
+        if done == 0:
+            text = "Nenhuma foto nova para aprovar."
+        elif simulate:
+            text = (
+                "1 foto será aprovada."
+                if done == 1
+                else f"{_count_pt(done)} fotos serão aprovadas."
+            )
+        else:
+            text = "1 foto aprovada." if done == 1 else f"{_count_pt(done)} fotos aprovadas."
+        parts = []
+        if alerted:
+            parts.append(f"{_count_pt(alerted)} {'tem' if alerted == 1 else 'têm'} aviso")
+        if failed:
+            parts.append(
+                "1 não pôde ser lida"
+                if failed == 1
+                else f"{_count_pt(failed)} não puderam ser lidas"
+            )
+        if parts:
+            one = alerted + failed == 1
+            if simulate:
+                tail = "essa fica para você olhar" if one else "essas ficam para você olhar"
+            else:
+                tail = "essa ficou para você olhar" if one else "essas ficaram para você olhar"
+            text += f" {' e '.join(parts)}: {tail}."
+        if marked:
+            text += (
+                " 1 marcada para revisar fica como está."
+                if marked == 1
+                else f" {_count_pt(marked)} marcadas para revisar ficam como estão."
+            )
+        return text
+
+    def approve_ready(self, source_ids=None, *, simulate=False):
+        """Approve, in one undo step, every READY photo not yet approved nor marked to review."""
+        if not isinstance(simulate, bool):
+            raise ReviewRefused(BAD_REQUEST_TEXT)
+        with self._lock:
+            self._session_row()
+            entries = self._overview_rows()
+            if source_ids is not None:
+                wanted = set(
+                    self._checked_ids(
+                        source_ids,
+                        {e["row"]["id"] for e in entries},
+                        "A lista de fotos é inválida.",
+                    )
+                )
+                entries = [e for e in entries if e["row"]["id"] in wanted]
+            targets = [e["row"] for e in entries if e["ready"] and not e["approval"]]
+            failed = sum(1 for e in entries if e["failed"])
+            alerted = sum(1 for e in entries if not e["ready"] and not e["failed"])
+            marked = sum(1 for e in entries if e["ready"] and e["approval"] == "review")
+            outcome = {
+                "aprovadas": len(targets),
+                "ja_aprovadas": sum(
+                    1 for e in entries if e["ready"] and e["approval"] == "approved"
+                ),
+                "com_aviso": alerted,
+                "falhas_leitura": failed,
+                "marcadas_revisar": marked,
+                "simulado": simulate,
+                "texto": self._approve_text(len(targets), alerted, failed, marked, simulate),
+            }
+            if simulate:
+                return outcome
+            if targets:
+                stored = {
+                    r["source_id"]: dict(r)
+                    for r in self._conn.execute(
+                        "SELECT source_id, status, recipe_revision_id, updated_at FROM approvals "
+                        "WHERE session_id = ?",
+                        (self.session_id,),
+                    )
+                }
+                snapshot = {
+                    "scope": "approvals",
+                    "approvals": [
+                        {"source_id": t["id"], "row": stored.get(t["id"])} for t in targets
+                    ],
+                }
+                now = _now_iso()
+                with self._conn:
+                    self._push_undo("approve_ready", snapshot)
+                    self._conn.executemany(
+                        "INSERT INTO approvals "
+                        "(source_id, session_id, status, recipe_revision_id, updated_at) "
+                        "VALUES (?, ?, 'approved', ?, ?) "
+                        "ON CONFLICT(source_id) DO UPDATE SET status = excluded.status, "
+                        "recipe_revision_id = excluded.recipe_revision_id, "
+                        "updated_at = excluded.updated_at",
+                        [
+                            (t["id"], self.session_id, t["current_revision_id"], now)
+                            for t in targets
+                        ],
+                    )
+            return {**outcome, "state": self.get_state()}
+
+    # ------------------------------------------------------------------ apply to a selection
+
+    def _selection_prepare(
+        self, source_ids, controls, mode, reference_source_id, include_exceptions
+    ):
+        """Under the lock: check the request and copy the rows the calculation will read."""
+        if not isinstance(source_ids, list) or not source_ids:
+            raise ReviewRefused("Selecione ao menos uma foto.")
+        if mode not in APPLY_MODES:
+            raise ReviewRefused("Modo de aplicação inválido.")
+        if not isinstance(include_exceptions, bool):
+            raise ReviewRefused(BAD_REQUEST_TEXT)
+        if controls is not None:
+            try:
+                if type(controls) is not dict:
+                    raise ValueError
+                tone.normalize_controls(controls)
+            except (ValueError, TypeError, AttributeError):
+                raise ReviewRefused(BAD_CONTROLS_TEXT) from None
+        sess = self._session_row()
+        by_id = {
+            r["id"]: r
+            for r in self._conn.execute(
+                "SELECT s.*, r.controls_json FROM sources s "
+                "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
+                "WHERE s.session_id = ?",
+                (self.session_id,),
+            )
+        }
+        ids = self._checked_ids(source_ids, by_id, "Selecione ao menos uma foto.")
+        ref_row = by_id.get(reference_source_id) if isinstance(reference_source_id, str) else None
+        if ref_row is None or not ref_row["readable"]:
+            raise ReviewRefused(BAD_REFERENCE_TEXT)
+        if controls is None:  # the reference as it is saved: its light, never its geometry
+            saved = tone.normalize_controls(self._existing_controls(ref_row))
+            controls = {key: saved[key] for key in alerts.LIGHT_KEYS if key != "wb"}
+        self._require_origin()
+        rows = [by_id[i] for i in ids if by_id[i]["readable"]]
+        return {
+            "sess": sess,
+            "mode": mode,
+            "controls": controls,
+            "ref_row": ref_row,
+            "rows": rows,
+            "include": include_exceptions,
+            "selected": len(ids),
+            "ignored": len(ids) - len(rows),
+            "kept": [] if include_exceptions else [r["id"] for r in rows if r["is_exception"]],
+            # what makes a previewed plan reusable: the same request on the same reference
+            "signature": json.dumps(
+                [
+                    ids,
+                    controls,
+                    mode,
+                    ref_row["id"],
+                    ref_row["current_revision_id"],
+                    include_exceptions,
+                ],
+                sort_keys=True,
+            ),
+        }
+
+    def _selection_compute(self, prep):
+        """Outside the lock: read the photos and work out every target. Writes nothing."""
+        rows, controls, include = prep["rows"], prep["controls"], prep["include"]
+        unread = 0
+        if prep["mode"] == "adaptar":
+            try:
+                targets = self._adapt_targets(
+                    prep["sess"], rows, prep["ref_row"], controls, include_exceptions=include
+                )
+            except ValueError as refused:
+                raise ReviewRefused(str(refused)) from None
+            unread = len(rows) - len(prep["kept"]) - len(targets)  # could not be read right now
+        else:
+            targets = []
+            for row in rows:
+                if row["is_exception"] and not include:
+                    continue
+                existing = self._existing_controls(row)
+                merged = _merge_controls_for_photo(existing, controls, row["iso"])
+                targets.append(
+                    {
+                        "row": row,
+                        "merged": merged,
+                        "changed": merged != tone.normalize_controls(existing),
+                        "medida": None,
+                        "no_limite": False,
+                        "alerts": None,
+                    }
+                )
+        return {
+            "sess": prep["sess"],
+            "mode": prep["mode"],
+            "selected": prep["selected"],
+            "kept": prep["kept"],
+            "signature": prep["signature"],
+            "targets": targets,
+            "ignored": prep["ignored"] + unread,
+        }
+
+    def _selection_alerts(self, plan):
+        """Outside the lock: alerts of what a copy will change; unreadable photos leave the plan."""
+        sess, kept, unread = plan["sess"], [], 0
+        for target in plan["targets"]:
+            if target["changed"] and target["alerts"] is None:
+                row = target["row"]
+                found = self._evaluate_photo_alerts(
+                    sess["source_dir"], row["rel_path"], row["kind"], target["merged"]
+                )
+                if alerts.ALERT_READ_FAILURE in found["alerts"]:
+                    unread += 1  # no revision for a photo that cannot be read right now
+                    continue
+                target = {**target, "alerts": found}
+            kept.append(target)
+        return {**plan, "targets": kept, "ignored": plan["ignored"] + unread}
+
+    def _selection_current(self, plan):
+        """Under the lock: the plan without the photos that changed since it was computed."""
+        same = self._unchanged_since([t["row"] for t in plan["targets"]])
+        fresh = [t for t in plan["targets"] if t["row"]["id"] in same]
+        approved = {
+            r["source_id"]
+            for r in self._conn.execute(
+                "SELECT a.source_id FROM approvals a JOIN sources s ON s.id = a.source_id "
+                "AND s.current_revision_id = a.recipe_revision_id "
+                "WHERE a.session_id = ? AND a.status = 'approved'",
+                (self.session_id,),
+            )
+        }
+        return {
+            **plan,
+            "targets": fresh,
+            "moved": len(plan["targets"]) - len(fresh),
+            "losing": sum(1 for t in fresh if t["changed"] and t["row"]["id"] in approved),
+        }
+
+    def _keep_plan(self, plan):
+        """Remember a previewed plan for the apply that follows; returns its one-use token."""
+        plans = self.__dict__.setdefault("_plans", {})
+        token = secrets.token_urlsafe(16)
+        plans[token] = (plan, _plan_clock())
+        while len(plans) > PLAN_MEMORY:
+            plans.pop(next(iter(plans)))
+        return token
+
+    def _take_plan(self, token, signature):
+        """The previewed plan of this very request, if it is still fresh; else None."""
+        found = self.__dict__.get("_plans", {}).pop(token, None)
+        if found is None or found[0]["signature"] != signature:
+            return None
+        return found[0] if _plan_clock() - found[1] <= PLAN_TTL else None
+
+    @staticmethod
+    def _selection_text(plan, limit, applied):
+        count, kept, losing, ignored = (
+            sum(1 for t in plan["targets"] if t["changed"]),
+            len(plan["kept"]),
+            plan["losing"],
+            plan["ignored"],
+        )
+        if applied:
+            if count == 0:
+                text = "Nenhuma foto precisou mudar."
+            else:
+                text = "1 foto ajustada." if count == 1 else f"{_count_pt(count)} fotos ajustadas."
+        elif count == 0:
+            text = "Nenhuma foto vai mudar."
+        else:
+            text = "1 foto vai mudar." if count == 1 else f"{_count_pt(count)} fotos vão mudar."
+        if kept == 1:
+            text += " 1 foto com ajuste próprio " + (
+                "ficou como estava." if applied else "fica como está."
+            )
+        elif kept:
+            text += f" {_count_pt(kept)} fotos com ajuste próprio " + (
+                "ficaram como estavam." if applied else "ficam como estão."
+            )
+        if losing == 1:
+            text += " 1 aprovada " + ("voltou" if applied else "volta") + " a ficar sem aprovação."
+        elif losing:
+            text += (
+                f" {_count_pt(losing)} aprovadas "
+                + ("voltaram" if applied else "voltam")
+                + " a ficar sem aprovação."
+            )
+        if limit == 1:
+            text += " 1 tem luz muito diferente e " + (
+                "pede a sua atenção." if applied else "vai pedir a sua atenção."
+            )
+        elif limit:
+            text += f" {_count_pt(limit)} têm luz muito diferente e " + (
+                "pedem a sua atenção." if applied else "vão pedir a sua atenção."
+            )
+        if ignored == 1:
+            text += " 1 foto não pôde ser lida e ficou de fora."
+        elif ignored:
+            text += f" {_count_pt(ignored)} fotos não puderam ser lidas e ficaram de fora."
+        return text + ReviewSession._moved_text(plan["moved"])
+
+    def _selection_reach(self, plan, applied):
+        changed = [t for t in plan["targets"] if t["changed"]]
+        body = {
+            "modo": plan["mode"],
+            "selecionadas": plan["selected"],
+            "alteradas" if applied else "vao_mudar": len(changed),
+            "sem_mudanca": len(plan["targets"]) - len(changed),
+            "excecoes_preservadas": len(plan["kept"]),
+            "aprovadas_que_perdem": plan["losing"],
+            "ignoradas": plan["ignored"],
+            "mudaram_no_meio": plan["moved"],
+            "alvo_ids": [t["row"]["id"] for t in changed],
+            "excecao_ids": plan["kept"],
+        }
+        limit = 0
+        if plan["mode"] == "adaptar":
+            measures = {t["medida"] for t in plan["targets"]}
+            limit = sum(1 for t in plan["targets"] if t["no_limite"])
+            body["medida"] = (
+                measures.pop() if len(measures) == 1 else ("mista" if measures else "centro")
+            )
+            body["no_limite"] = limit
+        body["texto"] = self._selection_text(plan, limit, applied)
+        return body
+
+    def preview_selection_apply(
+        self,
+        source_ids,
+        controls=None,
+        *,
+        mode="copiar",
+        reference_source_id=None,
+        include_exceptions=False,
+    ):
+        """Reach of applying the reference photo's adjustments to a selection; writes nothing.
+
+        The answer carries `plano`: hand it to `apply_selection_controls` (same request) and
+        the photos are not read a second time.
+        """
+        with self._lock:
+            prep = self._selection_prepare(
+                source_ids, controls, mode, reference_source_id, include_exceptions
+            )
+        plan = self._selection_compute(prep)  # reads the photos: never under the lock
+        with self._lock:
+            body = self._selection_reach(self._selection_current(plan), False)
+            return {**body, "plano": self._keep_plan(plan)}
+
+    def apply_selection_controls(
+        self,
+        source_ids,
+        controls=None,
+        *,
+        mode="copiar",
+        reference_source_id=None,
+        include_exceptions=False,
+        plan_token=None,
+    ):
+        """Copy or adapt (F21) the reference photo's adjustments to a selection: one undo step.
+
+        Same rules as the group route: "Só esta foto" photos are preserved unless
+        `include_exceptions`; only photos that really change get a revision and lose approval.
+        The photos are read outside the lock; one that changed meanwhile, or that cannot be
+        read right now, is left exactly as it is and counted. `plan_token` (the `plano` of a
+        preview of this same request) reuses that calculation.
+        """
+        if plan_token is not None and not isinstance(plan_token, str):
+            raise ReviewRefused(BAD_REQUEST_TEXT)
+        with self._lock:
+            prep = self._selection_prepare(
+                source_ids, controls, mode, reference_source_id, include_exceptions
+            )
+            plan = None if plan_token is None else self._take_plan(plan_token, prep["signature"])
+        if plan is None:
+            plan = self._selection_compute(prep)
+        plan = self._selection_alerts(plan)
+        with self._lock:
+            sess = self._session_row()
+            plan = self._selection_current(plan)
+            changed = [t for t in plan["targets"] if t["changed"]]
+            adapting = plan["mode"] == "adaptar"
+            if changed:
+                snapshot = self._capture_snapshot()
+                now = _now_iso()
+                with self._conn:
+                    self._push_undo(
+                        "selection_adapt" if adapting else "selection_controls", snapshot
+                    )
+                    for t in changed:
+                        sid, ev = t["row"]["id"], t["alerts"]
+                        rev_id = self._insert_revision(
+                            sid, t["merged"], ADAPT_AUTHOR if adapting else SELECTION_AUTHOR
+                        )
+                        self._conn.execute(
+                            "UPDATE sources SET current_revision_id = ?, alerts_json = ?, "
+                            "detector_status = ? WHERE id = ?",
+                            (
+                                rev_id,
+                                json.dumps(ev["alerts"], ensure_ascii=False),
+                                ev["detector_status"],
+                                sid,
+                            ),
+                        )
+                        self._conn.execute(DROP_APPROVAL, (sid,))
+                        self._drop_model_mark(t["row"], t["merged"])
+                        if adapting:
+                            self._conn.execute(
+                                "INSERT OR REPLACE INTO auto_adjustments (source_id, session_id, "
+                                "revision_id, medida, no_limite, exposicao, updated_at) "
+                                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                (
+                                    sid,
+                                    self.session_id,
+                                    rev_id,
+                                    t["medida"],
+                                    1 if t["no_limite"] else 0,
+                                    t["merged"]["exposure_ev"],
+                                    now,
+                                ),
+                            )
+                    for gid in dict.fromkeys(
+                        t["row"]["group_id"] for t in changed if t["row"]["group_id"]
+                    ):
+                        self._refresh_group_sample(gid, int(sess["sample_seed"]))
+            return {**self._selection_reach(plan, True), "state": self.get_state()}
+
+    # ------------------------------------------------------------------ read failures again
+
+    def _failed_rows(self, source_id=None):
+        """Photos that count as a read failure, in file order (one photo when an id is given)."""
+        rows = self._conn.execute(
+            "SELECT s.*, r.controls_json FROM sources s "
+            "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
+            "WHERE s.session_id = ? AND (s.readable = 0 OR s.alerts_json LIKE ?) "
+            "ORDER BY s.rel_path ASC",
+            (self.session_id, f"%{alerts.ALERT_READ_FAILURE}%"),
+        ).fetchall()
+        return [r for r in rows if source_id is None or r["id"] == source_id]
+
+    def _place_adopted(self, item, source_id):
+        """(group id, position) for a photo taken in late: the nearest shot of the same camera."""
+        moment = _capture_epoch(item["capture"])
+        best = None
+        for other in self._conn.execute(
+            "SELECT group_id, camera, capture FROM sources "
+            "WHERE session_id = ? AND readable = 1 AND group_id IS NOT NULL",
+            (self.session_id,),
+        ):
+            when = _capture_epoch(other["capture"])
+            gap = math.inf if moment is None or when is None else abs(moment - when)
+            rank = (other["camera"] != item["camera"], gap)
+            if best is None or rank < best[0]:
+                best = (rank, other["group_id"])
+        if best is None:  # no photo of the session could be read until now
+            group_id = "g_" + secrets.token_hex(5)
+            position = self._conn.execute(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM groups WHERE session_id = ?",
+                (self.session_id,),
+            ).fetchone()[0]
+            self._conn.execute(
+                "INSERT INTO groups (id, session_id, position, camera_label, "
+                "reference_source_id) VALUES (?, ?, ?, ?, ?)",
+                (
+                    group_id,
+                    self.session_id,
+                    position,
+                    _camera_label_for([item["camera"]]),
+                    source_id,
+                ),
+            )
+            return group_id, 0
+        position = self._conn.execute(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM sources "
+            "WHERE session_id = ? AND group_id = ?",
+            (self.session_id, best[1]),
+        ).fetchone()[0]
+        return best[1], position
+
+    def _adopt_repaired(self, sess, row):
+        """Take in a file that did not open when the session was created and opens now.
+
+        It gets what every photo got then: its place in a group, the automatic edit and its
+        alerts. The file is read outside the lock. True when the photo became readable.
+        """
+        rel = Path(row["rel_path"])
+        path = Path(sess["source_dir"]) / rel
+        try:
+            if rel.is_absolute() or ".." in rel.parts or inventory.linked(path):
+                return False
+            item = inventory.inspect(path, row["rel_path"], self.session_id)
+            if item["reference"]:  # a finished copy kept beside the originals: never edited
+                return False
+            thumb = features.linear_thumbnail(path, item["kind"])
+            measured = features.measure(path, item["kind"], thumb=thumb)
+            proposal = _automatic_proposals({row["id"]: (thumb, measured)}, (), self._detector)
+            controls = tone.normalize_controls(proposal[row["id"]]["controls"])
+            found = alerts.evaluate_alerts(thumb, controls=controls, detector=self._detector)
+        except Exception:  # noqa: BLE001 - it still does not open: it stays a read failure
+            return False
+        with self._lock, self._conn:
+            now = self._conn.execute(
+                "SELECT readable FROM sources WHERE session_id = ? AND id = ?",
+                (self.session_id, row["id"]),
+            ).fetchone()
+            if now is None or now["readable"]:
+                return False
+            group_id, position = self._place_adopted(item, row["id"])
+            rev_id = self._insert_revision(row["id"], controls, AUTOMATIC_AUTHOR)
+            self._conn.execute(
+                "UPDATE sources SET sha256 = ?, kind = ?, camera = ?, capture = ?, iso = ?, "
+                "readable = 1, error_reason = NULL, group_id = ?, position = ?, "
+                "is_exception = 0, exception_reason = NULL, alerts_json = ?, "
+                "detector_status = ?, current_revision_id = ? WHERE id = ?",
+                (
+                    item["sha256"],
+                    item["kind"],
+                    item["camera"] or "",
+                    item["capture"] or "",
+                    measured.get("iso"),
+                    group_id,
+                    position,
+                    json.dumps(found["alerts"], ensure_ascii=False),
+                    found["detector_status"],
+                    rev_id,
+                    row["id"],
+                ),
+            )
+            self._refresh_group_sample(group_id, int(sess["sample_seed"]))
+        return True
+
+    def _reread(self, sess, row):
+        """Evaluate again a readable photo marked as a read failure; no new revision."""
+        found = self._evaluate_photo_alerts(
+            sess["source_dir"], row["rel_path"], row["kind"], self._existing_controls(row)
+        )
+        if alerts.ALERT_READ_FAILURE in found["alerts"]:
+            return False
+        # same revision, same edit: the session alert that spoke of it is not measured again
+        names = alerts.carry_session_alerts(json.loads(row["alerts_json"]), found["alerts"])
+        with self._lock, self._conn:
+            done = self._conn.execute(
+                "UPDATE sources SET alerts_json = ?, detector_status = ? WHERE session_id = ? "
+                "AND id = ? AND readable = 1 AND current_revision_id IS ?",
+                (
+                    json.dumps(names, ensure_ascii=False),
+                    found["detector_status"],
+                    self.session_id,
+                    row["id"],
+                    row["current_revision_id"],
+                ),
+            ).rowcount
+            if done and row["group_id"]:
+                self._refresh_group_sample(row["group_id"], int(sess["sample_seed"]))
+        return bool(done)
+
+    def _retry_read(self, source_id=None, limit=None):
+        """(read again, still failing) over the read failures; files are read outside the lock."""
+        with self._lock:
+            sess = self._session_row()
+            rows = self._failed_rows(source_id)
+        read = 0
+        for row in rows if limit is None else rows[:limit]:
+            done = self._reread(sess, row) if row["readable"] else self._adopt_repaired(sess, row)
+            read += 1 if done else 0
+        return read, len(rows) - read
+
+    def _retry_on_open(self):
+        """Opening the session: quietly read again a few failures, if the folder is there."""
+        if self.source_status()["disponivel"]:
+            self._retry_read(limit=RETRY_ON_OPEN_MAX)
+
+    @staticmethod
+    def _retry_text(read, still):
+        parts = []
+        if read:
+            parts.append(
+                "1 foto voltou a ser lida."
+                if read == 1
+                else f"{_count_pt(read)} fotos voltaram a ser lidas."
+            )
+        if still == 1:
+            parts.append("1 foto continua sem leitura: confira se o arquivo abre no computador.")
+        elif still:
+            parts.append(
+                f"{_count_pt(still)} fotos continuam sem leitura: "
+                "confira se os arquivos abrem no computador."
+            )
+        return " ".join(parts) or "Nenhuma foto está com falha de leitura."
+
+    def retry_read(self, source_id=None):
+        """ "Tentar ler de novo": one photo, or every read failure of the session.
+
+        A photo whose file opens again has its alerts recomputed on the revision it already
+        has (no new revision, no undo step); a file that never opened is taken into the
+        session with the automatic edit.
+        """
+        if source_id is not None and (not isinstance(source_id, str) or not source_id):
+            raise ReviewRefused(BAD_REQUEST_TEXT)
+        with self._lock:
+            self._session_row()
+            if source_id is not None:
+                row = self._photo_row(source_id)
+                if row["readable"] and alerts.ALERT_READ_FAILURE not in self._row_alerts(row):
+                    raise ReviewRefused(NOT_FAILING_TEXT)
+            self._require_origin()
+        read, still = self._retry_read(source_id)
+        return {
+            "lidas": read,
+            "continuam": still,
+            "texto": self._retry_text(read, still),
+            "state": self.get_state(),
+        }
+
+    # ------------------------------------------------------------ F11: stacks of look-alikes
+    # Stacks only group and suggest: they never touch approvals, controls, groups or exports.
+    # A stack keeps the `group_id` it was built with; merging or splitting groups does not
+    # rebuild stacks (they stay listed as they were until the next build).
+
+    def stack_inputs(self):
+        """Readable photos ordered by camera and capture time, for the stacking computation."""
+        with self._lock:
+            sess = self._session_row()
+            rows = self._conn.execute(
+                "SELECT id, group_id, camera, capture, rel_path, kind FROM sources "
+                "WHERE session_id = ? AND readable = 1",
+                (self.session_id,),
+            ).fetchall()
+        items = [
+            {
+                "id": r["id"],
+                "group_id": r["group_id"],
+                "camera": r["camera"],
+                "capture_epoch": _capture_epoch(r["capture"]),
+                "rel_path": r["rel_path"],
+                "kind": r["kind"],
+            }
+            for r in rows
+        ]
+        items.sort(
+            key=lambda i: (
+                i["camera"] or "",
+                i["capture_epoch"] is None,
+                i["capture_epoch"] or 0.0,
+                i["rel_path"],
+            )
+        )
+        return {"source_dir": Path(sess["source_dir"]), "rows": items}
+
+    @staticmethod
+    def _stack_text(count, photos):
+        if count == 0:
+            return "Não encontrei fotos parecidas neste ensaio."
+        noun = "grupo" if count == 1 else "grupos"
+        return f"Encontrei {count} {noun} de fotos parecidas ({photos} fotos)."
+
+    def replace_stacks(self, result, criteria):
+        """Replace every stack in one transaction; manual choices of unchanged stacks survive."""
+        clean = clean_stack_criteria(criteria)
+        with self._lock, self._conn:
+            self._session_row()
+            known = {
+                r[0]
+                for r in self._conn.execute(
+                    "SELECT id FROM sources WHERE session_id = ?", (self.session_id,)
+                )
+            }
+            old = {}
+            for row in self._conn.execute(
+                "SELECT m.stack_id, m.source_id, m.chosen, m.suggested, k.keep_all "
+                "FROM stack_members m JOIN stacks k ON k.id = m.stack_id "
+                "WHERE m.session_id = ?",
+                (self.session_id,),
+            ):
+                entry = old.setdefault(row["stack_id"], {"keep_all": row["keep_all"]})
+                if row["chosen"]:
+                    entry["chosen"] = row["source_id"]
+                if row["suggested"]:
+                    entry["suggested"] = row["source_id"]
+            planned, seen = [], set()
+            for item in result:
+                members = item["members"]
+                ids = [m["id"] for m in members]
+                if len(ids) < 2 or len(set(ids)) != len(ids) or not set(ids) <= known:
+                    raise ValueError("Resultado de fotos parecidas inválido")
+                if seen & set(ids):
+                    raise ValueError("Resultado de fotos parecidas inválido")
+                seen |= set(ids)
+                planned.append(item)
+            self._conn.execute("DELETE FROM stacks WHERE session_id = ?", (self.session_id,))
+            self._conn.execute("DELETE FROM stack_members WHERE session_id = ?", (self.session_id,))
+            for position, item in enumerate(planned):
+                ids = [m["id"] for m in item["members"]]
+                stack_id = stack_id_for(self.session_id, ids)
+                suggested = next((m["id"] for m in item["members"] if m.get("sugerida")), None)
+                previous = old.get(stack_id, {})
+                chosen, keep_all = suggested, int(previous.get("keep_all", 0))
+                manual = previous.get("chosen")
+                if manual is not None and manual != previous.get("suggested"):
+                    chosen = manual
+                self._conn.execute(
+                    "INSERT INTO stacks (id, session_id, group_id, position, keep_all) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (stack_id, self.session_id, item.get("group_id"), position, keep_all),
+                )
+                for order, m in enumerate(item["members"]):
+                    exposure = (
+                        m.get("exposicao") if m.get("exposicao") in STACK_EXPOSURES else "boa"
+                    )
+                    eyes = m.get("olhos") if m.get("olhos") in STACK_EYES else STACK_EYES[-1]
+                    self._conn.execute(
+                        "INSERT INTO stack_members (stack_id, source_id, session_id, position, "
+                        "sharpness, exposure, eyes, suggested, chosen, reason) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            stack_id,
+                            m["id"],
+                            self.session_id,
+                            order,
+                            float(min(max(m.get("nitidez", 0), 0), 100)),
+                            exposure,
+                            eyes,
+                            int(m["id"] == suggested),
+                            int(m["id"] == chosen),
+                            str(m.get("motivo") or "")[:200],
+                        ),
+                    )
+            self._conn.execute(
+                "INSERT INTO stack_state (session_id, criteria_json, built_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(session_id) DO UPDATE SET criteria_json = excluded.criteria_json, "
+                "built_at = excluded.built_at",
+                (self.session_id, json.dumps(clean, sort_keys=True), _now_iso()),
+            )
+
+    def get_stacks(self):
+        """Stacks, criteria and the plain-language text; progress is added by the manager."""
+        with self._lock:
+            self._session_row()
+            state = self._conn.execute(
+                "SELECT criteria_json FROM stack_state WHERE session_id = ?", (self.session_id,)
+            ).fetchone()
+            criteria = (
+                clean_stack_criteria(json.loads(state["criteria_json"]))
+                if state
+                else dict(DEFAULT_STACK_CRITERIA)
+            )
+            piles = self._conn.execute(
+                "SELECT id, group_id, keep_all FROM stacks WHERE session_id = ? "
+                "ORDER BY position ASC",
+                (self.session_id,),
+            ).fetchall()
+            members = {}
+            for r in self._conn.execute(
+                "SELECT stack_id, source_id, sharpness, exposure, eyes, suggested, chosen, reason "
+                "FROM stack_members WHERE session_id = ? ORDER BY stack_id, position ASC",
+                (self.session_id,),
+            ):
+                members.setdefault(r["stack_id"], []).append(r)
+        out, photos = [], 0
+        for pile in piles:
+            keep = bool(pile["keep_all"])
+            rows = members.get(pile["id"], [])
+            photos += len(rows)
+            out.append(
+                {
+                    "id": pile["id"],
+                    "group_id": pile["group_id"],
+                    "manter_todas": keep,
+                    "fotos": [
+                        {
+                            "id": r["source_id"],
+                            "nitidez": int(r["sharpness"]),
+                            "exposicao": r["exposure"],
+                            "olhos": r["eyes"],
+                            "sugerida": bool(r["suggested"]),
+                            "escolhida": bool(r["chosen"]) and not keep,
+                            "motivo": r["reason"],
+                        }
+                        for r in rows
+                    ],
+                }
+            )
+        return {
+            "construida": state is not None,
+            "criterios": {**criteria, "olhos_disponivel": False},
+            "texto": self._stack_text(len(out), photos),
+            "pilhas": out,
+        }
+
+    def _stack_snapshot(self, stack_id):
+        """One stack's keep-all flag and chosen photo only; never the whole review state."""
+        row = self._conn.execute(
+            "SELECT keep_all FROM stacks WHERE session_id = ? AND id = ?",
+            (self.session_id, stack_id),
+        ).fetchone()
+        if row is None:
+            raise StackNotFound(STACK_NOT_FOUND_TEXT)
+        chosen = [
+            r[0]
+            for r in self._conn.execute(
+                "SELECT source_id FROM stack_members WHERE stack_id = ? AND chosen = 1",
+                (stack_id,),
+            )
+        ]
+        return {
+            "scope": "stack",
+            "stack_id": stack_id,
+            "keep_all": int(row["keep_all"]),
+            "chosen": chosen,
+        }
+
+    def _restore_stack(self, snapshot):
+        stack_id = snapshot["stack_id"]
+        exists = self._conn.execute(
+            "SELECT 1 FROM stacks WHERE session_id = ? AND id = ?", (self.session_id, stack_id)
+        ).fetchone()
+        if exists is None:  # a later rebuild removed this stack: nothing left to restore
+            return
+        self._conn.execute(
+            "UPDATE stacks SET keep_all = ? WHERE id = ?", (snapshot["keep_all"], stack_id)
+        )
+        self._conn.execute("UPDATE stack_members SET chosen = 0 WHERE stack_id = ?", (stack_id,))
+        for source_id in snapshot["chosen"]:
+            self._conn.execute(
+                "UPDATE stack_members SET chosen = 1 WHERE stack_id = ? AND source_id = ?",
+                (stack_id, source_id),
+            )
+
+    def choose_in_stack(self, stack_id, source_id):
+        if not isinstance(stack_id, str) or not stack_id:
+            raise StackNotFound(STACK_NOT_FOUND_TEXT)
+        if not isinstance(source_id, str) or not source_id:
+            raise ValueError(STACK_FOREIGN_TEXT)
+        with self._lock:
+            snapshot = self._stack_snapshot(stack_id)
+            member = self._conn.execute(
+                "SELECT 1 FROM stack_members WHERE stack_id = ? AND source_id = ?",
+                (stack_id, source_id),
+            ).fetchone()
+            if member is None:
+                raise ValueError(STACK_FOREIGN_TEXT)
+            if snapshot["chosen"] != [source_id] or snapshot["keep_all"]:
+                with self._conn:
+                    self._push_undo("stack", snapshot)
+                    self._conn.execute(
+                        "UPDATE stack_members SET chosen = (source_id = ?) WHERE stack_id = ?",
+                        (source_id, stack_id),
+                    )
+                    self._conn.execute("UPDATE stacks SET keep_all = 0 WHERE id = ?", (stack_id,))
+            return self.get_stacks()
+
+    def set_stack_keep_all(self, stack_id, manter):
+        if not isinstance(stack_id, str) or not stack_id:
+            raise StackNotFound(STACK_NOT_FOUND_TEXT)
+        if not isinstance(manter, bool):
+            raise ValueError("Informe se quer manter todas as fotos do grupo.")  # noqa: TRY004
+        with self._lock:
+            snapshot = self._stack_snapshot(stack_id)
+            if bool(snapshot["keep_all"]) != manter:
+                with self._conn:
+                    self._push_undo("stack", snapshot)
+                    self._conn.execute(
+                        "UPDATE stacks SET keep_all = ? WHERE id = ?", (int(manter), stack_id)
+                    )
+            return self.get_stacks()
+
+    def merge_groups(self, first_group_id, second_group_id):
+        if first_group_id == second_group_id:
+            raise ValueError("Escolha dois grupos diferentes para unir")
+        with self._lock:
+            sess = self._session_row()
+            g1 = self._conn.execute(
+                "SELECT * FROM groups WHERE session_id = ? AND id = ?",
+                (self.session_id, first_group_id),
+            ).fetchone()
+            g2 = self._conn.execute(
+                "SELECT * FROM groups WHERE session_id = ? AND id = ?",
+                (self.session_id, second_group_id),
+            ).fetchone()
+            if g1 is None or g2 is None:
+                raise ValueError("Grupos não encontrados")
+            m1 = self._conn.execute(
+                "SELECT id, camera FROM sources "
+                "WHERE session_id = ? AND group_id = ? ORDER BY position ASC",
+                (self.session_id, first_group_id),
+            ).fetchall()
+            m2 = self._conn.execute(
+                "SELECT id, camera FROM sources "
+                "WHERE session_id = ? AND group_id = ? ORDER BY position ASC",
+                (self.session_id, second_group_id),
+            ).fetchall()
+            combined = [*m1, *m2]
+            new_label = _camera_label_for([r["camera"] for r in combined])
+            snapshot = self._capture_snapshot()
+            with self._conn:
+                self._push_undo("merge_groups", snapshot)
+                for idx, row in enumerate(combined):
+                    self._conn.execute(
+                        "UPDATE sources SET group_id = ?, position = ? WHERE id = ?",
+                        (first_group_id, idx, row["id"]),
+                    )
+                self._conn.execute(
+                    "UPDATE groups SET camera_label = ? WHERE id = ?",
+                    (new_label, first_group_id),
+                )
+                self._conn.execute("DELETE FROM groups WHERE id = ?", (second_group_id,))
+                remaining = self._conn.execute(
+                    "SELECT id FROM groups WHERE session_id = ? ORDER BY position ASC",
+                    (self.session_id,),
+                ).fetchall()
+                for pos, grp in enumerate(remaining):
+                    self._conn.execute(
+                        "UPDATE groups SET position = ? WHERE id = ?", (pos, grp["id"])
+                    )
+                self._refresh_group_sample(first_group_id, int(sess["sample_seed"]))
+            return self.get_state()
+
+    def split_group(self, group_id, at_source_id):
+        with self._lock:
+            sess = self._session_row()
+            grp = self._conn.execute(
+                "SELECT * FROM groups WHERE session_id = ? AND id = ?",
+                (self.session_id, group_id),
+            ).fetchone()
+            if grp is None:
+                raise ValueError("Grupo não encontrado")
+            members = self._conn.execute(
+                "SELECT id, camera FROM sources "
+                "WHERE session_id = ? AND group_id = ? ORDER BY position ASC",
+                (self.session_id, group_id),
+            ).fetchall()
+            ids = [r["id"] for r in members]
+            if at_source_id not in ids:
+                raise ValueError("Foto não pertence ao grupo")
+            split_idx = ids.index(at_source_id)
+            if split_idx == 0:
+                raise ValueError("Não é possível dividir na primeira foto do grupo")
+
+            left = members[:split_idx]
+            right = members[split_idx:]
+            left_ids = {r["id"] for r in left}
+            left_ref = (
+                grp["reference_source_id"]
+                if grp["reference_source_id"] in left_ids
+                else left[0]["id"]
+            )
+            right_ref = (
+                grp["reference_source_id"]
+                if grp["reference_source_id"] not in left_ids and grp["reference_source_id"]
+                else right[0]["id"]
+            )
+            new_gid = "g_" + secrets.token_hex(5)
+            snapshot = self._capture_snapshot()
+            with self._conn:
+                self._push_undo("split_group", snapshot)
+                self._conn.execute(
+                    "UPDATE groups SET position = position + 1 "
+                    "WHERE session_id = ? AND position > ?",
+                    (self.session_id, grp["position"]),
+                )
+                self._conn.execute(
+                    "UPDATE groups SET camera_label = ?, reference_source_id = ? WHERE id = ?",
+                    (_camera_label_for([r["camera"] for r in left]), left_ref, group_id),
+                )
+                self._conn.execute(
+                    "INSERT INTO groups "
+                    "(id, session_id, position, camera_label, reference_source_id) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        new_gid,
+                        self.session_id,
+                        grp["position"] + 1,
+                        _camera_label_for([r["camera"] for r in right]),
+                        right_ref,
+                    ),
+                )
+                for idx, row in enumerate(left):
+                    self._conn.execute(
+                        "UPDATE sources SET group_id = ?, position = ? WHERE id = ?",
+                        (group_id, idx, row["id"]),
+                    )
+                for idx, row in enumerate(right):
+                    self._conn.execute(
+                        "UPDATE sources SET group_id = ?, position = ? WHERE id = ?",
+                        (new_gid, idx, row["id"]),
+                    )
+                self._refresh_group_sample(group_id, int(sess["sample_seed"]))
+                self._refresh_group_sample(new_gid, int(sess["sample_seed"]))
+            return self.get_state()
+
+    def undo(self):
+        with self._lock:
+            entry = self._conn.execute(
+                "SELECT id, snapshot_json FROM undo_entries "
+                "WHERE session_id = ? ORDER BY id DESC LIMIT 1",
+                (self.session_id,),
+            ).fetchone()
+            if entry is None:
+                raise ValueError("Não há ação para desfazer")
+            snapshot = json.loads(entry["snapshot_json"])
+            self._seal_autosave_below(entry["id"])  # commits with the restore below
+            if snapshot.get("scope") == "approval":
+                with self._conn:
+                    self._restore_approval(snapshot)
+                    self._conn.execute("DELETE FROM undo_entries WHERE id = ?", (entry["id"],))
+                return self.get_state()
+            if snapshot.get("scope") == "stack":
+                with self._conn:
+                    self._restore_stack(snapshot)
+                    self._conn.execute("DELETE FROM undo_entries WHERE id = ?", (entry["id"],))
+                return self.get_state()
+            if snapshot.get("scope") in SCOPED_UNDO:  # L05: one photo, approvals, dismissal
+                with self._conn:
+                    self._restore_scoped(snapshot)
+                    self._conn.execute("DELETE FROM undo_entries WHERE id = ?", (entry["id"],))
+                return self.get_state()
+            with self._conn:
+                self._conn.execute("DELETE FROM groups WHERE session_id = ?", (self.session_id,))
+                for g in snapshot["groups"]:
+                    self._conn.execute(
+                        "INSERT INTO groups "
+                        "(id, session_id, position, camera_label, reference_source_id) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (
+                            g["id"],
+                            self.session_id,
+                            g["position"],
+                            g["camera_label"],
+                            g["reference_source_id"],
+                        ),
+                    )
+                for s in snapshot["sources"]:
+                    self._conn.execute(
+                        "UPDATE sources SET group_id = ?, position = ?, is_exception = ?, "
+                        "exception_reason = ?, in_sample = ?, alerts_json = ?, "
+                        "detector_status = ?, current_revision_id = ? WHERE id = ?",
+                        (
+                            s["group_id"],
+                            s["position"],
+                            s["is_exception"],
+                            s["exception_reason"],
+                            s["in_sample"],
+                            s["alerts_json"],
+                            s["detector_status"],
+                            s["current_revision_id"],
+                            s["id"],
+                        ),
+                    )
+                # A file taken in after this snapshot ("Tentar ler de novo") has no revision
+                # here: it goes back to being a read failure and can be read again.
+                self._conn.execute(
+                    "UPDATE sources SET readable = 0, sha256 = '', "
+                    "error_reason = 'falha de leitura', detector_status = 'indisponivel' "
+                    "WHERE session_id = ? AND readable = 1 AND current_revision_id IS NULL",
+                    (self.session_id,),
+                )
+                self._conn.execute("DELETE FROM approvals WHERE session_id = ?", (self.session_id,))
+                for a in snapshot["approvals"]:
+                    self._conn.execute(
+                        "INSERT INTO approvals "
+                        "(source_id, session_id, status, recipe_revision_id, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (
+                            a["source_id"],
+                            self.session_id,
+                            a["status"],
+                            a["recipe_revision_id"],
+                            a["updated_at"],
+                        ),
+                    )
+                if "preset_applications" in snapshot:  # older entries carry no such records
+                    self._restore_preset_applications(snapshot["preset_applications"])
+                if "auto_adjustments" in snapshot:
+                    self._restore_auto_adjustments(snapshot["auto_adjustments"])
+                self._conn.execute("DELETE FROM undo_entries WHERE id = ?", (entry["id"],))
+            return self.get_state()
+
+    def _seal_autosave_below(self, entry_id):
+        """The step that becomes the top of the stack stops accepting merged autosaves."""
+        below = self._conn.execute(
+            "SELECT id, action_type, snapshot_json FROM undo_entries "
+            "WHERE session_id = ? AND id < ? ORDER BY id DESC LIMIT 1",
+            (self.session_id, entry_id),
+        ).fetchone()
+        if below is None or below["action_type"] != "autosave":
+            return
+        snapshot = json.loads(below["snapshot_json"])
+        if snapshot.pop("autosave", None) is not None:
+            self._conn.execute(
+                "UPDATE undo_entries SET snapshot_json = ? WHERE id = ?",
+                (json.dumps(snapshot, sort_keys=True), below["id"]),
+            )
+
+    def _restore_auto_adjustments(self, rows):
+        self._conn.execute("DELETE FROM auto_adjustments WHERE session_id = ?", (self.session_id,))
+        for r in rows:
+            self._conn.execute(
+                "INSERT INTO auto_adjustments (source_id, session_id, revision_id, medida, "
+                "no_limite, exposicao, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    r["source_id"],
+                    self.session_id,
+                    r["revision_id"],
+                    r["medida"],
+                    r["no_limite"],
+                    r["exposicao"],
+                    r["updated_at"],
+                ),
+            )
+
+    def _restore_preset_applications(self, rows):
+        self._conn.execute(
+            "DELETE FROM preset_applications WHERE session_id = ?", (self.session_id,)
+        )
+        for r in rows:
+            self._conn.execute(
+                "INSERT INTO preset_applications (source_id, session_id, preset_id, "
+                "preset_revision, intensity, base_revision_id, result_revision_id, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    r["source_id"],
+                    self.session_id,
+                    r["preset_id"],
+                    r["preset_revision"],
+                    r["intensity"],
+                    r["base_revision_id"],
+                    r["result_revision_id"],
+                    r["updated_at"],
+                ),
+            )
+
+    # ------------------------------------------------------- ready-made models (F10)
+
+    def _models(self):
+        """Every model in display order: favorites, factory ones, then the user's by name."""
+        rows = {
+            r["id"]: r
+            for r in self._conn.execute(
+                "SELECT id, name, scene, favorite, revision, model_json FROM presets"
+            ).fetchall()
+        }
+        factory_ids = [m["id"] for m in presets.BUILTIN]
+        models = [
+            {**m, "favorito": bool(rows[m["id"]]["favorite"]) if m["id"] in rows else False}
+            for m in presets.BUILTIN
+        ]
+        for row in rows.values():
+            if row["id"] in factory_ids:
+                continue
+            try:
+                stored = json.loads(row["model_json"])
+                models.append(
+                    presets.validate(
+                        {
+                            **stored,
+                            "id": row["id"],
+                            "nome": row["name"],
+                            "cena": row["scene"],
+                            "favorito": bool(row["favorite"]),
+                            "revisao": row["revision"],
+                        }
+                    )
+                )
+            except (ValueError, TypeError):
+                continue  # a damaged row is left out instead of breaking the whole list
+
+        def order(model):
+            if model["de_fabrica"]:
+                return (not model["favorito"], 0, factory_ids.index(model["id"]), "")
+            return (not model["favorito"], 1, 0, model["nome"].casefold())
+
+        return sorted(models, key=order)
+
+    def _model(self, preset_id):
+        for model in self._models():
+            if model["id"] == preset_id:
+                return model
+        raise presets.PresetNotFound("Modelo não encontrado.")
+
+    def _insert_model(self, model, models):
+        taken = {m["nome"].casefold() for m in models}
+        if model["nome"].casefold() in taken:
+            raise presets.PresetError("Já existe um modelo com esse nome.")
+        ident = "m_" + secrets.token_hex(5)
+        stored = {key: model[key] for key in ("controles", "sugestao")}
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO presets (id, name, scene, favorite, revision, model_json, created_at) "
+                "VALUES (?, ?, ?, 0, 1, ?, ?)",
+                (
+                    ident,
+                    model["nome"],
+                    model["cena"],
+                    json.dumps(stored, sort_keys=True, ensure_ascii=False),
+                    _now_iso(),
+                ),
+            )
+        return self._model(ident)
+
+    def list_presets(self):
+        """Models in display order plus the suggested model id for every group."""
+        with self._lock:
+            self._session_row()
+            models = self._models()
+            labels = self._conn.execute(
+                "SELECT id, camera_label FROM groups WHERE session_id = ? ORDER BY position ASC",
+                (self.session_id,),
+            ).fetchall()
+            isos = {}
+            for r in self._conn.execute(
+                "SELECT group_id, iso FROM sources "
+                "WHERE session_id = ? AND readable = 1 AND group_id IS NOT NULL",
+                (self.session_id,),
+            ).fetchall():
+                isos.setdefault(r["group_id"], []).append(r["iso"])
+            suggestions = {
+                g["id"]: presets.suggest(models, g["camera_label"], isos.get(g["id"], []))
+                for g in labels
+            }
+            return {"modelos": models, "sugestoes": suggestions}
+
+    def save_preset(self, nome, cena, controles):
+        """Save the controls currently on screen as a new user model."""
+        model = presets.from_controls(nome, cena, controles)
+        with self._lock:
+            return self._insert_model(model, self._models())
+
+    def duplicate_preset(self, preset_id, nome):
+        with self._lock:
+            models = self._models()
+            source = self._model(preset_id)
+            model = presets.validate(
+                {
+                    "nome": nome,
+                    "cena": source["cena"],
+                    "controles": source["controles"],
+                    "sugestao": source["sugestao"],
+                }
+            )
+            return self._insert_model(model, models)
+
+    def set_preset_favorite(self, preset_id, favorito):
+        if type(favorito) is not bool:
+            raise presets.PresetError("Indique se o modelo é favorito.")
+        with self._lock:
+            model = self._model(preset_id)
+            with self._conn:
+                self._conn.execute(
+                    "INSERT INTO presets (id, name, scene, favorite, revision, model_json, "
+                    "created_at) VALUES (?, ?, ?, ?, ?, '{}', ?) "
+                    "ON CONFLICT(id) DO UPDATE SET favorite = excluded.favorite",
+                    (
+                        model["id"],
+                        model["nome"],
+                        model["cena"],
+                        int(favorito),
+                        model["revisao"],
+                        _now_iso(),
+                    ),
+                )
+            return self._model(preset_id)
+
+    def remove_preset(self, preset_id):
+        """Delete a user model; photos already adjusted by it are left as they are."""
+        with self._lock:
+            if self._model(preset_id)["de_fabrica"]:
+                raise presets.PresetError("Os modelos de fábrica não podem ser removidos.")
+            with self._conn:
+                self._conn.execute("DELETE FROM presets WHERE id = ?", (preset_id,))
+
+    def export_preset(self, preset_id):
+        with self._lock:
+            model = self._model(preset_id)
+        slug = unicodedata.normalize("NFKD", model["nome"]).encode("ascii", "ignore").decode()
+        slug = re.sub(r"[^a-z0-9]+", "-", slug.lower()).strip("-")[:40] or "modelo"
+        return {"arquivo": f"modelo-{slug}.json", "conteudo": presets.export_document(model)}
+
+    def import_preset(self, document):
+        """Add a model from an exported file; a repeated name gets a numeric suffix."""
+        model = presets.import_document(document)
+        with self._lock:
+            models = self._models()
+            taken = {m["nome"].casefold() for m in models}
+            base, number = model["nome"], 1
+            while model["nome"].casefold() in taken:
+                number += 1
+                suffix = f" ({number})"
+                model = {**model, "nome": base[: presets.MAX_NAME - len(suffix)] + suffix}
+            return self._insert_model(model, models)
+
+    def _preset_plan(self, preset_id, intensity, scope, source_id, group_id, source_ids):
+        """Resolve every photo in reach from its registered base; touches nothing."""
+        model = self._model(preset_id)
+        strength = presets.check_intensity(intensity)
+        rows = self._conn.execute(
+            "SELECT s.id, s.rel_path, s.kind, s.iso, s.group_id, s.is_exception, "
+            "s.current_revision_id, r.controls_json, pa.result_revision_id, "
+            "pa.base_revision_id, rb.controls_json AS base_json "
+            "FROM sources s "
+            "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
+            "LEFT JOIN preset_applications pa ON pa.source_id = s.id "
+            "LEFT JOIN recipe_revisions rb ON rb.id = pa.base_revision_id "
+            "WHERE s.session_id = ? AND s.readable = 1 ORDER BY s.position ASC, s.id ASC",
+            (self.session_id,),
+        ).fetchall()
+        by_id = {r["id"]: r for r in rows}
+        if scope == "foto":
+            if not isinstance(source_id, str) or source_id not in by_id:
+                raise presets.PresetError("Escolha uma foto válida para aplicar o modelo.")
+            scoped, individual = [by_id[source_id]], True
+        elif scope == "selecao":
+            ids = source_ids
+            if not isinstance(ids, list) or not ids or any(i not in by_id for i in ids):
+                raise presets.PresetError("Escolha fotos válidas para aplicar o modelo.")
+            scoped, individual = [by_id[i] for i in dict.fromkeys(ids)], True
+        elif scope == "grupo":
+            known = self._conn.execute(
+                "SELECT 1 FROM groups WHERE session_id = ? AND id = ?",
+                (self.session_id, group_id),
+            ).fetchone()
+            if not isinstance(group_id, str) or known is None:
+                raise presets.PresetError("Grupo não encontrado.")
+            scoped, individual = [r for r in rows if r["group_id"] == group_id], False
+        elif scope == "ensaio":
+            scoped, individual = list(rows), False
+        else:
+            raise presets.PresetError("Escolha onde aplicar o modelo.")
+
+        def resolved(row):
+            current = tone.normalize_controls(
+                json.loads(row["controls_json"]) if row["controls_json"] else tone.neutral()
+            )
+            from_model = (
+                row["result_revision_id"] is not None
+                and row["result_revision_id"] == row["current_revision_id"]
+                and row["base_json"]
+            )
+            base = tone.normalize_controls(json.loads(row["base_json"])) if from_model else current
+            base_id = row["base_revision_id"] if from_model else row["current_revision_id"]
+            new = presets.resolve(base, model, strength, row["iso"])
+            return {"row": row, "base_id": base_id, "new": new, "changed": new != current}
+
+        targets = [resolved(r) for r in scoped if individual or not r["is_exception"]]
+        preserved = 0 if individual else sum(1 for r in scoped if r["is_exception"])
+        if source_id is not None and scope != "foto":
+            if not isinstance(source_id, str) or source_id not in by_id:
+                raise presets.PresetError("Escolha uma foto válida para a prévia.")
+            example_row = by_id[source_id]
+        else:
+            example_row = scoped[0] if scoped else None
+        example = None
+        if example_row is not None:
+            example = next(
+                (t for t in targets if t["row"]["id"] == example_row["id"]), None
+            ) or resolved(example_row)
+        return {
+            "model": model,
+            "strength": strength,
+            "individual": individual,
+            "targets": targets,
+            "preserved": preserved,
+            "example": example,
+        }
+
+    @staticmethod
+    def _preset_text(scope, changed, preserved):
+        where = {"selecao": "da seleção", "grupo": "deste grupo", "ensaio": "deste ensaio"}
+        if scope == "foto":
+            text = "Vai mudar esta foto." if changed else "Esta foto já está assim. Nada vai mudar."
+        elif changed:
+            text = f"Vai mudar {changed} {'foto' if changed == 1 else 'fotos'} {where[scope]}."
+        else:
+            text = f"Nenhuma foto {where[scope]} vai mudar."
+        if preserved:
+            text += (
+                " 1 foto com ajuste próprio fica como está."
+                if preserved == 1
+                else f" {preserved} fotos com ajuste próprio ficam como estão."
+            )
+        return text
+
+    def preview_preset(
+        self, preset_id, intensity, scope, *, source_id=None, group_id=None, source_ids=None
+    ):
+        """What applying would do, in plain words; reads the database and writes nothing."""
+        with self._lock:
+            plan = self._preset_plan(preset_id, intensity, scope, source_id, group_id, source_ids)
+            changed = sum(1 for t in plan["targets"] if t["changed"])
+            return {
+                "fotos_afetadas": changed,
+                "excecoes_preservadas": plan["preserved"],
+                "texto": self._preset_text(scope, changed, plan["preserved"]),
+                "mudancas": presets.describe(plan["model"], plan["strength"]),
+                "controles_exemplo": plan["example"]["new"] if plan["example"] else None,
+            }
+
+    def apply_preset(
+        self, preset_id, intensity, scope, *, source_id=None, group_id=None, source_ids=None
+    ):
+        """Apply a model in one transaction and one undo step.
+
+        `fotos_afetadas` counts only photos whose controls really change; a repeated
+        application with the same model and intensity changes nothing and writes nothing.
+        """
+        with self._lock:
+            sess = self._session_row()
+            plan = self._preset_plan(preset_id, intensity, scope, source_id, group_id, source_ids)
+            changed = [t for t in plan["targets"] if t["changed"]]
+            outcome = {"fotos_afetadas": len(changed), "excecoes_preservadas": plan["preserved"]}
+            if not changed:
+                return {**outcome, "state": self.get_state()}
+            evaluated = {
+                t["row"]["id"]: self._evaluate_photo_alerts(
+                    sess["source_dir"], t["row"]["rel_path"], t["row"]["kind"], t["new"]
+                )
+                for t in changed
+            }
+            snapshot = self._capture_snapshot()
+            now = _now_iso()
+            model = plan["model"]
+            mark = ", is_exception = 1, exception_reason = 'ajuste individual'"
+            with self._conn:
+                self._push_undo("preset_apply", snapshot)
+                for t in changed:
+                    sid = t["row"]["id"]
+                    rev_id = self._insert_revision(sid, t["new"], "modelo")
+                    ev = evaluated[sid]
+                    self._conn.execute(
+                        "UPDATE sources SET current_revision_id = ?, alerts_json = ?, "
+                        f"detector_status = ?{mark if plan['individual'] else ''} WHERE id = ?",
+                        (
+                            rev_id,
+                            json.dumps(ev["alerts"], ensure_ascii=False),
+                            ev["detector_status"],
+                            sid,
+                        ),
+                    )
+                    self._conn.execute(DROP_APPROVAL, (sid,))
+                    self._conn.execute(
+                        "INSERT INTO preset_applications (source_id, session_id, preset_id, "
+                        "preset_revision, intensity, base_revision_id, result_revision_id, "
+                        "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                        "ON CONFLICT(source_id) DO UPDATE SET preset_id = excluded.preset_id, "
+                        "preset_revision = excluded.preset_revision, "
+                        "intensity = excluded.intensity, "
+                        "base_revision_id = excluded.base_revision_id, "
+                        "result_revision_id = excluded.result_revision_id, "
+                        "updated_at = excluded.updated_at",
+                        (
+                            sid,
+                            self.session_id,
+                            model["id"],
+                            model["revisao"],
+                            plan["strength"],
+                            t["base_id"],
+                            rev_id,
+                            now,
+                        ),
+                    )
+                for gid in dict.fromkeys(
+                    t["row"]["group_id"] for t in changed if t["row"]["group_id"]
+                ):
+                    self._refresh_group_sample(gid, int(sess["sample_seed"]))
+            return {**outcome, "state": self.get_state()}
+
+    # PRESETS-SIMPLE-BEGIN: one model on one open photo, taken off by restoring what it had
+
+    def _restore_photo_preset(self, source_id, row):
+        self._conn.execute("DELETE FROM preset_applications WHERE source_id = ?", (source_id,))
+        if row:
+            self._conn.execute(
+                "INSERT INTO preset_applications (source_id, session_id, preset_id, "
+                "preset_revision, intensity, base_revision_id, result_revision_id, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    source_id,
+                    self.session_id,
+                    row["preset_id"],
+                    row["preset_revision"],
+                    row["intensity"],
+                    row["base_revision_id"],
+                    row["result_revision_id"],
+                    row["updated_at"],
+                ),
+            )
+
+    def _model_photo(self, source_id):
+        """The photo row with its current controls, its model record and the controls before it."""
+        row = None
+        if isinstance(source_id, str):
+            row = self._conn.execute(
+                "SELECT s.*, r.controls_json, pa.preset_id AS pa_preset, "
+                "pa.preset_revision AS pa_revision, pa.base_revision_id AS pa_base, "
+                "rb.controls_json AS base_json "
+                "FROM sources s "
+                "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
+                "LEFT JOIN preset_applications pa ON pa.source_id = s.id "
+                "LEFT JOIN recipe_revisions rb ON rb.id = pa.base_revision_id "
+                "WHERE s.session_id = ? AND s.id = ?",
+                (self.session_id, source_id),
+            ).fetchone()
+        if row is None or not row["readable"]:
+            raise presets.PresetError("Escolha uma foto válida para aplicar o modelo.")
+        return row
+
+    @staticmethod
+    def _controls_before_model(row):
+        """Controls the photo had before its model; the crop and turn made since are kept."""
+        current = tone.normalize_controls(
+            json.loads(row["controls_json"]) if row["controls_json"] else tone.neutral()
+        )
+        if not row["pa_preset"] or not row["base_json"]:
+            return current, row["current_revision_id"]
+        base = {k: v for k, v in json.loads(row["base_json"]).items() if k != "geometry"}
+        if current.get("geometry") is not None:
+            base["geometry"] = current["geometry"]
+        return tone.normalize_controls(base), row["pa_base"]
+
+    def _write_model_state(self, sess, row, new_controls, application, action):
+        """One revision (when the controls change), the model record and one small undo step."""
+        current = tone.normalize_controls(
+            json.loads(row["controls_json"]) if row["controls_json"] else tone.neutral()
+        )
+        stored = self._conn.execute(
+            "SELECT * FROM preset_applications WHERE source_id = ?", (row["id"],)
+        ).fetchone()
+        snapshot = {
+            **self._photo_snapshot(row),
+            "preset_application": dict(stored) if stored else None,
+        }
+        evaluated = None
+        if new_controls != current:
+            evaluated = self._evaluate_photo_alerts(
+                sess["source_dir"], row["rel_path"], row["kind"], new_controls
+            )
+        with self._conn:
+            self._push_undo(action, snapshot)
+            rev_id = row["current_revision_id"]
+            if evaluated is not None:
+                rev_id = self._insert_revision(row["id"], new_controls, "modelo")
+                self._conn.execute(
+                    "UPDATE sources SET current_revision_id = ?, alerts_json = ?, "
+                    "detector_status = ? WHERE id = ?",
+                    (
+                        rev_id,
+                        json.dumps(evaluated["alerts"], ensure_ascii=False),
+                        evaluated["detector_status"],
+                        row["id"],
+                    ),
+                )
+                self._conn.execute(DROP_APPROVAL, (row["id"],))
+            if application is None:
+                self._conn.execute(
+                    "DELETE FROM preset_applications WHERE source_id = ?", (row["id"],)
+                )
+            else:
+                self._restore_photo_preset(
+                    row["id"],
+                    {**application, "result_revision_id": rev_id, "updated_at": _now_iso()},
+                )
+            if evaluated is not None and row["group_id"]:
+                self._refresh_group_sample(row["group_id"], int(sess["sample_seed"]))
+
+    def apply_preset_to_photo(self, preset_id, source_id):
+        """Put a model on one photo, always starting from what it had before any model.
+
+        A second click on another model replaces the first instead of adding to it.
+        """
+        with self._lock:
+            sess = self._session_row()
+            model = self._model(preset_id)
+            row = self._model_photo(source_id)
+            base, base_id = self._controls_before_model(row)
+            new = presets.resolve(base, model, 1.0, row["iso"])
+            current = tone.normalize_controls(
+                json.loads(row["controls_json"]) if row["controls_json"] else tone.neutral()
+            )
+            if (
+                row["pa_preset"] == model["id"]
+                and row["pa_revision"] == model["revisao"]
+                and new == current
+            ):
+                return {"fotos_afetadas": 0, "state": self.get_state()}
+            application = {
+                "preset_id": model["id"],
+                "preset_revision": model["revisao"],
+                "intensity": 1.0,
+                "base_revision_id": base_id,
+            }
+            self._write_model_state(sess, row, new, application, "preset_photo")
+            return {"fotos_afetadas": 1, "state": self.get_state()}
+
+    def remove_preset_from_photo(self, source_id):
+        """Take the model off one photo: it goes back to the controls it had before the model."""
+        with self._lock:
+            sess = self._session_row()
+            row = self._model_photo(source_id)
+            if not row["pa_preset"]:
+                return {"fotos_afetadas": 0, "state": self.get_state()}
+            base, _ = self._controls_before_model(row)
+            self._write_model_state(sess, row, base, None, "preset_photo")
+            return {"fotos_afetadas": 1, "state": self.get_state()}
+
+    # PRESETS-SIMPLE-END
+
+    # ------------------------------------------------------- straighten and crop (F07)
+
+    @staticmethod
+    def _proposal_kind(stored, sha256):
+        """'segura' / 'olhar' from a stored proposal; None when absent, stale or "nothing"."""
+        if stored is None or stored[0] != sha256:
+            return None
+        proposal = json.loads(stored[1])
+        if proposal is None:
+            return None
+        return "olhar" if proposal["exige_aceite"] else "segura"
+
+    def _geometry_row(self, source_id):
+        row = self._conn.execute(
+            "SELECT s.*, r.controls_json FROM sources s "
+            "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
+            "WHERE s.session_id = ? AND s.id = ?",
+            (self.session_id, source_id),
+        ).fetchone()
+        if row is None or not row["readable"]:
+            raise ValueError("Esta foto não pode ser endireitada.")
+        return row
+
+    @staticmethod
+    def _frame_size(path, kind):
+        """Width and height of the upright frame, from the file header only."""
+        try:
+            if kind == "nef":
+                import rawpy
+
+                with rawpy.imread(str(path)) as raw:
+                    width, height = raw.sizes.width, raw.sizes.height
+                    swap = raw.sizes.flip in (5, 6)
+            else:
+                from PIL import Image
+
+                with Image.open(path) as image:
+                    width, height = image.size
+                    swap = image.getexif().get(274, 1) in (5, 6, 7, 8)
+        except Exception:  # noqa: BLE001 - any read failure is one plain message
+            raise ValueError("Não foi possível ler esta foto.") from None
+        return (height, width) if swap else (width, height)
+
+    def _proposal_for(self, row, sess, *, store=True):
+        """Stored proposal (or None), computed from a 512 px thumbnail the first time only."""
+        stored = self._conn.execute(
+            "SELECT source_sha256, proposal_json FROM geometry_proposals WHERE source_id = ?",
+            (row["id"],),
+        ).fetchone()
+        if stored is not None and stored["source_sha256"] == row["sha256"]:
+            return json.loads(stored["proposal_json"])
+        path = Path(sess["source_dir"]) / row["rel_path"]
+        try:
+            thumb = features.linear_thumbnail(path, row["kind"], GEOMETRY_THUMB)
+        except Exception:  # noqa: BLE001 - unreadable now: plain message, nothing is stored
+            raise ValueError("Não foi possível ler esta foto.") from None
+        width, height = self._frame_size(path, row["kind"])
+        if (thumb.shape[1] >= thumb.shape[0]) != (width >= height):
+            width, height = height, width
+        proposal = geometry.propose(thumb, width, height)
+        with self._conn:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO geometry_proposals "
+                "(source_id, session_id, proposal_json, source_sha256, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (row["id"], self.session_id, json.dumps(proposal), row["sha256"], _now_iso()),
+            )
+        return proposal
+
+    def get_geometry(self, source_id):
+        """Current geometry, the (stored) proposal, the lens note and the frame size."""
+        with self._lock:
+            sess = self._session_row()
+            row = self._geometry_row(source_id)
+            controls = json.loads(row["controls_json"]) if row["controls_json"] else {}
+            proposal = self._proposal_for(row, sess)
+            width, height = self._frame_size(
+                Path(sess["source_dir"]) / row["rel_path"], row["kind"]
+            )
+            return {
+                "atual": controls.get("geometry"),
+                "proposta": proposal,
+                "lente": dict(LENS_NOTE),
+                "quadro": {"largura": int(width), "altura": int(height)},
+            }
+
+    def _new_geometry_revision(self, row, new_geometry, sess, snapshot_kind=None):
+        """Insert a revision with the same light and a new geometry; no exception mark."""
+        existing = json.loads(row["controls_json"]) if row["controls_json"] else tone.neutral()
+        controls = {k: v for k, v in tone.normalize_controls(existing).items() if k != "geometry"}
+        if new_geometry is not None:
+            controls["geometry"] = new_geometry
+        normalized = tone.normalize_controls(controls)
+        alert_res = self._evaluate_photo_alerts(
+            sess["source_dir"], row["rel_path"], row["kind"], normalized
+        )
+        return normalized, alert_res
+
+    def _store_geometry(self, row, normalized, alert_res):
+        rev_id = self._insert_revision(row["id"], normalized, "geometria")
+        self._conn.execute(
+            "UPDATE sources SET current_revision_id = ?, alerts_json = ?, detector_status = ? "
+            "WHERE id = ?",
+            (
+                rev_id,
+                json.dumps(alert_res["alerts"], ensure_ascii=False),
+                alert_res["detector_status"],
+                row["id"],
+            ),
+        )
+        self._conn.execute(DROP_APPROVAL, (row["id"],))
+        # same light, new geometry: the adaptation record (and its warning) follows the photo
+        self._conn.execute(
+            "UPDATE auto_adjustments SET revision_id = ? WHERE source_id = ? AND revision_id = ?",
+            (rev_id, row["id"], row["current_revision_id"]),
+        )
+
+    def set_geometry(
+        self,
+        source_id,
+        *,
+        usar_proposta=False,
+        rotate_deg=None,
+        crop=None,
+        limpar=False,
+        expected_revision=None,
+    ):
+        """Use the proposal, set a manual turn/crop, or clear it: one revision, one undo step."""
+        manual = rotate_deg is not None or crop is not None
+        if [bool(usar_proposta), manual, bool(limpar)].count(True) != 1:
+            raise ValueError("Escolha uma só forma de endireitar: sugestão, manual ou limpar.")
+        with self._lock:
+            sess = self._session_row()
+            row = self._geometry_row(source_id)
+            if expected_revision is not None and expected_revision != row["current_revision_id"]:
+                raise RevisionConflict
+            current = tone.normalize_controls(
+                json.loads(row["controls_json"]) if row["controls_json"] else tone.neutral()
+            ).get("geometry")
+            if limpar:
+                new, text = None, "Voltou ao quadro inteiro."
+            elif usar_proposta:
+                proposal = self._proposal_for(row, sess)
+                if proposal is None:
+                    raise ValueError("Não há sugestão para esta foto.")
+                new = geometry.normalize(
+                    {
+                        "rotate_deg": proposal["rotate_deg"],
+                        "crop": proposal["crop"],
+                        "origem": "proposta",
+                    }
+                )
+                text = "Sugestão aplicada. " + proposal["texto"]
+            else:
+                new = geometry.normalize(
+                    {"rotate_deg": 0.0 if rotate_deg is None else rotate_deg, "crop": crop}
+                )
+                text = "Giro e corte aplicados." if new else "Voltou ao quadro inteiro."
+            if new == current:
+                return {"texto": "Nada mudou nesta foto.", "state": self.get_state()}
+            normalized, alert_res = self._new_geometry_revision(row, new, sess)
+            snapshot = self._capture_snapshot()
+            with self._conn:
+                self._push_undo("geometry", snapshot)
+                self._store_geometry(row, normalized, alert_res)
+                if row["group_id"]:
+                    self._refresh_group_sample(row["group_id"], int(sess["sample_seed"]))
+            return {"texto": text, "state": self.get_state()}
+
+    def _group_geometry_plan(self, group_id, sess):
+        known = self._conn.execute(
+            "SELECT 1 FROM groups WHERE session_id = ? AND id = ?", (self.session_id, group_id)
+        ).fetchone()
+        if known is None:
+            raise ValueError("Grupo não encontrado")
+        rows = self._conn.execute(
+            "SELECT s.*, r.controls_json FROM sources s "
+            "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
+            "WHERE s.session_id = ? AND s.group_id = ? AND s.readable = 1 "
+            "ORDER BY s.position ASC",
+            (self.session_id, group_id),
+        ).fetchall()
+        plan = {"seguras": [], "exigem": 0, "sem": 0, "ja": 0}
+        for row in rows:
+            controls = json.loads(row["controls_json"]) if row["controls_json"] else {}
+            if controls.get("geometry"):
+                plan["ja"] += 1
+                continue
+            try:
+                proposal = self._proposal_for(row, sess)
+            except ValueError:
+                plan["sem"] += 1
+                continue
+            if proposal is None:
+                plan["sem"] += 1
+            elif proposal["exige_aceite"]:
+                plan["exigem"] += 1
+            else:
+                plan["seguras"].append((row, proposal))
+        return plan
+
+    @staticmethod
+    def _safe_text(safe, look):
+        if safe == 0:
+            text = "Nenhuma foto deste grupo tem sugestão segura para endireitar."
+        elif safe == 1:
+            text = "1 foto deste grupo pode ser endireitada com segurança."
+        else:
+            text = f"{safe} fotos deste grupo podem ser endireitadas com segurança."
+        if look == 1:
+            text += " 1 precisa que você olhe uma a uma."
+        elif look > 1:
+            text += f" {look} precisam que você olhe uma a uma."
+        return text
+
+    def preview_safe_geometry(self, group_id):
+        """Count what could be accepted at once; writes no revision (proposals are cached)."""
+        with self._lock:
+            plan = self._group_geometry_plan(group_id, self._session_row())
+            safe = len(plan["seguras"])
+            return {
+                "seguras": safe,
+                "exigem_aceite": plan["exigem"],
+                "sem_proposta": plan["sem"],
+                "ja_ajustadas": plan["ja"],
+                "texto": self._safe_text(safe, plan["exigem"]),
+            }
+
+    def accept_safe_geometry(self, group_id):
+        """Accept every safe proposal of the group (photos without geometry): one undo step."""
+        with self._lock:
+            sess = self._session_row()
+            plan = self._group_geometry_plan(group_id, sess)
+            prepared = []
+            for row, proposal in plan["seguras"]:
+                new = geometry.normalize(
+                    {
+                        "rotate_deg": proposal["rotate_deg"],
+                        "crop": proposal["crop"],
+                        "origem": "proposta",
+                    }
+                )
+                prepared.append((row, *self._new_geometry_revision(row, new, sess)))
+            if prepared:
+                snapshot = self._capture_snapshot()
+                with self._conn:
+                    self._push_undo("geometry_group", snapshot)
+                    for row, normalized, alert_res in prepared:
+                        self._store_geometry(row, normalized, alert_res)
+                    self._refresh_group_sample(group_id, int(sess["sample_seed"]))
+            applied = len(prepared)
+            if applied:
+                text = f"{applied} {'foto endireitada' if applied == 1 else 'fotos endireitadas'}."
+            else:
+                text = "Nenhuma foto com sugestão segura para endireitar."
+            return {
+                "aplicadas": applied,
+                "exigem_aceite": plan["exigem"],
+                "texto": text,
+                "state": self.get_state(),
+            }
+
+    # ----------------------------------------------------------------- export (F06)
+
+    def export_plan_rows(self):
+        """All sources with current recipe and approval, ordered by relative path."""
+        with self._lock:
+            sess = self._session_row()
+            rows = self._conn.execute(
+                "SELECT s.id, s.rel_path, s.sha256, s.kind, s.capture, s.readable, "
+                "s.current_revision_id, r.controls_json, "
+                "a.status AS approval_status, a.recipe_revision_id AS approval_rev_id "
+                "FROM sources s "
+                "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
+                "LEFT JOIN approvals a ON a.source_id = s.id "
+                "WHERE s.session_id = ? ORDER BY s.rel_path ASC",
+                (self.session_id,),
+            ).fetchall()
+            return Path(sess["source_dir"]), [dict(r) for r in rows]
+
+    def export_find_job(self, destination, profile, color_space, copyright_text, creator):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM export_jobs WHERE session_id = ? AND destination = ? "
+                "AND profile = ? AND color_space = ? AND copyright IS ? AND creator IS ? "
+                "ORDER BY id DESC LIMIT 1",
+                (self.session_id, str(destination), profile, color_space, copyright_text, creator),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def export_all_jobs(self):
+        """Every export job of this session, oldest first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM export_jobs WHERE session_id = ? ORDER BY id ASC",
+                (self.session_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def export_known_destinations(self):
+        """Profile and folder of every export job in this database, across all sessions."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT profile, destination FROM export_jobs ORDER BY id ASC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def export_new_batch(self):
+        """Next pass number (a pass is the set of jobs that ran together)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COALESCE(MAX(batch_id), 0) AS top FROM export_jobs WHERE session_id = ?",
+                (self.session_id,),
+            ).fetchone()
+            return int(row["top"]) + 1
+
+    def export_set_batch(self, job_id, batch_id, position):
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE export_jobs SET batch_id = ?, batch_pos = ? WHERE id = ? AND session_id = ?",
+                (batch_id, position, job_id, self.session_id),
+            )
+
+    def export_batch_jobs(self):
+        """Jobs of the latest pass in the order they were sent (the latest job alone if legacy)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT MAX(batch_id) AS top FROM export_jobs WHERE session_id = ?",
+                (self.session_id,),
+            ).fetchone()
+            if row["top"] is None:
+                legacy = self._conn.execute(
+                    "SELECT * FROM export_jobs WHERE session_id = ? ORDER BY id DESC LIMIT 1",
+                    (self.session_id,),
+                ).fetchall()
+                return [dict(r) for r in legacy]
+            rows = self._conn.execute(
+                "SELECT * FROM export_jobs WHERE session_id = ? AND batch_id = ? "
+                "ORDER BY batch_pos ASC, id ASC",
+                (self.session_id, row["top"]),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def export_get_job(self, job_id):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM export_jobs WHERE session_id = ? AND id = ?",
+                (self.session_id, job_id),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def export_latest_job(self):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM export_jobs WHERE session_id = ? ORDER BY id DESC LIMIT 1",
+                (self.session_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def export_create_job(self, destination, profile, color_space, copyright_text, creator):
+        with self._lock, self._conn:
+            now = _now_iso()
+            cur = self._conn.execute(
+                "INSERT INTO export_jobs (session_id, destination, profile, color_space, "
+                "copyright, creator, state, pause_reason, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'em_andamento', NULL, ?, ?)",
+                (
+                    self.session_id,
+                    str(destination),
+                    profile,
+                    color_space,
+                    copyright_text,
+                    creator,
+                    now,
+                    now,
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def export_set_job_state(self, job_id, state, pause_reason=None):
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE export_jobs SET state = ?, pause_reason = ?, updated_at = ? "
+                "WHERE id = ? AND session_id = ?",
+                (state, pause_reason, _now_iso(), job_id, self.session_id),
+            )
+
+    def export_items(self, job_id):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT i.id, i.source_id, s.rel_path, i.recipe_revision_id, i.item_key, "
+                "i.output_name, i.state, i.bytes, i.output_sha256, i.reason "
+                "FROM export_items i JOIN export_jobs j ON j.id = i.job_id "
+                "JOIN sources s ON s.id = i.source_id "
+                "WHERE j.session_id = ? AND i.job_id = ? ORDER BY i.id ASC",
+                (self.session_id, job_id),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def export_destination_owned(self, destinations):
+        """Output names (casefolded) already exported by this session to these destinations."""
+        if isinstance(destinations, str | Path):
+            destinations = [destinations]
+        wanted = [str(d) for d in destinations]
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT i.output_name, j.destination FROM export_items i "
+                "JOIN export_jobs j ON j.id = i.job_id "
+                "WHERE j.session_id = ? AND i.output_sha256 IS NOT NULL",
+                (self.session_id,),
+            ).fetchall()
+            return {r["output_name"].casefold() for r in rows if r["destination"] in wanted}
+
+    def export_check_current(self, source_id):
+        """Fresh approval/revision of a source, for re-checking just before promotion."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT s.current_revision_id, a.status, a.recipe_revision_id "
+                "FROM sources s LEFT JOIN approvals a ON a.source_id = s.id "
+                "WHERE s.session_id = ? AND s.id = ?",
+                (self.session_id, source_id),
+            ).fetchone()
+            if row is None:
+                return {"approved": False, "revision_id": None}
+            return {
+                "approved": row["status"] != LEFT_OUT,  # F26: "approved" = still to be recorded
+                "revision_id": row["current_revision_id"],
+            }
+
+    def export_acquire_lease(self, owner, ttl):
+        """Take (or renew/steal an expired) per-session export lease; False if alive elsewhere."""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT owner, renewed_at FROM export_leases WHERE session_id = ?",
+                    (self.session_id,),
+                ).fetchone()
+                now = time.time()
+                stamped_ahead = row is not None and row["renewed_at"] > now + 5.0  # clock went back
+                if (
+                    row is not None
+                    and row["owner"] != owner
+                    and not stamped_ahead
+                    and now - row["renewed_at"] <= ttl
+                ):
+                    self._conn.rollback()
+                    return False
+                self._conn.execute(
+                    "INSERT INTO export_leases (session_id, owner, renewed_at) VALUES (?, ?, ?) "
+                    "ON CONFLICT(session_id) DO UPDATE SET owner = excluded.owner, "
+                    "renewed_at = excluded.renewed_at",
+                    (self.session_id, owner, now),
+                )
+                self._conn.commit()
+                return True
+            except BaseException:
+                self._conn.rollback()
+                raise
+
+    def export_lease_info(self):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT owner, renewed_at FROM export_leases WHERE session_id = ?",
+                (self.session_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def export_find_jobs(self, profile, color_space, copyright_text, creator):
+        """Jobs of this session with the same options, newest first (any destination)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM export_jobs WHERE session_id = ? AND profile = ? "
+                "AND color_space = ? AND copyright IS ? AND creator IS ? ORDER BY id DESC",
+                (self.session_id, profile, color_space, copyright_text, creator),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def export_destinations(self):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT destination FROM export_jobs WHERE session_id = ?",
+                (self.session_id,),
+            ).fetchall()
+            return [r["destination"] for r in rows]
+
+    def export_renew_lease(self, owner):
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE export_leases SET renewed_at = ? WHERE session_id = ? AND owner = ?",
+                (time.time(), self.session_id, owner),
+            )
+            return cur.rowcount == 1
+
+    def export_release_lease(self, owner):
+        with self._lock, self._conn:
+            self._conn.execute(
+                "DELETE FROM export_leases WHERE session_id = ? AND owner = ?",
+                (self.session_id, owner),
+            )
+
+    def export_set_temp(self, item_id, temp_name):
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE export_items SET temp_name = ? WHERE id = ?", (temp_name, item_id)
+            )
+
+    def export_set_reservation(
+        self, item_id, marker, pending_bytes=None, pending_sha256=None, ident=None
+    ):
+        """Structured reservation marker (never the free-text reason); None clears everything."""
+        with self._lock, self._conn:
+            if marker is None:
+                self._conn.execute(
+                    "UPDATE export_items SET reservation_state = NULL, reservation_ident = NULL, "
+                    "pending_bytes = NULL, pending_sha256 = NULL WHERE id = ?",
+                    (item_id,),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE export_items SET reservation_state = ?, "
+                    "reservation_ident = COALESCE(?, reservation_ident), "
+                    "pending_bytes = COALESCE(?, pending_bytes), "
+                    "pending_sha256 = COALESCE(?, pending_sha256) WHERE id = ?",
+                    (marker, ident, pending_bytes, pending_sha256, item_id),
+                )
+
+    def export_temp_items(self, job_id):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, temp_name FROM export_items WHERE job_id = ? AND temp_name IS NOT NULL",
+                (job_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def export_ensure_item(self, job_id, source_id, revision_id, key, output_name):
+        """Return the item row for (job, source, key), creating it as pending when new."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO export_items (job_id, source_id, recipe_revision_id, "
+                "item_key, output_name, state, updated_at) VALUES (?, ?, ?, ?, ?, 'pendente', ?)",
+                (job_id, source_id, revision_id, key, output_name, _now_iso()),
+            )
+            row = self._conn.execute(
+                "SELECT id, output_name, state, bytes, output_sha256, reason, reservation_state, "
+                "reservation_ident, "
+                "temp_name, pending_bytes, pending_sha256 FROM export_items "
+                "WHERE job_id = ? AND source_id = ? AND item_key = ?",
+                (job_id, source_id, key),
+            ).fetchone()
+            return dict(row)
+
+    def export_update_item(self, item_id, state, reason=None, size=None, sha256=None):
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE export_items SET state = ?, reason = ?, "
+                "bytes = COALESCE(?, bytes), output_sha256 = COALESCE(?, output_sha256), "
+                "updated_at = ? WHERE id = ?",
+                (state, reason, size, sha256, _now_iso(), item_id),
+            )
+            if state == "exportada":
+                self._conn.execute(
+                    "UPDATE export_items SET reservation_state = NULL, reservation_ident = NULL, "
+                    "temp_name = NULL, pending_bytes = NULL, pending_sha256 = NULL WHERE id = ?",
+                    (item_id,),
+                )
+
+    def record_active_time(self, step, seconds):
+        step_key = str(step)
+        if step_key not in STEPS:
+            raise ValueError("Passo inválido")
+        if (
+            isinstance(seconds, bool)
+            or not isinstance(seconds, int | float)
+            or not math.isfinite(seconds)
+            or seconds < 0
+        ):
+            raise ValueError("Tempo inválido")
+        with self._lock:
+            sess = self._session_row()
+            by_step = json.loads(sess["active_seconds_json"])
+            by_step[step_key] = round(float(by_step.get(step_key, 0.0)) + float(seconds), 4)
+            with self._conn:
+                self._conn.execute(
+                    "UPDATE sessions SET active_seconds_json = ? WHERE id = ?",
+                    (json.dumps(by_step, sort_keys=True), self.session_id),
+                )
+            return self.get_state()["active_seconds"]
+
+
+STACKS_FAILED_TEXT = "Não consegui procurar fotos parecidas. Tente de novo."
+STACKS_RUNNING_TEXT = "Ainda estou procurando fotos parecidas. Aguarde terminar."
+STACKS_SEARCHING_TEXT = "Procurando fotos parecidas..."
+STACKS_NEVER_TEXT = "Ainda não procurei fotos parecidas."
+STACK_THUMB = 256  # long side of the one thumbnail read per photo
+
+
+class _StackRun:
+    def __init__(self, total):
+        self.state, self.done, self.total = "calculando", 0, total
+        self.stop = threading.Event()
+        self.thread = None
+
+
+class StackManager:
+    """One background look-alike search per session; reads files outside the session lock."""
+
+    def __init__(self, reader=None):
+        self._reader = reader
+        self._lock = threading.RLock()
+        self._runs = {}
+
+    def status(self, rev):
+        with self._lock:
+            run = self._runs.get(rev.session_id)
+            if run is None:
+                state = "pronta" if rev.get_stacks()["construida"] else "nenhuma"
+                return {"estado": state, "feitas": 0, "total": 0}
+            return {"estado": run.state, "feitas": run.done, "total": run.total}
+
+    def body(self, rev):
+        """Contract body: progress plus the stored stacks."""
+        stored = rev.get_stacks()
+        info = self.status(rev)
+        text = stored["texto"]
+        if info["estado"] == "calculando":
+            text = STACKS_SEARCHING_TEXT
+        elif info["estado"] == "falhou":
+            text = STACKS_FAILED_TEXT
+        elif info["estado"] == "nenhuma":
+            text = STACKS_NEVER_TEXT
+        stored.pop("construida")
+        return {**info, "criterios": stored["criterios"], "texto": text, "pilhas": stored["pilhas"]}
+
+    def build(self, rev, criteria=None):
+        clean = clean_stack_criteria(criteria)
+        data = rev.stack_inputs()
+        with self._lock:
+            current = self._runs.get(rev.session_id)
+            if current is not None and current.state == "calculando":
+                raise ValueError(STACKS_RUNNING_TEXT)
+            run = _StackRun(len(data["rows"]))
+            run.thread = threading.Thread(
+                target=self._work,
+                args=(rev, run, data, clean),
+                name=f"fotolote-stacks-{rev.session_id}",
+                daemon=True,
+            )
+            self._runs[rev.session_id] = run
+            run.thread.start()
+        return self.status(rev)
+
+    def _read(self, path, kind):
+        reader = self._reader or features.linear_thumbnail
+        return reader(path, kind, STACK_THUMB)
+
+    def _measure(self, rev, row, source_dir, criteria):
+        try:
+            thumb = self._read(source_dir / row["rel_path"], row["kind"])
+        except Exception:  # noqa: BLE001 - a photo that does not open is simply not stacked
+            return None
+        box = None
+        if criteria["nitidez"]:
+            found = alerts.detect_faces(thumb, rev._detector)["boxes"]
+            if found:
+                box = max(found, key=lambda b: b["w"] * b["h"])
+        return {
+            "id": row["id"],
+            "group_id": row["group_id"],
+            "camera": row["camera"],
+            "capture_epoch": row["capture_epoch"],
+            "eyes": stacks.EYES_UNAVAILABLE,  # no detector with eye points: never invented
+            **stacks.measure(thumb, box),
+        }
+
+    def _work(self, rev, run, data, criteria):
+        try:
+            photos = []
+            for row in data["rows"]:
+                if run.stop.is_set():
+                    return
+                item = self._measure(rev, row, data["source_dir"], criteria)
+                if item is not None:
+                    photos.append(item)
+                with self._lock:
+                    run.done += 1
+            result = stacks.build(photos, criteria)
+            with self._lock:
+                if run.stop.is_set():
+                    return
+                rev.replace_stacks(result, criteria)
+                run.state = "pronta"
+        except Exception as exc:  # noqa: BLE001 - never expose paths or tracebacks
+            with self._lock:
+                if not run.stop.is_set():
+                    run.state = "falhou"
+            applog.log_event("pilhas_falhou", erro=type(exc).__name__)
+
+    def cancel(self, rev):
+        with self._lock:
+            run = self._runs.pop(rev.session_id, None)
+            if run is not None:
+                run.stop.set()
+        return self.status(rev)
+
+    def shutdown(self, timeout=5.0):
+        with self._lock:
+            runs = list(self._runs.values())
+            for run in runs:
+                run.stop.set()
+        for run in runs:
+            if run.thread is not None:
+                run.thread.join(timeout)
+
+
+# ------------------------------------------------- F22: first automatic edit of a light group
+
+
+def _automatic_proposals(entries, isolated, detector):
+    """Proposal per photo of one light group; `entries` maps a key to (thumbnail, measurements).
+
+    The subject comes from a face when the optional detector finds one, else from the central
+    measure already in the measurements. Exposure is smoothed inside the group and the highlight
+    protection runs again on the smoothed result. Pure: same input, same output.
+    """
+    proposals, measured_by = {}, {}
+    for key, (thumb, measured) in entries.items():
+        boxes = alerts.detect_faces(thumb, detector=detector)["boxes"]
+        if boxes:
+            measured = {**measured, **features.subject(thumb, boxes)}
+        measured_by[key] = measured
+        proposals[key] = tone.fit(thumb, tone.propose(measured), measured.get("iso"))
+    resolved = tone.resolve(proposals, isolated, features=measured_by)
+    return {
+        key: tone.fit(entries[key][0], result, measured_by[key].get("iso"))
+        for key, result in resolved.items()
+    }
+
+
+def _isolated_frames(rows, entries):
+    """Frames the grouper sets apart inside one stored group, as it did at creation.
+
+    `rows` are the group's photos in order (id and capture time) and `entries` their
+    (thumbnail, measurements). Inside a group the grouper's choice depends on its members
+    alone, so running it again on them gives the same isolated frames. Deterministic.
+    """
+    items = {row["id"]: {"capture": row["capture"]} for row in rows}
+    measured_by = {row["id"]: entries[row["id"]][1] for row in rows}
+    _, odd = groups.propose({"order": [row["id"] for row in rows]}, items, measured_by)
+    return list(odd)
+
+
+def create_session(
+    db_path,
+    source_dir,
+    *,
+    detector=None,
+    sample_seed=42,
+    prefer_raw=False,
+):
+    validate_outside_source(db_path, source_dir)
+    source_root = Path(source_dir).resolve(strict=True)
+    session_id = "s_" + secrets.token_hex(8)
+    manifest = inventory.inventory(source_root, session_id, prefer_raw=prefer_raw)
+    gdoc = groups.build(manifest, source_root)
+    known = {item["path"]: item for item in manifest["items"]}
+    all_errors = {**manifest["errors"], **gdoc["errors"]}
+
+    conn = _open_db(db_path)
+    active_detector = alerts.YuNetFaceDetector() if detector is None else detector
+    rev_session = ReviewSession(conn, db_path, session_id, detector=active_detector)
+    now = _now_iso()
+    initial_timer = dict.fromkeys(STEPS, 0.0)
+
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO sessions "
+                "(id, source_dir, sample_seed, active_seconds_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    session_id,
+                    str(source_root),
+                    int(sample_seed),
+                    json.dumps(initial_timer, sort_keys=True),
+                    now,
+                ),
+            )
+
+            for g_pos, grp in enumerate(gdoc["groups"]):
+                gid = grp["id"]
+                proposals = {}
+                thumbs = {}
+                valid_members = []
+                for rel_path in grp["members"]:
+                    item = known.get(rel_path)
+                    measured = gdoc["features"].get(rel_path)
+                    if item is None or measured is None:
+                        all_errors[rel_path] = "falha de leitura"
+                        continue
+                    try:
+                        thumb = features.linear_thumbnail(source_root / rel_path, item["kind"])
+                        proposals[rel_path] = (thumb, measured)
+                        thumbs[rel_path] = thumb
+                        valid_members.append(item)
+                    except groups.READ_ERRORS:
+                        all_errors[rel_path] = "falha de leitura"
+
+                if not valid_members:
+                    continue
+
+                isolated = [n for n in grp["exceptions"] if n in proposals]
+                resolved = _automatic_proposals(proposals, isolated, active_detector)  # F22
+                ref_item = next(
+                    (it for it in valid_members if it["path"] == grp["typical"]),
+                    valid_members[0],
+                )
+                conn.execute(
+                    "INSERT INTO groups "
+                    "(id, session_id, position, camera_label, reference_source_id) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        gid,
+                        session_id,
+                        g_pos,
+                        _camera_label_for([it.get("camera") for it in valid_members]),
+                        ref_item["id"],
+                    ),
+                )
+
+                for m_pos, item in enumerate(valid_members):
+                    rel_path = item["path"]
+                    photo_iso = gdoc["features"][rel_path].get("iso")
+                    norm_controls = tone.normalize_controls(resolved[rel_path]["controls"])
+                    alert_res = alerts.evaluate_alerts(
+                        thumbs[rel_path], controls=norm_controls, detector=active_detector
+                    )
+                    alert_names = [  # F22: an unsure light measure asks for a look
+                        *alert_res["alerts"],
+                        *alerts.light_alerts(resolved[rel_path]["review"]),
+                    ]
+                    conn.execute(
+                        "INSERT INTO sources "
+                        "(id, session_id, rel_path, sha256, kind, camera, capture, iso, readable, "
+                        "error_reason, group_id, position, is_exception, exception_reason, "
+                        "in_sample, alerts_json, detector_status, current_revision_id) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?, 0, NULL, 0, ?, ?, NULL)",
+                        (
+                            item["id"],
+                            session_id,
+                            rel_path,
+                            item["sha256"],
+                            item["kind"],
+                            item.get("camera") or "",
+                            item.get("capture") or "",
+                            photo_iso,
+                            gid,
+                            m_pos,
+                            json.dumps(alert_names, ensure_ascii=False),
+                            alert_res["detector_status"],
+                        ),
+                    )
+                    rev_id = rev_session._insert_revision(item["id"], norm_controls, "automática")
+                    conn.execute(
+                        "UPDATE sources SET current_revision_id = ? WHERE id = ?",
+                        (rev_id, item["id"]),
+                    )
+
+                rev_session._refresh_group_sample(gid, int(sample_seed))
+
+            for e_pos, (rel_path, reason) in enumerate(sorted(all_errors.items())):
+                err_hash = hashlib.sha256(
+                    json.dumps([session_id, rel_path, "err"]).encode("utf-8")
+                ).hexdigest()
+                err_id = f"err_{err_hash[:16]}"
+                suffix = Path(rel_path).suffix.lower()
+                kind = "nef" if suffix == ".nef" else "jpeg"
+                conn.execute(
+                    "INSERT INTO sources "
+                    "(id, session_id, rel_path, sha256, kind, camera, capture, readable, "
+                    "error_reason, group_id, position, is_exception, exception_reason, "
+                    "in_sample, alerts_json, detector_status, current_revision_id) "
+                    "VALUES (?, ?, ?, '', ?, '', '', 0, ?, NULL, ?, 0, NULL, 0, ?, 'indisponivel', NULL)",
+                    (
+                        err_id,
+                        session_id,
+                        rel_path,
+                        kind,
+                        reason,
+                        e_pos,
+                        json.dumps([alerts.ALERT_READ_FAILURE], ensure_ascii=False),
+                    ),
+                )
+    except Exception:
+        conn.close()
+        raise
+
+    return rev_session
+
+
+def load_session(db_path, session_id=None, *, detector=None):
+    db_file = Path(db_path).absolute()
+    if not db_file.exists() or inventory.linked(db_file):
+        raise ValueError("Banco de sessão inválido")
+    conn = _open_db(db_file)
+    try:
+        if session_id is None:
+            row = conn.execute(
+                "SELECT id FROM sessions ORDER BY created_at DESC, rowid DESC LIMIT 1"
+            ).fetchone()
+        else:
+            row = conn.execute("SELECT id FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        if row is None:
+            raise ValueError("Sessão não encontrada")
+        opened = ReviewSession(conn, db_file, row["id"], detector=detector)
+    except Exception:
+        conn.close()
+        raise
+    try:  # L05: photos that failed to read get another chance; never a reason not to open
+        opened._retry_on_open()
+    except Exception:  # noqa: BLE001, S110 - the session opens as it was
+        pass
+    return opened

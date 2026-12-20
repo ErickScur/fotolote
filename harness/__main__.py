@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from .catalog import SKILLS, catalog, validate
-from .run import STEPS, advance, new_run, read_run, save
+from .run import STEPS, advance, extend, new_run, read_run, save
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -41,6 +41,10 @@ def execute(root, args):
         if run and run["next"] != "done":
             raise ValueError("lote aberto, consulte brief")
         updated = new_run(args.ids, items)
+    elif args.cmd == "extend":
+        if not run:
+            raise ValueError("lote ausente, use start")
+        updated = extend(run, args.ids, items)
     else:
         if not run or args.feature != run["current"]:
             raise ValueError("feature diferente da atual ou lote ausente")
@@ -58,10 +62,11 @@ def main():
     sub = parser.add_subparsers(dest="cmd", required=True)
     for command in ("status", "brief", "preflight", "verify"):
         sub.add_parser(command)
-    sub.add_parser("start").add_argument("ids", nargs="+")
+    for command in ("start", "extend"):
+        sub.add_parser(command).add_argument("ids", nargs="+")
     record = sub.add_parser("record")
     record.add_argument("feature")
-    record.add_argument("event", choices=[*STEPS, "block", "resume", "repair"])
+    record.add_argument("event", choices=[*STEPS, "block", "resume", "repair", "skip"])
     record.add_argument("note")
     args = parser.parse_args()
     try:

@@ -1,0 +1,812 @@
+"""F20: reconnect a moved photo folder by content, keep a copy of the decisions, restore it.
+
+Everything here only reads the photo folders. The photo folder of a session changes only in
+`apply_relink`, in one database transaction, and only after the content was verified (sha256).
+Logs carry counts, never paths or names.
+"""
+
+import hashlib
+import json
+import os
+import threading
+from pathlib import Path
+
+from . import alerts, applog
+from .inventory import linked
+from .preview import validate_outside_source
+
+PHOTO_SUFFIXES = {".jpg", ".jpeg", ".mpo", ".nef"}
+CHUNK = 1024 * 1024
+NOT_FOUND_TEXT = "Não encontrei essa pasta. Confira o caminho e tente de novo."
+INSIDE_TEXT = "Escolha uma pasta de fotos que não contenha os dados do programa."
+RUNNING_TEXT = "Já estou conferindo uma pasta para este ensaio. Aguarde ou cancele."
+NOT_READY_TEXT = "Não há uma conferência pronta para confirmar."
+NONE_FOUND_TEXT = "Nenhuma foto deste ensaio foi encontrada nessa pasta."
+APPLIED_TEXT = "Pronto. O ensaio agora usa a pasta nova."
+FAILED_TEXT = "Não consegui terminar a conferência desta pasta. Tente de novo."
+CANCELLED_TEXT = "Conferência cancelada. Nada foi alterado."
+WORKING_TEXT = "Conferindo as fotos desta pasta."
+
+
+class Cancelled(Exception):
+    """The caller asked to stop a long scan."""
+
+
+class RelinkRefused(ValueError):
+    """A request that cannot be accepted; the message is plain Portuguese for the user."""
+
+
+def count_text(count):
+    """Brazilian thousands separator: 1998 -> '1.998'."""
+    return f"{int(count):,}".replace(",", ".")
+
+
+def _plural(count, one, many):
+    return one if count == 1 else many
+
+
+def _file_digest(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        while block := stream.read(CHUNK):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _candidates(folder, should_stop):
+    """Photo files under `folder` (relative posix paths), never following links."""
+    found = []
+    pending = [Path(folder)]
+    while pending:
+        current = pending.pop()
+        if should_stop and should_stop():
+            raise Cancelled
+        try:
+            entries = sorted(os.scandir(current), key=lambda e: e.name)
+        except OSError:
+            continue
+        for entry in entries:
+            path = Path(entry.path)
+            try:
+                if linked(path):
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(path)
+                elif entry.is_file(follow_symlinks=False) and (
+                    path.suffix.lower() in PHOTO_SUFFIXES
+                ):
+                    found.append(path.relative_to(folder).as_posix())
+            except OSError:
+                continue
+    return sorted(found)
+
+
+def _scan(folder, on_progress=None, should_stop=None):
+    names = _candidates(folder, should_stop)
+    by_hash, by_path, unreadable = {}, {}, 0
+    total = len(names)
+    if on_progress:
+        on_progress(0, total)
+    for done, rel in enumerate(names, 1):
+        if should_stop and should_stop():
+            raise Cancelled
+        try:
+            checksum = _file_digest(Path(folder) / rel)
+        except OSError:
+            unreadable += 1
+        else:
+            by_hash.setdefault(checksum, []).append(rel)
+            by_path[rel] = checksum
+        if on_progress:
+            on_progress(done, total)
+    return by_hash, by_path, unreadable
+
+
+def scan_folder(folder, *, on_progress=None, should_stop=None, stats=None):
+    """sha256 -> relative paths of every photo file under `folder` (read only).
+
+    Links are never followed. A file that cannot be read is skipped and counted in
+    `stats["ilegiveis"]`. `should_stop()` returning true raises `Cancelled`.
+    """
+    by_hash, _, unreadable = _scan(Path(folder), on_progress, should_stop)
+    if stats is not None:
+        stats["ilegiveis"] = unreadable
+    return by_hash
+
+
+def _choose(paths, wanted):
+    """Same relative path first, then same file name, then first in alphabetical order."""
+    if wanted in paths:
+        return wanted
+    name = Path(wanted).name
+    same_name = [p for p in sorted(paths) if Path(p).name == name]
+    return same_name[0] if same_name else min(paths)
+
+
+def relink_text(found, missing, changed, total):
+    if total == 0:
+        return "Este ensaio não tem fotos para conferir."
+    if missing == 0:
+        parts = [f"Encontrei todas as {count_text(total)} fotos nesta pasta."]
+        if total == 1:
+            parts = ["Encontrei a foto nesta pasta."]
+    else:
+        parts = [f"Encontrei {count_text(found)} de {count_text(total)} fotos nesta pasta."]
+        parts.append(
+            f"{count_text(missing)} "
+            + _plural(missing, "foto não está aqui.", "fotos não estão aqui.")
+        )
+    if changed:
+        parts.append(
+            f"{count_text(changed)} "
+            + _plural(
+                changed,
+                "foto com o mesmo nome tem conteúdo diferente e não foi usada.",
+                "fotos com o mesmo nome têm conteúdo diferente e não foram usadas.",
+            )
+        )
+    return " ".join(parts)
+
+
+def plan_relink(rev, folder, *, on_progress=None, should_stop=None):
+    """Match every photo of the session to a file of identical content under `folder`.
+
+    Returns `encontradas`, `faltando`, `mudaram_de_lugar`, `alteradas`, `exata`, `texto` and
+    `mapa` (photo id -> new relative path). Matching is by content only: a file with the same
+    relative path but other content is counted in `alteradas` and never used.
+    """
+    _, rows = rev.relink_rows()
+    by_hash, by_path, _ = _scan(Path(folder), on_progress, should_stop)
+    mapping, moved, changed = {}, 0, 0
+    for row in rows:
+        paths = by_hash.get(row["sha256"])
+        if paths:
+            chosen = _choose(paths, row["rel_path"])
+            mapping[row["id"]] = chosen
+            moved += chosen != row["rel_path"]
+        elif row["rel_path"] in by_path:
+            changed += 1
+    found, total = len(mapping), len(rows)
+    missing = total - found
+    return {
+        "encontradas": found,
+        "faltando": missing,
+        "mudaram_de_lugar": moved,
+        "alteradas": changed,
+        "exata": total > 0 and missing == 0,
+        "texto": relink_text(found, missing, changed, total),
+        "mapa": mapping,
+    }
+
+
+def _check_folder(rev, folder, cache_dir=None):
+    path = Path(os.path.expanduser(str(folder)))
+    if not path.is_absolute() or not path.is_dir() or linked(path):
+        raise ValueError(NOT_FOUND_TEXT)
+    try:
+        validate_outside_source(rev.db_path, path)
+        if cache_dir is not None:
+            validate_outside_source(Path(cache_dir), path)
+    except (ValueError, OSError):
+        raise ValueError(INSIDE_TEXT) from None
+    return path.resolve(strict=True)
+
+
+def apply_relink(rev, folder, plan, *, cache_dir=None):
+    """Switch the session to `folder` in one transaction; decisions are never touched."""
+    target = _check_folder(rev, folder, cache_dir)
+    rev.relink_apply(target, plan["mapa"])
+    applog.log_event(
+        "relink_aplicado",
+        encontradas=plan["encontradas"],
+        faltando=plan["faltando"],
+        mudaram=plan["mudaram_de_lugar"],
+    )
+    return target
+
+
+def _public(result):
+    return {k: v for k, v in result.items() if k != "mapa"}
+
+
+class _Check:
+    def __init__(self, folder, total):
+        self.folder = folder
+        self.state = "conferindo"
+        self.done = 0
+        self.total = total
+        self.text = WORKING_TEXT
+        self.result = None
+        self.plan = None
+        self.stop = threading.Event()
+        self.thread = None
+
+
+class RelinkManager:
+    """One background content check per session; confirming switches the folder."""
+
+    def __init__(self, is_busy=None, cache_dir=None):
+        self._is_busy = is_busy or (lambda rev: None)
+        self._cache_dir = None if cache_dir is None else Path(cache_dir)
+        self._lock = threading.RLock()
+        self._runs = {}
+
+    def _busy(self, rev):
+        reason = self._is_busy(rev)
+        if reason:
+            raise RelinkRefused(reason)
+
+    def status(self, rev):
+        with self._lock:
+            run = self._runs.get(rev.session_id)
+            if run is None:
+                return {
+                    "estado": "nenhuma",
+                    "conferidas": 0,
+                    "total": 0,
+                    "texto": "",
+                    "resultado": None,
+                }
+            return {
+                "estado": run.state,
+                "conferidas": run.done,
+                "total": run.total,
+                "texto": run.text,
+                "resultado": None if run.result is None else _public(run.result),
+            }
+
+    def start(self, rev, folder):
+        try:
+            target = _check_folder(rev, folder, self._cache_dir)
+        except ValueError as refused:
+            raise RelinkRefused(str(refused)) from None
+        with self._lock:
+            current = self._runs.get(rev.session_id)
+            if current is not None and current.state == "conferindo":
+                raise RelinkRefused(RUNNING_TEXT)
+            self._busy(rev)
+            _, rows = rev.relink_rows()
+            run = _Check(target, len(rows))
+            run.thread = threading.Thread(
+                target=self._work, args=(rev, run), name=f"fotolote-relink-{rev.session_id}"
+            )
+            self._runs[rev.session_id] = run
+            run.thread.start()
+        return self.status(rev)
+
+    def _progress(self, run):
+        def update(done, total):
+            with self._lock:
+                run.done, run.total = done, total
+
+        return update
+
+    def _work(self, rev, run):
+        try:
+            plan = plan_relink(
+                rev, run.folder, on_progress=self._progress(run), should_stop=run.stop.is_set
+            )
+        except Cancelled:
+            return
+        except Exception as exc:  # noqa: BLE001 - never expose paths or tracebacks
+            with self._lock:
+                if not run.stop.is_set():
+                    run.state, run.text = "falhou", FAILED_TEXT
+            applog.log_event("relink_falhou", erro=type(exc).__name__)
+            return
+        with self._lock:
+            if run.stop.is_set():
+                return
+            run.plan, run.result = plan, plan
+            run.state, run.text = "pronta", plan["texto"]
+            run.done = run.total
+
+    def cancel(self, rev):
+        with self._lock:
+            run = self._runs.get(rev.session_id)
+            if run is not None and run.state in {"conferindo", "pronta"}:
+                run.stop.set()
+                run.state, run.text, run.result = "cancelada", CANCELLED_TEXT, None
+        return self.status(rev)
+
+    def apply(self, rev):
+        with self._lock:
+            run = self._runs.get(rev.session_id)
+            if run is None or run.state != "pronta" or run.plan is None:
+                raise RelinkRefused(NOT_READY_TEXT)
+            if run.plan["encontradas"] < 1:
+                raise RelinkRefused(NONE_FOUND_TEXT)
+            self._busy(rev)
+            try:
+                apply_relink(rev, run.folder, run.plan, cache_dir=self._cache_dir)
+            except ValueError as refused:
+                raise RelinkRefused(str(refused)) from None
+            run.state, run.text = "aplicada", APPLIED_TEXT
+        return {"texto": APPLIED_TEXT}
+
+    def shutdown(self, timeout=5.0):
+        with self._lock:
+            runs = list(self._runs.values())
+            for run in runs:
+                run.stop.set()
+        for run in runs:
+            if run.thread is not None:
+                run.thread.join(timeout)
+
+
+# ---------------------------------------------------------------- decision copy and restore
+
+SCHEMA_NAME = "fotolote-arquivo"
+SCHEMA_VERSION = 1
+MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
+MAX_PHOTOS = 200_000
+MAX_GROUPS = 100_000
+MAX_DISMISSED = 64  # dismissed alert names accepted per photo
+DISMISSABLE = tuple(a for a in alerts.NOMINAL_ALERTS if a != alerts.ALERT_READ_FAILURE)
+NOT_AN_ARCHIVE_TEXT = "Este arquivo não é uma cópia de decisões guardada por este programa."
+OTHER_VERSION_TEXT = (
+    "Este arquivo foi guardado por outra versão do programa e não pode ser lido aqui."
+)
+TOO_BIG_TEXT = "Este arquivo é grande demais para ser uma cópia de decisões."
+SAVED_TEXT = "Guardei as decisões deste ensaio. As fotos não foram copiadas."
+ENGINE_WARNING = (
+    "Estas decisões foram salvas por outra versão do programa. "
+    "O resultado pode ficar um pouco diferente."
+)
+CONTROL_KEYS = {
+    "geometry",
+    "exposure_ev",
+    "shadows",
+    "highlights",
+    "whites",
+    "blacks",
+    "temperature",
+    "bw",
+    "wb",
+    "denoise",
+    "sharpen",
+}
+HEX64 = frozenset("0123456789abcdef")
+
+
+def _safe_name(name):
+    cleaned = "".join(c if (c.isalnum() or c in " _-.") else "_" for c in name)
+    return cleaned.strip(" ._")[:60] or "ensaio"
+
+
+def _write_new(directory, stem, data):
+    """Create `stem.json` exclusively (never overwriting); add a counter on a name clash."""
+    for attempt in range(1, 1000):
+        name = f"{stem}.json" if attempt == 1 else f"{stem}-{attempt}.json"
+        target = directory / name
+        try:
+            descriptor = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            continue
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(data)
+        return target
+    raise ValueError("Não foi possível criar o arquivo de decisões.")
+
+
+def _check_destination(rev, folder):
+    path = Path(os.path.expanduser(str(folder)))
+    if not path.is_absolute() or not path.is_dir() or linked(path):
+        raise ValueError("Escolha uma pasta que já exista para guardar as decisões.")
+    source_dir, _, _ = rev.decisions_snapshot()
+    if source_dir.is_dir():
+        try:
+            validate_outside_source(path, source_dir)
+        except (ValueError, OSError):
+            raise ValueError("Guarde as decisões fora da pasta das fotos originais.") from None
+    return path
+
+
+def build_document(rev):
+    """The decisions of a session as a plain dict: no absolute paths, no complete EXIF."""
+    from datetime import datetime
+
+    from . import export
+
+    source_dir, groups, rows = rev.decisions_snapshot()
+    order = {g["id"]: g["position"] for g in groups}
+    rows.sort(key=lambda r: (order.get(r["group_id"], 10**9), r["position"], r["rel_path"]))
+    index_of = {r["id"]: i for i, r in enumerate(rows)}
+    group_index = {g["id"]: i for i, g in enumerate(groups)}
+    photos = []
+    for r in rows:
+        photos.append(
+            {
+                "rel_path": r["rel_path"],
+                "sha256": r["sha256"],
+                "tipo": r["kind"],
+                "camera": r["camera"],
+                "captura": r["capture"],
+                "iso": r["iso"],
+                "grupo": group_index.get(r["group_id"]),
+                "controles": json.loads(r["controls_json"]),
+                "revisao": r["revision_number"],
+                "excecao": bool(r["is_exception"]),
+                "motivo_excecao": r["exception_reason"],
+                # F26: there is no approval any more; only "left out of the export" travels
+                "aprovacao": "review" if r["approval_status"] == "review" else None,
+                "avisos_dispensados": list(r.get("dismissed", ())),  # F24: "Está bom assim"
+                "modelo": None
+                if r["preset_id"] is None
+                else {
+                    "id": r["preset_id"],
+                    "revisao": r["preset_revision"],
+                    "intensidade": r["intensity"],
+                },
+            }
+        )
+    return {
+        "esquema": SCHEMA_NAME,
+        "versao": SCHEMA_VERSION,
+        "criado_em": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "motor": {"nome": "fotolote-export", "versao": export.ENGINE_VERSION},
+        "ensaio": {"nome": source_dir.name},
+        "fotos": photos,
+        "grupos": [
+            {"rotulo": g["camera_label"], "referencia": index_of.get(g["reference_source_id"])}
+            for g in groups
+        ],
+    }
+
+
+def export_archive(rev, folder):
+    """Write the decisions of `rev` as a JSON file in `folder`; the photos are not copied."""
+    from datetime import datetime
+
+    destination = _check_destination(rev, folder)
+    document = build_document(rev)
+    stem = "fotolote-decisoes-{}-{}".format(
+        _safe_name(document["ensaio"]["nome"]), datetime.now().strftime("%Y%m%d-%H%M%S")
+    )
+    data = json.dumps(document, ensure_ascii=False, indent=1, allow_nan=False).encode("utf-8")
+    target = _write_new(destination, stem, data)
+    applog.log_event("decisoes_guardadas", fotos=len(document["fotos"]))
+    return target
+
+
+def _number(value, low, high, label):
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(label)  # noqa: TRY004 - one error type for every invalid archive
+    if not low <= value <= high:
+        raise ValueError(label)
+    return value
+
+
+def _strict_controls(raw):
+    from . import tone
+
+    if type(raw) is not dict or set(raw) - CONTROL_KEYS:
+        raise ValueError(NOT_AN_ARCHIVE_TEXT)
+    limits = {
+        "exposure_ev": (-tone.MANUAL_EV_LIMIT, tone.MANUAL_EV_LIMIT),
+        "shadows": (-1.0, 1.0),
+        "highlights": (-1.0, 1.0),
+        "whites": (-1.0, 1.0),
+        "blacks": (-1.0, 1.0),
+        "temperature": (-1.0, 1.0),
+        "denoise": (0.0, tone.DENOISE_MAX),
+        "sharpen": (0.0, 1.0),
+    }
+    for key, (low, high) in limits.items():
+        if key in raw:
+            _number(raw[key], low, high, NOT_AN_ARCHIVE_TEXT)
+    if "bw" in raw and type(raw["bw"]) is not bool:
+        raise ValueError(NOT_AN_ARCHIVE_TEXT)
+    wb = raw.get("wb")
+    if wb is not None:
+        if type(wb) is not dict or not isinstance(wb.get("gains", [1, 1, 1]), list):
+            raise ValueError(NOT_AN_ARCHIVE_TEXT)
+        gains = wb.get("gains", [1, 1, 1])
+        if len(gains) != 3:
+            raise ValueError(NOT_AN_ARCHIVE_TEXT)
+        for gain in gains:
+            _number(gain, 0.25, 4.0, NOT_AN_ARCHIVE_TEXT)
+        if "mode" in wb and not isinstance(wb["mode"], str):
+            raise ValueError(NOT_AN_ARCHIVE_TEXT)
+    return tone.normalize_controls(raw)
+
+
+def _safe_rel(value):
+    if not isinstance(value, str) or not value or len(value) > 1024:
+        raise ValueError(NOT_AN_ARCHIVE_TEXT)
+    if any(ord(c) < 32 for c in value) or value.startswith(("/", "\\")) or ":" in value[:2]:
+        raise ValueError(NOT_AN_ARCHIVE_TEXT)
+    parts = value.replace("\\", "/").split("/")
+    if any(p in {"", ".", ".."} for p in parts):
+        raise ValueError(NOT_AN_ARCHIVE_TEXT)
+    return value
+
+
+def _text(value, limit, *, optional=False):
+    if value is None and optional:
+        return None
+    if not isinstance(value, str) or len(value) > limit:
+        raise ValueError(NOT_AN_ARCHIVE_TEXT)
+    return value
+
+
+def validate_document(document):
+    """Strictly check a decoded archive; unknown extra fields are ignored, never trusted."""
+    if type(document) is not dict or document.get("esquema") != SCHEMA_NAME:
+        raise ValueError(NOT_AN_ARCHIVE_TEXT)
+    version = document.get("versao")
+    if type(version) is not int:
+        raise ValueError(NOT_AN_ARCHIVE_TEXT)
+    if version != SCHEMA_VERSION:
+        raise ValueError(OTHER_VERSION_TEXT)
+    motor = document.get("motor")
+    if type(motor) is not dict:
+        raise ValueError(NOT_AN_ARCHIVE_TEXT)
+    engine = _text(motor.get("versao"), 64)
+    raw_photos, raw_groups = document.get("fotos"), document.get("grupos")
+    if type(raw_photos) is not list or type(raw_groups) is not list:
+        raise ValueError(NOT_AN_ARCHIVE_TEXT)
+    if len(raw_photos) > MAX_PHOTOS or len(raw_groups) > MAX_GROUPS:
+        raise ValueError(TOO_BIG_TEXT)
+    photos = []
+    for raw in raw_photos:
+        if type(raw) is not dict:
+            raise ValueError(NOT_AN_ARCHIVE_TEXT)
+        checksum = raw.get("sha256")
+        if not isinstance(checksum, str) or len(checksum) != 64 or set(checksum) - HEX64:
+            raise ValueError(NOT_AN_ARCHIVE_TEXT)
+        if raw.get("tipo") not in {"jpeg", "nef"}:
+            raise ValueError(NOT_AN_ARCHIVE_TEXT)
+        group = raw.get("grupo")
+        if group is not None and (type(group) is not int or not 0 <= group < len(raw_groups)):
+            raise ValueError(NOT_AN_ARCHIVE_TEXT)
+        revision = raw.get("revisao")
+        if type(revision) is not int or not 1 <= revision <= 1_000_000:
+            raise ValueError(NOT_AN_ARCHIVE_TEXT)
+        if type(raw.get("excecao")) is not bool:
+            raise ValueError(NOT_AN_ARCHIVE_TEXT)
+        approval = raw.get("aprovacao")
+        if approval not in {None, "approved", "review"}:
+            raise ValueError(NOT_AN_ARCHIVE_TEXT)
+        iso = raw.get("iso")
+        if iso is not None:
+            _number(iso, 0, 10_000_000, NOT_AN_ARCHIVE_TEXT)
+        dismissed = raw.get("avisos_dispensados", [])  # absent in copies made before F24
+        if (
+            type(dismissed) is not list
+            or len(dismissed) > MAX_DISMISSED
+            or any(type(name) is not str for name in dismissed)
+        ):
+            raise ValueError(NOT_AN_ARCHIVE_TEXT)
+        photos.append(
+            {
+                "rel_path": _safe_rel(raw.get("rel_path")),
+                "sha256": checksum,
+                "tipo": raw["tipo"],
+                "grupo": group,
+                "controles": _strict_controls(raw.get("controles")),
+                "revisao": revision,
+                "excecao": raw["excecao"],
+                "motivo": _text(raw.get("motivo_excecao"), 200, optional=True),
+                "aprovacao": approval,
+                # only alerts this program knows and lets her dismiss; the rest is ignored
+                "dispensados": [name for name in DISMISSABLE if name in dismissed],
+            }
+        )
+    groups = []
+    for raw in raw_groups:
+        if type(raw) is not dict:
+            raise ValueError(NOT_AN_ARCHIVE_TEXT)
+        reference = raw.get("referencia")
+        if reference is not None and (
+            type(reference) is not int or not 0 <= reference < len(photos)
+        ):
+            raise ValueError(NOT_AN_ARCHIVE_TEXT)
+        groups.append({"rotulo": _text(raw.get("rotulo"), 200), "referencia": reference})
+    return {"motor": engine, "fotos": photos, "grupos": groups}
+
+
+def read_document(path):
+    """Read and validate an archive file; refuses anything over 32 MiB before reading it."""
+    file = Path(os.path.expanduser(str(path)))
+    try:
+        if not file.is_absolute() or not file.is_file():
+            raise ValueError(NOT_AN_ARCHIVE_TEXT)
+        if file.stat().st_size > MAX_ARCHIVE_BYTES:
+            raise ValueError(TOO_BIG_TEXT)
+        with file.open("rb") as stream:
+            raw = stream.read(MAX_ARCHIVE_BYTES + 1)
+    except OSError:
+        raise ValueError(NOT_AN_ARCHIVE_TEXT) from None
+    if len(raw) > MAX_ARCHIVE_BYTES:
+        raise ValueError(TOO_BIG_TEXT)
+    try:
+        decoded = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise ValueError(NOT_AN_ARCHIVE_TEXT) from None
+    return validate_document(decoded)
+
+
+def plan_restore(document, folder, *, on_progress=None, should_stop=None):
+    """Match the archived photos to files of identical content under `folder`."""
+    from . import export
+
+    by_hash, by_path, _ = _scan(Path(folder), on_progress, should_stop)
+    used, mapping, changed = set(), {}, 0
+    for index, photo in enumerate(document["fotos"]):
+        free = [p for p in by_hash.get(photo["sha256"], []) if p not in used]
+        if free:
+            chosen = _choose(free, photo["rel_path"])
+            used.add(chosen)
+            mapping[index] = chosen
+        elif photo["rel_path"] in by_path:
+            changed += 1
+    found, total = len(mapping), len(document["fotos"])
+    missing = total - found
+    same_engine = document["motor"] == export.ENGINE_VERSION
+    return {
+        "encontradas": found,
+        "faltando": missing,
+        "alteradas": changed,
+        "exata": total > 0 and missing == 0,
+        "texto": relink_text(found, missing, changed, total),
+        "aviso_motor": None if same_engine else ENGINE_WARNING,
+        "mapa": mapping,
+    }
+
+
+def apply_restore(rev, document, plan, new_paths):
+    """Overlay the stored decisions on a session created from the folder (see RestoreManager)."""
+    _, _, rows = rev.decisions_snapshot()
+    by_path = {r["rel_path"]: r["id"] for r in rows}
+    photos, members = {}, {}
+    index_to_id = {}
+    for index, rel in new_paths.items():
+        source_id = by_path.get(rel)
+        if source_id is None:
+            continue
+        photo = document["fotos"][index]
+        index_to_id[index] = source_id
+        photos[source_id] = {
+            "controls": photo["controles"],
+            "revision": photo["revisao"],
+            "exception": photo["excecao"],
+            "reason": photo["motivo"],
+            "approval": photo["aprovacao"],
+            "dismissed": photo.get("dispensados", []),
+        }
+        members.setdefault(photo["grupo"], []).append(source_id)
+    groups = []
+    for number, raw in enumerate(document["grupos"]):
+        ids = members.get(number, [])
+        if not ids:
+            continue
+        reference = index_to_id.get(raw["referencia"])
+        groups.append(
+            {
+                "label": raw["rotulo"],
+                "reference": reference if reference in ids else ids[0],
+                "members": ids,
+            }
+        )
+    orphans = members.get(None, [])
+    if orphans:
+        groups.append({"label": "Fotos sem grupo", "reference": orphans[0], "members": orphans})
+    rev.restore_overlay({"groups": groups, "photos": photos}, approvals=plan["aviso_motor"] is None)
+
+
+COMMITTING_TEXT = "Já estou terminando de trazer as decisões. Aguarde um instante."
+
+
+class RestoreManager:
+    """Reads an archive and creates a new session with the decisions, in the background."""
+
+    def __init__(self, create_session, cache_dir=None):
+        self._create = create_session
+        self._lock = threading.RLock()
+        self._run = None
+        self._cache_dir = None if cache_dir is None else Path(cache_dir)
+
+    def _empty(self):
+        return {
+            "estado": "nenhuma",
+            "conferidas": 0,
+            "total": 0,
+            "texto": "",
+            "resultado": None,
+            "sessao": None,
+        }
+
+    def status(self, _rev=None):
+        with self._lock:
+            run = self._run
+            if run is None:
+                return self._empty()
+            return {
+                "estado": run.state,
+                "conferidas": run.done,
+                "total": run.total,
+                "texto": run.text,
+                "resultado": None if run.result is None else _public(run.result),
+                "sessao": run.session,
+            }
+
+    def start(self, archive_path, folder):
+        try:
+            document = read_document(archive_path)
+            target = Path(os.path.expanduser(str(folder)))
+            if not target.is_absolute() or not target.is_dir() or linked(target):
+                raise ValueError(NOT_FOUND_TEXT)
+            target = target.resolve(strict=True)
+            if self._cache_dir is not None:
+                validate_outside_source(self._cache_dir, target)
+        except ValueError as refused:
+            raise RelinkRefused(str(refused)) from None
+        with self._lock:
+            if self._run is not None and self._run.state == "conferindo":
+                raise RelinkRefused(RUNNING_TEXT)
+            run = _Check(target, len(document["fotos"]))
+            run.session = None
+            run.thread = threading.Thread(
+                target=self._work, args=(run, document), name="fotolote-restore"
+            )
+            self._run = run
+            run.thread.start()
+        return self.status()
+
+    def _work(self, run, document):
+        def update(done, total):
+            with self._lock:
+                run.done, run.total = done, total
+
+        try:
+            plan = plan_restore(
+                document, run.folder, on_progress=update, should_stop=run.stop.is_set
+            )
+            if plan["encontradas"] < 1:
+                with self._lock:
+                    if not run.stop.is_set():
+                        run.state, run.text, run.result = "falhou", NONE_FOUND_TEXT, None
+                return
+            with self._lock:
+                if run.stop.is_set():
+                    return
+                run.committing = True  # from here the new session is being written
+                run.text = COMMITTING_TEXT
+            rev = self._create(run.folder)
+            apply_restore(rev, document, plan, plan["mapa"])
+        except Cancelled:
+            return
+        except Exception as exc:  # noqa: BLE001 - never expose paths or tracebacks
+            with self._lock:
+                if not run.stop.is_set() or getattr(run, "committing", False):
+                    run.state, run.text = "falhou", FAILED_TEXT
+            applog.log_event("restauracao_falhou", erro=type(exc).__name__)
+            return
+        with self._lock:
+            run.result, run.session = plan, rev.session_id
+            run.state, run.text = "aplicada", plan["texto"]
+            run.done = run.total
+        applog.log_event(
+            "decisoes_restauradas", encontradas=plan["encontradas"], faltando=plan["faltando"]
+        )
+
+    def cancel(self, _rev=None):
+        with self._lock:
+            run = self._run
+            if (
+                run is not None
+                and run.state == "conferindo"
+                and not getattr(run, "committing", False)
+            ):
+                run.stop.set()
+                run.state, run.text, run.result = "cancelada", CANCELLED_TEXT, None
+        return self.status()
+
+    def shutdown(self, timeout=5.0):
+        with self._lock:
+            run = self._run
+            if run is not None and not getattr(run, "committing", False):
+                run.stop.set()
+        if run is not None and run.thread is not None:
+            run.thread.join(timeout)

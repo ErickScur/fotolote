@@ -195,19 +195,24 @@ def inventory(source: Path, session: str, prefer_raw=False):
     )
 
 
-def save_inventory(source, output, session, prefer_raw=False):
-    target = private_output(source, output)
-    if target.suffix.lower() != ".json":
-        raise ValueError("Use .json")
-    result = inventory(source, session, prefer_raw)
+def write_exclusive(target, data):
+    """Create target atomically from text or a writer; never overwrite, never leave a temporary."""
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with NamedTemporaryFile(dir=target.parent, mode="w", encoding="utf8", delete=False) as file:
         temporary = Path(file.name)
         try:
-            json.dump(result, file, indent=2)
+            data(file) if callable(data) else file.write(data)
             file.close()
             os.link(temporary, target)
         finally:
             file.close()
             temporary.unlink(missing_ok=True)
+
+
+def save_inventory(source, output, session, prefer_raw=False):
+    target = private_output(source, output)
+    if target.suffix.lower() != ".json":
+        raise ValueError("Use .json")
+    result = inventory(source, session, prefer_raw)
+    write_exclusive(target, lambda file: json.dump(result, file, indent=2))
     return result

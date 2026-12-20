@@ -18,6 +18,70 @@ Para F02, revelar o mesmo arquivo com motor neutro, perfil fixo e proposta de ce
 
 O núcleo `fotolote` grava [manifesto v1](features/F01.md) com hash e caminho relativo. O experimento valida os três pares da amostra, usa cópias e invoca um motor de cada vez com prazo, diretórios e preferências separados. O worker rawpy recebe a receita sem acesso programático à referência. O processo de comparação normaliza as prévias e monta HTML estático. A seleção provisória é rawpy neutro. O destino privado novo evita reusar saídas parciais. O relatório e a galeria só são gerados depois das verificações. SQLite para sessões do editor, fila recuperável, aplicação de ajustes em lote e distribuição permanecem propostas.
 
+### Implementado no lote F03–F04 · 19/12/2026
+
+`fotolote.features` mede uma miniatura linear por fonte. `fotolote.groups` ordena por câmera e horário, propõe [grupos de luz](features/F03.md), aceita divisão e união humanas em revisões novas e pontua a proposta contra marcações. `fotolote.tone` calcula e aplica a [receita v1](features/F04.md) em RGB linear sem depender de E/S. `fotolote.develop` gera prévias neutra, fixa e adaptativa, receitas, relatório e galeria. Tudo em JSON e JPEG privados em `local/`. A execução da receita é própria, em numpy, e vale para prévia. RawTherapee e darktable não recebem receita. A proposta adaptativa não superou o ganho fixo na amostra. SQLite, aprovação, exportação e fila continuam propostas.
+
+### Implementado em F05 · 19/12/2026
+
+`fotolote.tone` ganhou controles opcionais retrocompatíveis (`whites`, `blacks`, `temperature`, `bw`). `fotolote.alerts` implementa os 5 alertas nominais, detector facial CPU plugável (`YuNetFaceDetector`, com degradação limpa sem OpenCV/modelo local) e amostra aleatória de 10% (mínimo 5 por grupo). `fotolote.preview` gera e limita em disco prévias proxy em meia resolução (sRGB com ICC incorporado, abertura única de NEF em `half_size=True`). `fotolote.session` persiste sessões em SQLite versionado (`PRAGMA user_version = 1`) com revisões imutáveis, exceções preservadas, `Desfazer` atômico, união/divisão inclusive entre câmeras e tempo ativo local. `fotolote.web` e `fotolote/static/` servem a interface local em 4 passos exclusivamente em `127.0.0.1` com token de sessão, prévia rascunho sem mutar o banco e vocabulário Lightroom sem jargão. Exportação definitiva (F06) e lançador/escala Windows 11 (F08) permanecem pendentes.
+
+A [inicialização local](../README.md#abrir-a-revisão-local) usa um banco por caminho informado e recupera a sessão mais recente. O navegador envia a revisão da receita ao buscar a prévia e ao registrar a decisão. Se outra aba mudar a receita, o servidor responde com conflito (409) e a usuária deve recarregar a página. O rascunho só vira uma revisão ao aplicar os ajustes.
+
+Por padrão, o lado maior da prévia tem até 1024 px. O cache usa 200 MiB e preserva a última prévia solicitada mesmo se ela sozinha exceder o orçamento. A limpeza considera apenas nomes reservados no formato `fotolote-<32 dígitos hexadecimais minúsculos>.jpg`. Prévias antigas sem prefixo ficam fora da limpeza automática para proteger JPEGs preexistentes.
+
+### Implementado em F06 · 20/12/2026
+
+`fotolote.export` grava as [versões finais](features/F06.md) direto do original, uma foto por vez, sem TIFF intermediário. Os perfis são `pen_drive` e `banlek`. O padrão é sRGB com ICC v2 incorporado e Adobe RGB só por opção explícita. Os metadados são reconstruídos do zero: data de captura, assinatura e direitos autorais (EXIF em ASCII e IPTC em UTF-8), sem GPS, XMP ou dados da câmera.
+
+A escrita não usa `os.link`. O temporário de nome reservado é criado com `O_CREAT | O_EXCL` no destino, sincronizado, reaberto e validado com `photoqa` (ou verificação equivalente acima de 25 MP). O nome final é reservado com criação exclusiva e a identidade dessa reserva (dispositivo, inode e horário) fica no banco. A promoção só acontece se a reserva continuar vazia e com a mesma identidade. Arquivo alheio nunca é sobrescrito e vira falha daquela foto.
+
+O SQLite passou ao esquema v2 (`export_jobs`, `export_items`, `export_leases`). A migração v1 → v2 guarda uma cópia de segurança conferida antes de alterar o banco. Só entram fotos aprovadas na revisão atual da receita, conferida de novo antes de renderizar e antes de promover. A chave de retomada reúne hash da fonte, revisão, motor, perfil, espaço de cor e textos. Reexecução idêntica confere tamanho e hash e não recomprime. Disco cheio e destino indisponível pausam a fila. Uma concessão por sessão no banco, renovada por batimento, impede duas exportações simultâneas, inclusive entre a linha de comando e a interface.
+
+`fotolote.web` ganhou o `ExportManager` (uma thread por sessão) e as rotas de estimativa, início, situação, pausa, continuação e cancelamento. O Passo 4 da interface usa essas rotas. Lançador e escala (F08) e geometria (F07) permanecem pendentes.
+
+### Implementado em F08 · 20/12/2026
+
+`fotolote.launcher` resolve a pasta de dados por usuária (`FOTOLOTE_HOME`, `%LOCALAPPDATA%\\Fotolote` ou `~/Library/Application Support/Fotolote`), garante instância única por arquivo de trava, abre o Edge em modo aplicativo no Windows ou o navegador padrão e encerra o servidor quando a janela fecha ou pelo botão da tela. [Detalhes e pendências](features/F08.md). `fotolote.session` migra por cadeia de passos (`MIGRATIONS`) com uma cópia conferida e recusa banco mais novo. O Desfazer de aprovação guarda só a foto afetada e o histórico mantém 100 passos. `fotolote.folderpicker` abre o diálogo nativo sem shell. `fotolote.applog` e `fotolote.diagnostics` geram registro e pacote sem dados privados. `fotolote.loadtest` mede carga sintética. Nada disso foi executado no Windows.
+
+### Implementado em F10 · 20/12/2026
+
+`fotolote.presets` resolve um [modelo pronto](features/F10.md) sobre a base da foto com as operações manter, definir, somar e adaptar e uma intensidade. A base fica registrada em `preset_applications` (esquema v3), então reaplicar não acumula. A aplicação por foto, grupo ou ensaio é uma transação com um passo de Desfazer e respeita as exceções individuais. Arquivos de modelo importados são dados validados, sem código, caminho ou endereço.
+
+### Implementado em F13 · 20/12/2026
+
+`export.run_export_multi` grava [até quatro destinos em uma passagem](features/F13.md): cada foto é revelada uma vez e codificada por destino, e cada destino continua sendo um trabalho próprio com as garantias da F06. Os trabalhos de uma passagem compartilham `batch_id`. Falha de um destino pausa só ele. Os perfis são `pen_drive`, `banlek`, `prova` (marca de texto, 1.600 px) e `impressao`. Pastas iguais ou aninhadas e prova junto de entrega limpa são recusadas antes de qualquer escrita.
+
+### Implementado em F12 · 20/12/2026
+
+`fotolote.queue` guarda a [fila de gravação](features/F12.md) no banco (esquema v4) com conexão própria e roda um ensaio por vez em uma thread, sempre pela exportação existente. Cada falha fica restrita ao ensaio afetado. `fotolote.power` impede a suspensão só enquanto a fila roda e libera em todos os finais. O resumo de retorno calcula estados exclusivos por foto e pendências com a ação a tomar.
+
+### Implementado em F20 · 20/12/2026
+
+`fotolote.archive` [religa uma pasta movida](features/F20.md) conferindo o conteúdo de cada arquivo em segundo plano e trocando a pasta e os caminhos relativos em uma transação, sem tocar em receitas nem aprovações. Também grava a cópia das decisões em JSON sem caminhos absolutos e a restaura em um ensaio novo por conteúdo. `ProxyCache.clear` remove só prévias de nome reservado. O estado do ensaio informa se a pasta das fotos está acessível.
+
+### Implementado em F07 · 20/12/2026
+
+`fotolote.geometry` estima a inclinação pelo consenso de linhas e aplica [giro e corte](features/F07.md) na imagem linear antes do tom, sempre dentro do maior retângulo sem borda vazia. A receita ganha a chave opcional `geometry`, por foto. Sem ela o resultado é idêntico ao anterior. As propostas ficam guardadas (esquema v5) e nada é aplicado sem ação da fotógrafa. Lente desligada.
+
+### Implementado em F21 · 20/12/2026
+
+`fotolote.autoadjust` mede o nível de luz do assunto (rosto com o detector opcional, senão mediana central) e resolve, [foto a foto](features/F21.md), a exposição que a iguala à referência ajustada, dentro de 1,5 EV e com proteção de realces. A temperatura aproxima metade da diferença. O cálculo parte da foto original, então não acumula. Cena não comparável recebe metade da correção e o aviso Luz diferente da referência. O modo copiar continua disponível e idêntico.
+
+### Implementado em F11 · 20/12/2026
+
+`fotolote.stacks` agrupa [fotos parecidas](features/F11.md) consecutivas do mesmo grupo e câmera, com até 3 segundos de intervalo e miniaturas semelhantes, e sugere uma por nitidez e luz, com o motivo em palavras. As pilhas ficam em tabelas próprias (esquema v7) e não entram em aprovação, receita nem exportação. O cálculo roda em segundo plano, fora do bloqueio do ensaio.
+
+### Arquitetura do MVP desktop (F05–F08) · 19/12/2026
+
+Decisões [D06 e D11–D16](DECISIONS.md) otimizadas para entrega rápida, uso pessoal no notebook Windows 11 Pro (i7-9750H, 16 GB RAM, RTX 2060, 200 GB SSD + 500 GB HD + pen drive) e máxima simplicidade de uso (usuária de 55 anos habituada a Lightroom/Photoshop):
+
+- **Interface web local enxuta (sem Electron, React ou Qt)** — servidor HTTP local em Python vinculado apenas a `127.0.0.1` com token de sessão local e frontend HTML/CSS/JS puro, sem etapa de build JS. No Windows 11, um lançador por duplo clique abre o Microsoft Edge nativo em modo aplicativo (`msedge --app=http://127.0.0.1:PORTA`), apresentando janela limpa sem barra de endereço ou abas. No macOS abre no navegador padrão ou modo app local.
+- **Prévias proxy e orçamento de disco no SSD de 200 GB** — a UI interativa em F05 opera sobre prévias em meia resolução (sRGB com ICC incorporado, em cache local com teto configurável de disco) para que os ajustes de luz e cor respondam rapidamente. A exportação final em F06 renderiza em streaming direto do original para JPEG sRGB (ou Adobe RGB quando escolhido), sem gravar milhares de TIFFs 16-bit intermediários no SSD.
+- **Exposição ancorada em referência e motor enxuto** — como F04 mostrou que o alvo automático de cinza médio não supera ganho fixo, F05 ancora o grupo na foto de referência ajustada pela fotógrafa (controles no vocabulário do Lightroom: Exposição, Realces, Sombras, Brancos, Pretos, Temperatura e P&B) e propaga a base preservando exceções individuais. `rawpy` + `fotolote/tone.py` permanece como motor do MVP; `RawTherapee CLI` fica reservado para reavaliação em F06 apenas se os NEFs reais (D7000 + D750) exigirem mais qualidade de ruído ou recuperação de altas luzes.
+- **Escrita segura sem depender de hard links** — `write_exclusive` em F01 usa `os.link`, que falha em volumes **FAT32/exFAT** (pen drives e HDs externos). Em F06 e F08, a escrita exclusiva/atômica deve suportar FAT32/exFAT (`O_CREAT | O_EXCL` em arquivo temporário no destino ou promoção controlada sem sobrescrever arquivos existentes) mantendo garantia de integridade antes de confirmar.
+- **SQLite versionado e detector facial leve** — sessões, grupos, revisões de receita, aprovações, exceções, métricas locais de tempo ativo e fila de exportação ficam em SQLite local com migração de schema por versão. Para o alerta "Rosto escuro" em F05, usar detector facial local leve em CPU (ex.: YuNet via OpenCV `FaceDetectorYN`, apenas caixa de detecção, sem identidade ou embeddings persistidos), com fallback limpo se indisponível. CPU é o baseline obrigatório; a RTX 2060 do notebook fica apenas como aceleração opcional futura.
+
 ## Como calcular uma proposta
 
 1. Catalogar por sessão e caminho relativo, com impressão do conteúdo. Manter data e câmera para ordenação. Numeração isolada não é identidade. Verificar mudança de relógio entre câmeras. Separar pastas de referência, cache e exportação.
@@ -62,3 +126,13 @@ Em F12, persistir uma tarefa por foto, etapa, revisão e destino quando aplicáv
 O resumo calcula estados exclusivos por foto, erros por etapa e arquivos por destino separadamente. Cada ação em lote pode ser desfeita como uma unidade. Se a aprovação mudar durante uma renderização, a saída antiga não entra na nova entrega. Ao retomar, verificar arquivo e versão antes de pular o trabalho. O modo sem supervisão usa as mesmas regras de aprovação do modo interativo.
 
 Em F14–F18, máscaras automáticas, traços manuais e composições são revisões independentes. Armazenar transformações e origem da máscara. Na sincronização para outra foto propagar a intenção, por exemplo iluminar assunto, e recalcular a região. Nunca propagar identidade ou posição facial entre imagens. Descartar dados temporários de detecção quando não necessários.
+
+## Implementado no L05 (F22 a F26)
+
+- **Proposta automática** (`features.subject`, `tone.propose`, `tone.fit`, `tone.resolve`): mede o assunto, não a cena; protege branco e cor separadamente; suaviza a Exposição no grupo. `ReviewSession.redo_automatic` refaz só o que ninguém tocou.
+- **Sessão**: banco na versão 8 (`alert_dismissals`). Gravação automática por foto (`autosave_controls`) com fusão de passos, limites de Desfazer separados para passos pequenos e de massa, aplicação a uma lista de fotos, listagem paginada (`overview`), releitura de fotos com falha (`retry_read`), marca "fora da gravação" sobre o estado antigo de revisão, modelo por foto com restauração.
+- **Gravação**: `export._is_included` substitui a exigência de aprovação. O resumo informa as fotos gravadas antes que continuam na pasta.
+- **Prévias**: miniatura de 240 px e prévia de detalhe de 2.400 px no mesmo cache, fora da trava geral do servidor, com trava por arquivo e teto próprio para o detalhe.
+- **Geometria**: giro de −45° a +45° e corte livre no formato que já existia. A proposta automática continua limitada a 10°.
+- **Tela**: três etapas. Blocos marcados em `static/app.js`: tira de fotos, bancada, gravação automática, visão geral, avisos, modelos, corte, visor.
+- **Distribuição** ([F27](features/F27.md)): `frozen.py`, `__main_app__.py`, `selftest.py`, `update.py`, `packaging/` e os fluxos em `.github/workflows/`.

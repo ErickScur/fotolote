@@ -1,0 +1,167 @@
+"""Read-only measurements of a small linear thumbnail; no pixels leave this module."""
+
+import math
+
+import numpy as np
+import rawpy
+from PIL import Image, ImageOps
+
+from . import autoadjust, tone
+from .color import convert
+
+LUMA = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+SUBJECT_DARK = 0.01  # below this a pixel is the black of a stage, never the subject
+SUBJECT_MIN_SHARE = 0.01  # central weight the subject needs to be measured on its own
+SUBJECT_BRIGHT_SHARE = 0.5  # central weight of bright pixels from which they may be the subject
+SUBJECT_EDGE_RATIO = 0.5  # ...when the edges of the frame hold less than this share of it
+
+
+def decode(srgb):
+    return np.where(srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
+
+
+def shrink(pixels, size):
+    step = math.ceil(max(pixels.shape[:2]) / size)
+    if step < 2:
+        return pixels
+    h, w = (n // step * step for n in pixels.shape[:2])
+    return pixels[:h, :w].reshape(h // step, step, w // step, step, 3).mean(axis=(1, 3))
+
+
+def linear_thumbnail(path, kind, size=256):
+    """Linear sRGB float32 (h, w, 3) in [0, 1] with the longest side at most `size`."""
+    if kind == "nef":
+        with rawpy.imread(str(path)) as raw:
+            rgb = raw.postprocess(
+                half_size=True,
+                use_camera_wb=True,
+                use_auto_wb=False,
+                no_auto_bright=True,
+                output_bps=16,
+                gamma=(1, 1),
+                output_color=rawpy.ColorSpace.sRGB,
+            )
+        return shrink(rgb.astype(np.float32) / 65535, size).astype(np.float32).clip(0, 1)
+    with Image.open(path) as original:
+        if original.format not in {"JPEG", "MPO"}:
+            raise ValueError("Formato inesperado")
+        original.seek(0)
+        original.draft("RGB", (size * 4, size * 4))
+        pixels, _ = convert(original, camera=True)
+        pixels.info["exif"] = original.getexif().tobytes()
+        pixels = ImageOps.exif_transpose(pixels)
+    linear = decode(np.asarray(pixels.convert("RGB"), dtype=np.float32) / 255)
+    return shrink(linear, size).astype(np.float32)
+
+
+def exposure(path):
+    with Image.open(path) as image:
+        exif = image.getexif()
+        sub = exif.get_ifd(34665)
+
+    def number(tag):
+        value = sub.get(tag)
+        value = value[0] if isinstance(value, tuple) and value else value
+        try:
+            result = None if value is None else float(value)
+        except (TypeError, ValueError, ZeroDivisionError):
+            return None
+        return result if result is not None and math.isfinite(result) else None
+
+    iso, flash, subsec = number(34855), sub.get(37385), sub.get(37521)
+    return {
+        "iso": None if iso is None else int(iso),
+        "time": number(33434),
+        "aperture": number(33437),
+        "flash": None if flash is None else bool(int(flash) & 1),
+        "subsec": None if subsec is None else str(subsec),
+    }
+
+
+def subject(thumb, boxes=None):
+    """Light level of the subject on a linear thumbnail, without the background.
+
+    The largest face box when there is one, else a central weighted measure that leaves out the
+    black of a stage and the bright background. Bright pixels are the subject itself only when
+    they fill the centre and not the edges of the frame.
+    """
+    thumb = np.asarray(thumb, dtype=np.float32)
+    lum = thumb @ LUMA
+    weights, kind = autoadjust.subject_weights(lum.shape, boxes)
+    weights = weights.astype(np.float64)
+    total = float(weights.sum())
+    bright = lum >= tone.BACKGROUND_LUMA
+    lit = lum >= SUBJECT_DARK
+    backlight = float(bright.mean())
+    if kind == "rosto":
+        kept = weights
+        backlight = float((bright & (weights == 0)).mean())
+    else:
+        centre = float((weights * bright).sum()) / total
+        outside = 1.0 - weights / float(weights.max())
+        edges = float((outside * bright).sum()) / max(float(outside.sum()), 1e-9)
+        if centre >= SUBJECT_BRIGHT_SHARE and edges < SUBJECT_EDGE_RATIO * centre:
+            kept, backlight = weights * lit, 0.0  # the bright area is the subject
+        else:
+            kept = weights * (lit & ~bright)
+    share = float(kept.sum()) / total
+    if share < SUBJECT_MIN_SHARE:  # nothing between black and bright: measure whatever is lit
+        kept, backlight = weights * lit, 0.0
+        if float(kept.sum()) / total < SUBJECT_MIN_SHARE:
+            return {
+                "subject": None,
+                "subject_hi": None,
+                "subject_share": round(share, 4),
+                "backlight": 0.0,
+                "subject_kind": kind,
+            }
+    middle, high = autoadjust.weighted_quantiles(np.log2(np.maximum(lum, 1e-4)), kept, (0.5, 0.9))
+    return {
+        "subject": round(2.0**middle, 4),
+        "subject_hi": round(2.0**high, 4),
+        "subject_share": round(share, 4),
+        "backlight": round(backlight, 4),
+        "subject_kind": kind,
+    }
+
+
+def frame_stats(thumb):
+    """Every pixel measurement of a linear thumbnail; pure, the file is not touched."""
+    thumb = np.asarray(thumb, dtype=np.float32)
+    thumb = np.where(np.isfinite(thumb), thumb, np.float32(0.0))  # a broken pixel is black
+    lum = thumb @ LUMA
+    h, w = lum.shape
+    centre = lum[h // 4 : h - h // 4, w // 4 : w - w // 4]
+    q10, q50, q90, q99 = (float(v) for v in np.quantile(lum, [0.1, 0.5, 0.9, 0.99]))
+    lit = lum[lum >= 0.01]
+    lit50, lit90 = (float(v) for v in np.quantile(lit, [0.5, 0.9])) if lit.size else (q50, q90)
+    mid = (lum >= 0.02) & (lum <= 0.8)
+    r, g, b = (
+        max(float(thumb[..., c][mid if mid.any() else slice(None)].mean()), 1e-4) for c in range(3)
+    )
+    return {
+        "q10": round(q10, 4),
+        "q50": round(q50, 4),
+        "q90": round(q90, 4),
+        "q99": round(q99, 4),
+        "lit50": round(lit50, 4),
+        "lit90": round(lit90, 4),
+        "center": round(float(np.median(centre)), 4),
+        "dark": round(float((lum < 0.01).mean()), 4),
+        "clip": round(float((thumb >= 0.98).any(axis=2).mean()), 4),
+        "chroma": [round(math.log2(r / g), 4), round(math.log2(b / g), 4)],
+        **subject(thumb),
+    }
+
+
+def measure(path, kind, thumb=None):
+    """Measurements of one photo; pass `thumb` to reuse a thumbnail that was already read."""
+    if thumb is None:
+        thumb = linear_thumbnail(path, kind)
+    stats = frame_stats(thumb)
+    info = exposure(path)
+    iso, time, aperture = info["iso"], info["time"], info["aperture"]
+    ev = None
+    if iso and time and aperture and min(iso, time, aperture) > 0:
+        ev = math.log2(max(stats["q50"], 1e-4) * aperture**2 / (time * iso / 100))
+    return {**stats, "scene_ev": None if ev is None else round(ev, 4), **info}

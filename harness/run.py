@@ -10,18 +10,36 @@ from tempfile import NamedTemporaryFile
 STEPS = ("plan", "red", "build", "verify", "review", "docs")
 
 
-def new_run(ids, items):
-    if not ids or len(set(ids)) != len(ids):
+DELIVERED = ("Aceita", "Em validação")
+
+
+def check_order(ids, items, before=()):
+    """Dependencies count once technically delivered; human acceptance never gates a lot."""
+    if not ids or len(set(ids)) != len(ids) or set(ids) & set(before):
         raise ValueError("lote vazio ou repetido")
-    ready = {k for k, item in items.items() if item["state"] == "Aceita"}
+    accepted = {k for k, item in items.items() if item["state"] == "Aceita"}
+    ready = {k for k, item in items.items() if item["state"] in DELIVERED} | set(before)
     for key in ids:
-        if key not in items or key in ready:
+        if key not in items or key in accepted:
             raise ValueError(f"feature desconhecida ou já aceita: {key}")
         missing = set(items[key]["deps"]) - ready
         if missing:
             raise ValueError(f"{key} depende de {sorted(missing)}")
         ready.add(key)
+
+
+def new_run(ids, items):
+    check_order(ids, items)
     return {"ids": ids, "current": ids[0], "next": "plan", "blocked": False, "history": []}
+
+
+def extend(run, ids, items):
+    """Append features to a lot without touching its history."""
+    check_order(ids, items, before=run["ids"])
+    longer = dict(run, ids=[*run["ids"], *ids])
+    if run["next"] == "done":
+        longer.update(current=ids[0], next="plan")
+    return longer
 
 
 def advance(run, event, note):
@@ -30,7 +48,7 @@ def advance(run, event, note):
     if run["blocked"]:
         allowed = {"resume"}
     else:
-        allowed = {run["next"], "block"}
+        allowed = {run["next"], "block", "skip"}
         if run["next"] in ("verify", "review", "docs"):
             allowed.add("repair")
     if event not in allowed:
@@ -39,7 +57,7 @@ def advance(run, event, note):
     entry = {"feature": current, "event": event, "note": note, "at": datetime.now(UTC).isoformat()}
     if event == "repair":
         step = "red"
-    elif event == "docs":
+    elif event in ("docs", "skip"):
         pos = run["ids"].index(current) + 1
         current = run["ids"][pos] if pos < len(run["ids"]) else None
         step = "plan" if current else "done"
