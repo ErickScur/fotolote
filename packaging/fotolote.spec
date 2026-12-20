@@ -64,7 +64,11 @@ if sys.platform == "win32":
             VarFileInfo([VarStruct("Translation", [0x0416, 1200])]),
         ],
     )
-    version_file = str(Path(WORKPATH) / "fotolote_version_info.txt")
+    import tempfile
+
+    # PyInstaller exposes the build folder to the spec as `workpath` (lowercase)
+    work = globals().get("workpath") or tempfile.mkdtemp(prefix="fotolote-build-")
+    version_file = str(Path(work) / "fotolote_version_info.txt")
     Path(version_file).parent.mkdir(parents=True, exist_ok=True)
     Path(version_file).write_text(str(info), encoding="utf-8")
 
