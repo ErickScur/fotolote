@@ -20,7 +20,7 @@ def ensure_streams():
 def show_fatal(text=FATAL_TEXT, platform=None):
     """Last resort when even the launcher cannot be loaded: a plain system window."""
     platform = sys.platform if platform is None else platform
-    if platform == "win32":
+    if platform == "win32" and not os.environ.get("FOTOLOTE_SEM_JANELA"):
         try:
             import ctypes
 

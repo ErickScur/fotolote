@@ -734,7 +734,9 @@ def test_export_archive_refuses_unsafe_destinations(tmp_path):
 
 
 def test_export_archive_name_is_sanitised(tmp_path):
-    source = build_event(tmp_path, "Ensaio: Ana/Beto? *2026*")
+    # Windows cannot create a folder with these characters, so the hostile name goes straight in
+    assert not set(':/?*"<>|\\') & set(archive._safe_name("Ensaio: Ana/Beto? *2026*"))
+    source = build_event(tmp_path, "Ensaio Ana")
     rev = new_session(tmp_path, source)
     dest = tmp_path / "copias"
     dest.mkdir()

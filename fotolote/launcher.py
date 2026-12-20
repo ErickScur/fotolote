@@ -165,7 +165,8 @@ def instance_alive(url, timeout=1.5, opener=urllib.request.urlopen):
 
 
 def _default_message_box(title, text):
-    if sys.platform == "win32":
+    # FOTOLOTE_SEM_JANELA: automated runs must never block on a modal window
+    if sys.platform == "win32" and not os.environ.get("FOTOLOTE_SEM_JANELA"):
         try:
             import ctypes
 

@@ -21,6 +21,7 @@ package = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+faulthandler_timeout = 180
 
 [tool.coverage.run]
 branch = true

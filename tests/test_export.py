@@ -15,6 +15,7 @@ import io
 import json
 import re
 import sqlite3
+import sys
 import threading
 import weakref
 from contextlib import closing, contextmanager, suppress
@@ -1095,6 +1096,7 @@ def test_readback_mismatch_is_discarded_and_never_promoted(tmp_path, monkeypatch
     assert result["summary"]["failed"] == 2 and listing(dest) == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="chmod não bloqueia pasta no Windows")
 def test_destination_that_cannot_be_created_is_refused_without_paths(tmp_path):
     rev, _source, _dest = build(tmp_path, names=("a.jpg",))
     locked = tmp_path / "somente_leitura"
@@ -1634,6 +1636,7 @@ def test_h4_same_destination_spelled_differently_finds_the_same_job_and_files(tm
 def test_h4_tilde_destination_is_expanded(tmp_path, monkeypatch):
     rev, _source, _dest = build(tmp_path, names=("a.jpg",))
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # what expanduser reads on Windows
     result = export.run_export(rev, "~/saida_til")
     assert result["state"] == "concluida" and (tmp_path / "saida_til" / "a.jpg").exists()
 

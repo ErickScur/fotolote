@@ -2,6 +2,7 @@
 
 import getpass
 import logging
+import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -78,7 +79,7 @@ def test_setup_logging_writes_sanitised_file_and_hides_exception_trace(tmp_path)
         assert secret not in content, secret
     assert "ValueError" in content and "Traceback" not in content
     assert logger.propagate is False
-    if hasattr(log_dir.stat(), "st_mode") and log_dir.stat().st_mode & 0o777:
+    if sys.platform != "win32" and log_dir.stat().st_mode & 0o777:  # POSIX permissions only
         assert log_dir.stat().st_mode & 0o077 == 0
 
 
