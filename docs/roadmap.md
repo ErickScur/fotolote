@@ -11,12 +11,13 @@ O MVP foi aprovado e já está em uso. A prioridade agora é reduzir o trabalho 
 | Lote | Ordem e resultado utilizável | Como decidir se funcionou |
 |---|---|---|
 | L06 · Edição diária | [F35](features/F35.md) retirar avisos estéticos → [F29](features/F29.md) Calor → [F32](features/F32.md) pasta ou arquivos com prévia → [F36](features/F36.md) aplicar a todas | Abrir parte de uma pasta, aquecer e aplicar um modelo sem navegar por grupos. Conferir alcance, falhas e Desfazer. |
-| L07 · Preparar a coleta | [F38](features/F38.md) pares e permissões → [F39](features/F39.md) análise retomável nas três ferramentas | Pode vir antes de L06 se as fotos chegarem cedo. Retomar o mesmo lote sintético em outra ferramenta sem duplicar pares. |
+| [L07A · Preparar a coleta](agentic/lotes/L07A.md) | Somente [F38](features/F38.md): pares e permissões | Validar recepção incremental, permissões e retomada com sintéticos, sem duplicar pares nem alterar fontes. |
+| [L07B · Análise retomável](agentic/lotes/L07B.md) | Somente [F39](features/F39.md): PhotoQA nas três ferramentas, após fechar tecnicamente F38 | Interromper e retomar o mesmo lote sintético em outra ferramenta, sem duplicar resultados. |
 | L08 · Voltar ao trabalho | [F33](features/F33.md) biblioteca e salvamento → [F34](features/F34.md) cópia, recuperação e espaço | Reiniciar, continuar de onde parou, mover uma pasta e restaurar ajustes sem confundir cópia com salvamento. |
 | L09 · Qualidade e acabamento | [F31](features/F31.md) grupos mais úteis → [F30](features/F30.md) Detalhe → [F37](features/F37.md) acabamento visual e ícone | Menos correções por 100 fotos sem misturar luzes, pele natural a 100% e comandos encontrados sem ajuda. Esboçar F37 antes de mexer nas telas. |
-| L10 · Estilo | [F40](features/F40.md) mapear decisões → [F41](features/F41.md) comparar receitas às cegas | Iniciar após L07 e autorização dos dados. Só propor novo padrão com ganho em ensaios inéditos do contexto correspondente. |
+| L10 · Estilo | [F40](features/F40.md) mapear decisões → [F41](features/F41.md) comparar receitas às cegas | Iniciar após L07B e autorização dos dados. Só propor novo padrão com ganho em ensaios inéditos do contexto correspondente. |
 
-F35 substitui a experiência de F24 quando entregue. Falhas operacionais continuam visíveis. F30 cobre o painel global de Detalhe. Máscaras, retoque localizado e aprendizado continuam nas trilhas F14, F15 e F09. F38–F41 preparam evidência para decidir se vale treinar. Nenhum lote desta tabela foi iniciado.
+F35 substitui a experiência de F24 quando entregue. Falhas operacionais continuam visíveis. F30 cobre o painel global de Detalhe. Máscaras, retoque localizado e aprendizado continuam nas trilhas F14, F15 e F09. F38–F41 preparam evidência para decidir se vale treinar. L06 e L07A foram concluídos tecnicamente; estados e limites estão nas fichas e no índice. Em 21/12/2026, a pessoa responsável dividiu L07 em L07A (F38) e L07B (F39), uma feature por vez, preservando a numeração L08–L10. L07A entregou recepção privada validada com sintéticos; não houve coleta real. L07B e os lotes seguintes permanecem propostos.
 
 ## Histórico da priorização do MVP em 19/12/2026
 

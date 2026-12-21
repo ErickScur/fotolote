@@ -5,6 +5,8 @@ pytest e pytest-cov para testes. Executar da raiz, após instalar o ambiente
 definido pelo projeto. Não lê diretórios nem procura fotos automaticamente.
 Use exclusivamente fixtures sintéticas ou arquivos autorizados.
 
+A recepção privada de pares usa `photoqa references`; consulte o [contrato F38](referencias.md) para manifesto, permissões, destino, retomada e revogação. Ela não autoriza coleta real nem substitui a futura análise em lote F39.
+
 ```sh
 uv run --frozen python -m photoqa test ARQUIVO
 uv run --frozen python -m photoqa compare A B --max-mae 3 --max-rmse 5 --max-error 30
