@@ -207,6 +207,7 @@ def pick_files(*, platform=sys.platform, run=subprocess.run, timeout=300):
 
     if platform not in ("darwin", "win32", "linux"):
         return []
+    extra = {"creationflags": NO_WINDOW} if platform == "win32" else {}  # SEM-CONSOLE
     try:
         command = [sys.executable, "-c", FILES_SCRIPT]
         if platform == "darwin":
@@ -218,6 +219,8 @@ def pick_files(*, platform=sys.platform, run=subprocess.run, timeout=300):
             command = ["osascript", "-l", "JavaScript", "-e", script]
         elif platform == "win32":
             script = (
+                # Without this the names come back in the console code page and accents are lost.
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
                 "Add-Type -AssemblyName System.Windows.Forms; "
                 "$d = New-Object System.Windows.Forms.OpenFileDialog; "
                 '$d.Multiselect = $true; $d.Title = "Escolher fotos"; '
@@ -234,6 +237,7 @@ def pick_files(*, platform=sys.platform, run=subprocess.run, timeout=300):
             timeout=timeout,
             check=False,
             shell=False,
+            **extra,
         )
         if done.returncode:
             return []

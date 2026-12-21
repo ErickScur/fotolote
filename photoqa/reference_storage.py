@@ -291,10 +291,13 @@ class PrivateFiles:
                 stream.write(json.dumps(state, ensure_ascii=False, allow_nan=False).encode("utf-8"))
                 stream.flush()
                 os.fsync(stream.fileno())
+            os.close(fd)
+            fd = None
             self.check_root()
             temp.replace(target)
         finally:
-            os.close(fd)
+            if fd is not None:
+                os.close(fd)
             self.clear_statefiles()
 
     def clear_statefiles(self):

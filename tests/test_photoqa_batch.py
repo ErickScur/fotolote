@@ -650,7 +650,7 @@ def test_real_sigint_subprocess_and_resume(tmp_path):
 
     # Run a child script that triggers SIGINT to itself after 2 pairs commit.
     script = """
-import os, signal, sys
+import signal
 import photoqa.batch as b
 orig = b.compare_adapted
 count = 0
@@ -659,7 +659,7 @@ def slow_compare(*args, **kwargs):
     res = orig(*args, **kwargs)
     count += 1
     if count == 2:
-        os.kill(os.getpid(), signal.SIGINT)
+        signal.raise_signal(signal.SIGINT)  # os.kill would end the process on Windows
     return res
 b.compare_adapted = slow_compare
 from photoqa.__main__ import main

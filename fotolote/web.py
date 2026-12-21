@@ -1105,6 +1105,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         return data
 
     def do_GET(self):
+        self._discard_body()  # no GET uses one; left unread it may abort the connection
         if not self._valid_host():
             self._send_json(403, {"erro": "Origem local inválida."})
             return

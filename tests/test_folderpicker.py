@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -164,3 +165,32 @@ def test_window_helpers_are_harmless_where_windows_is_missing(monkeypatch):
     monkeypatch.delattr(ctypes, "windll", raising=False)
     assert folderpicker._foreground_window() == 0
     folderpicker._give_back(123)  # nothing to do, no error
+
+
+def test_windows_file_chooser_opens_no_terminal_window(tmp_path):
+    photo = tmp_path / "a.jpg"
+    photo.write_bytes(b"x")
+    calls = []
+    run = fake_run(json.dumps([str(photo)]), record=calls)
+    assert folderpicker.pick_files(platform="win32", run=run) == [photo]
+    assert calls[0][1].get("creationflags", 0) & NO_WINDOW
+    folderpicker.pick_files(platform="darwin", run=run)
+    assert "creationflags" not in calls[1][1]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs the real Windows PowerShell")
+def test_windows_file_chooser_returns_accented_names_intact(tmp_path):
+    """The real script and pipe; only the dialog itself is answered by the test."""
+    folder = tmp_path / "Gestação João"
+    folder.mkdir()
+    photo = folder / "foto da mãe é ção.jpg"
+    photo.write_bytes(b"x")
+
+    def run(args, *, check, **kwargs):
+        asked = '$d.ShowDialog() -eq "OK"'
+        assert args[-1].count(asked) == 1
+        answered = args[-1].replace(asked, "$true")
+        answered = answered.replace("$d.Multiselect", f"$d.FileName = '{photo}'; $d.Multiselect", 1)
+        return subprocess.run([*args[:-1], answered], check=check, **kwargs)
+
+    assert folderpicker.pick_files(platform="win32", run=run) == [photo]

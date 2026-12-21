@@ -4775,6 +4775,18 @@ def test_a_refused_post_reads_its_body_so_the_answer_always_arrives(make_server,
         assert json.loads(err.value.read()) == {"erro": "Acesso local não autorizado."}
 
 
+@pytest.mark.parametrize("path", ["/", "/api/queue", "/favicon.ico"])
+def test_a_get_with_a_body_reads_it_so_the_answer_always_arrives(make_server, path):
+    """Same rule for GET, refused or not: an unread body aborts the connection on Windows."""
+    server = make_server()
+    expected = 200 if path == "/favicon.ico" else 403
+    for _ in range(5):
+        code, _, _ = request(
+            f"{server.base_url}{path}", token="errado", payload={"pasta": "x" * 900_000}
+        )
+        assert code == expected
+
+
 # CORPO-RECUSADO-END
 
 
