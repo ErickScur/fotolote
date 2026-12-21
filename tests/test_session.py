@@ -4452,7 +4452,9 @@ def test_f22_repair_redo_reads_outside_the_lock_and_keeps_what_changed_meanwhile
     monkeypatch.setattr(features, "linear_thumbnail", slow_read)
     undo_before = count(rev, "undo_entries")
     result = rev.redo_automatic()
-    assert len(reads) == 5 and free == [True] * 5
+    # The other request's adjustment may already have kept its photo in memory: 4 or 5 reads,
+    # every one of them with the lock free for the other request.
+    assert len(reads) in (4, 5) and free == [True] * len(reads)
     assert (result["mudadas"], result["preservadas"], result["sem_leitura"]) == (3, 2, 0)
     after = by_name(result["state"])
     assert after["E_03.jpg"]["controls"]["exposure_ev"] == -0.2

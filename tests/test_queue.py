@@ -1027,3 +1027,31 @@ def test_f26_queue_records_everything_not_left_out_without_any_approval(world):
     assert len(list(world.dest("ensZ").glob("*.jpg"))) == 3  # 4 readable minus the one left out
     fotos = snap["resumo"]["ensaios"][0]["fotos"]
     assert fotos["gravadas"] == 3 and fotos["com_falha"] == 0
+
+
+# FILA-LEITURA-BEGIN
+def test_a_stopped_queue_is_never_shown_with_an_entry_still_writing(world, monkeypatch):
+    """The run may end between the two reads of the answer: the queue state and the entries
+    must come from the same moment, never "parada" with an entry still "gravando"."""
+    a = world.ensaio("ensA")
+    runner = world.runner()
+    world.enqueue(runner, a, world.dest("ensA"))
+    real = runner.store.list_entries
+
+    def entries_then_the_run_ends():
+        out = real()
+        out = [{**e, "state": "gravando"} for e in out]  # read while it was still writing
+        with runner._lock:
+            runner._phase = "parada"  # ... and the run ends right after
+        return out
+
+    with runner._lock:
+        runner._phase = "rodando"
+    monkeypatch.setattr(runner.store, "list_entries", entries_then_the_run_ends)
+    snap = runner.snapshot()
+    assert not (
+        snap["estado"] == "parada" and any(e["estado"] == "gravando" for e in snap["entradas"])
+    )
+
+
+# FILA-LEITURA-END

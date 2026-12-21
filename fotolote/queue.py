@@ -1132,14 +1132,16 @@ class QueueRunner:
         return self._view(entry, None) if entry else None
 
     def snapshot(self):
+        # FILA-LEITURA: the state first, then the entries. The run updates the entries before it
+        # says "parada", so a stopped queue is never shown with an entry still writing.
+        with self._lock:
+            phase, notice = self._phase, self._notice
         entries = self.store.list_entries()
         views, rank = [], 0
         for entry in entries:
             active = entry["state"] in ACTIVE_STATES
             rank += 1 if active else 0
             views.append(self._view(entry, rank if active else None))
-        with self._lock:
-            phase, notice = self._phase, self._notice
         if phase == "terminada" and any(e["state"] == "aguardando" for e in entries):
             phase = "parada"
         available = bool(self._keep.available())
