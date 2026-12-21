@@ -15,6 +15,7 @@ import time
 import unicodedata
 import webbrowser
 from contextlib import suppress
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -90,6 +91,19 @@ BUSY_QUEUE_TEXT = (
     "Há ensaios na fila de gravação. Espere a fila terminar ou tire o ensaio dela e tente de novo."
 )
 ARCHIVE_GENERIC_TEXT = "Não consegui concluir esta operação. Confira a pasta e tente de novo."
+# F34-BEGIN
+COPY_FILE_TEXT = "Escolha o arquivo da cópia dos ajustes."
+COPY_BUSY_TEXT = (
+    "Não consegui ler os ajustes para a cópia. Feche outras janelas do programa e "
+    "tente de novo. Nenhum arquivo foi criado."
+)
+COPY_NOT_NOTED_TEXT = (
+    "A cópia dos ajustes foi criada e conferida, mas não consegui anotar isso no programa. "
+    "O arquivo está na pasta que você escolheu."
+)
+CACHE_UNKNOWN_TEXT = "Não consegui medir o espaço das prévias agora."
+CACHE_CLOSED_TEXT = "Não consegui abrir a pasta das prévias. Nada foi apagado."
+# F34-END
 FOLDER_TEXT = "Informe o caminho completo da pasta."
 UNEXPECTED = (TypeError, AttributeError, KeyError)
 
@@ -977,6 +991,7 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         export_disk_usage=None,
         export_join_seconds=EXPORT_JOIN_SECONDS,
         folder_picker=None,
+        archive_picker=None,
         diagnostics_builder=None,
         log_dir=None,
         diagnostics_dir=None,
@@ -988,6 +1003,7 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         self.selections = SelectionManager()
         self.files_picker = folderpicker.pick_files
         self.folder_picker = folder_picker or folderpicker.pick_folder
+        self.archive_picker = archive_picker or folderpicker.pick_archive  # F34
         self.picker_lock = threading.Lock()
         self.diagnostics_builder = diagnostics_builder
         self.log_dir = None if log_dir is None else Path(log_dir)
@@ -1021,7 +1037,9 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         self.queue_timeout = export_join_seconds
         self.relinks = archive.RelinkManager(is_busy=self.busy_reason, cache_dir=self.cache_dir)
         self.stacks = session.StackManager()
-        self.restores = archive.RestoreManager(self.open_new_session, cache_dir=self.cache_dir)
+        self.restores = archive.RestoreManager(  # F34: never the open one by itself
+            self.create_hidden_session, cache_dir=self.cache_dir, publish=self.publish_restored
+        )
         self.queue = fila.QueueRunner(fila.QueueStore(self.db_path), self.get_session, **options)
         with suppress(Exception):  # a damaged queue never keeps the program from opening
             self.queue.recover()
@@ -1104,6 +1122,17 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
             if current:
                 self._latest_session_id = created.session_id
             return True
+
+    # F34-BEGIN: a restored session enters the server only once it is whole
+    def create_hidden_session(self, source_dir, **scope):
+        src_path = self.check_source(source_dir)
+        return session.create_session(self.db_path, src_path, detector=self.detector, **scope)
+
+    def publish_restored(self, rev):
+        if not self.register_session(rev, current=False):  # the program is closing
+            rev.close()
+
+    # F34-END
 
     def open_new_session(self, source_dir, *, members=None, mode="pasta"):
         src_path = self.check_source(source_dir)
@@ -1534,6 +1563,13 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/pick-folder":
                 self._handle_pick_folder()
+                return
+            if path == "/api/pick-archive":  # F34
+                self._handle_pick(
+                    self.server.archive_picker,
+                    "Não consegui abrir a janela de escolha. "
+                    "Digite ou cole o caminho do arquivo no campo.",
+                )
                 return
 
             m_library = LIBRARY_ROUTE.fullmatch(path)
@@ -2146,10 +2182,11 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
     @staticmethod
     def _folder_arg(payload, key="pasta"):
         value = payload.get(key)
+        text = COPY_FILE_TEXT if key == "arquivo" else FOLDER_TEXT  # F34
         if not isinstance(value, str) or not value.strip():
-            raise archive.RelinkRefused(FOLDER_TEXT)
+            raise archive.RelinkRefused(text)
         if any(unicodedata.category(c) == "Cc" for c in value):
-            raise archive.RelinkRefused(FOLDER_TEXT)
+            raise archive.RelinkRefused(text)
         return value.strip()
 
     def _handle_f20(self, method, path, payload):
@@ -2157,21 +2194,26 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         m_relink = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)/relink(?:/(apply|cancel))?", path)
         m_archive = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)/archive", path)
         m_restore = re.fullmatch(r"/api/archive/restore(?:/(cancel))?", path)
+        inspect = path == "/api/archive/inspect"  # F34
         cache = path in {"/api/cache", "/api/cache/clear"}
         allowed = (
             (method == "GET" and (m_relink and not m_relink.group(2)))
             or (method == "GET" and m_restore and not m_restore.group(1))
             or (method == "GET" and path == "/api/cache")
+            or (method == "GET" and m_archive)  # F34
+            or (method == "POST" and inspect)
             or (method == "POST" and (m_relink or m_archive or m_restore))
             or (method == "POST" and path == "/api/cache/clear")
         )
-        if not (m_relink or m_archive or m_restore or cache) or not allowed:
+        if not (m_relink or m_archive or m_restore or inspect or cache) or not allowed:
             return False
         try:
             if m_relink:
                 self._relink_route(method, m_relink.group(1), m_relink.group(2), payload)
             elif m_archive:
-                self._archive_route(m_archive.group(1), payload)
+                self._archive_route(method, m_archive.group(1), payload)
+            elif inspect:
+                self._inspect_route(payload)
             elif m_restore:
                 self._restore_route(method, m_restore.group(1), payload)
             else:
@@ -2196,19 +2238,63 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         else:
             self._send_json(202, manager.start(rev, self._folder_arg(payload)))
 
-    def _archive_route(self, sid, payload):
-        rev = self.server.get_session(sid)
-        folder = self._folder_arg(payload)
+    # F34-BEGIN
+    def _archive_route(self, method, sid, payload):
+        if method == "GET":
+            try:
+                copy = session.copy_info(self.server.db_path, sid)
+            except session.SessionNotFound as missing:
+                self._send_json(404, {"erro": str(missing)})
+                return
+            except sqlite3.Error:
+                self._send_json(503, {"erro": "Não consegui ler a última cópia. Tente de novo."})
+                return
+            self._send_json(200, {"copia": copy})
+            return
         try:
-            target = archive.export_archive(rev, folder)
+            rev = self.server.get_session(sid)
+            folder = self._folder_arg(payload)
+            target, changes = archive.create_copy(rev, folder)
+        except sqlite3.Error as failure:
+            applog.log_event("copia_falhou", erro=type(failure).__name__)
+            self._send_json(503, {"erro": COPY_BUSY_TEXT})
+            return
         except OSError:
             raise archive.RelinkRefused(ARCHIVE_GENERIC_TEXT) from None
         except ValueError as refused:
             raise archive.RelinkRefused(str(refused)) from None
+        where = str(target.parent)
+        noted, text = True, archive.SAVED_TEXT
+        try:
+            at = rev.record_copy(target.name, where, changes)
+        except sqlite3.Error as failure:  # the file exists and is good: say so, keep it
+            applog.log_event("copia_nao_anotada", erro=type(failure).__name__)
+            noted, text = False, COPY_NOT_NOTED_TEXT
+            at = datetime.now().astimezone().isoformat(timespec="seconds")
+        try:
+            changed = rev.saved_info()["mudancas"] > changes
+        except sqlite3.Error:
+            changed = True  # unknown: never claim the copy is up to date
+        copy = {"em": at, "arquivo": target.name, "pasta": where, "mudou_depois": changed}
         self._send_json(
             200,
-            {"arquivo": target.name, "pasta": str(target.parent), "texto": archive.SAVED_TEXT},
+            {
+                "arquivo": target.name,
+                "pasta": where,
+                "texto": text,
+                "copia": copy,
+                **({} if noted else {"anotada": False}),
+            },
         )
+
+    def _inspect_route(self, payload):
+        try:
+            found = archive.inspect_archive(self._folder_arg(payload, "arquivo"))
+        except ValueError as refused:
+            raise archive.RelinkRefused(str(refused)) from None
+        self._send_json(200, found)
+
+    # F34-END
 
     def _restore_route(self, method, action, payload):
         manager = self.server.restores
@@ -2223,7 +2309,11 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
     def _cache_route(self, path):
         cache = self.server.cache
         if path == "/api/cache":
-            stats = cache.stats()
+            try:
+                stats = cache.stats()
+            except OSError:  # F34: unknown is never shown as zero
+                self._send_json(200, {"arquivos": None, "bytes": None, "texto": CACHE_UNKNOWN_TEXT})
+                return
             if stats["entries"] == 0:
                 text = "Não há prévias guardadas neste computador."
             else:
@@ -2235,16 +2325,21 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         reason = self.server.busy_reason()
         if reason:
             raise archive.RelinkRefused(reason)
-        with self.server._lock:
-            result = cache.clear()
-        self._send_json(
-            200,
-            {
-                **result,
-                "texto": f"Liberei {format_bytes(result['bytes_liberados'])}. "
-                "As prévias são refeitas quando você abrir as fotos.",
-            },
-        )
+        try:
+            with self.server._lock:
+                result = cache.clear()
+        except OSError:
+            raise archive.RelinkRefused(CACHE_CLOSED_TEXT) from None
+        text = f"Liberei {format_bytes(result['bytes_liberados'])}. "
+        kept = result["nao_removidos"]  # F34
+        if kept:
+            text += (
+                f"{kept} prévia não pôde ser removida"
+                if kept == 1
+                else f"{kept} prévias não puderam ser removidas"
+            ) + f" ({format_bytes(result['bytes_nao_removidos'])}), talvez por estar em uso. "
+        text += "As prévias são refeitas quando você abrir as fotos."
+        self._send_json(200, {**result, "texto": text})
 
     @staticmethod
     def _group_apply_options(payload):
@@ -2289,21 +2384,20 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, result)
 
     def _handle_pick_folder(self):
+        self._handle_pick(
+            self.server.folder_picker,
+            "Não consegui abrir a janela de escolha. Digite ou cole o caminho da pasta no campo.",
+        )
+
+    def _handle_pick(self, picker, unavailable):  # F34: one window at a time, of either kind
         if not self.server.picker_lock.acquire(blocking=False):
             self._send_json(409, {"erro": "Já existe uma janela de escolha de pasta aberta."})
             return
         try:
             try:
-                chosen = self.server.folder_picker()
+                chosen = picker()
             except folderpicker.PickerUnavailable:
-                self._send_json(
-                    200,
-                    {
-                        "indisponivel": True,
-                        "texto": "Não consegui abrir a janela de escolha. "
-                        "Digite ou cole o caminho da pasta no campo.",
-                    },
-                )
+                self._send_json(200, {"indisponivel": True, "texto": unavailable})
                 return
         finally:
             self.server.picker_lock.release()
@@ -2399,6 +2493,7 @@ def create_server(
     export_disk_usage=None,
     export_join_seconds=EXPORT_JOIN_SECONDS,
     folder_picker=None,
+    archive_picker=None,
     diagnostics_builder=None,
     log_dir=None,
     diagnostics_dir=None,
@@ -2422,6 +2517,7 @@ def create_server(
         export_disk_usage=export_disk_usage,
         export_join_seconds=export_join_seconds,
         folder_picker=folder_picker,
+        archive_picker=archive_picker,
         diagnostics_builder=diagnostics_builder,
         log_dir=log_dir,
         diagnostics_dir=diagnostics_dir,

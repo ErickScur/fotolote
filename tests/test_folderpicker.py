@@ -194,3 +194,62 @@ def test_windows_file_chooser_returns_accented_names_intact(tmp_path):
         return subprocess.run([*args[:-1], answered], check=check, **kwargs)
 
     assert folderpicker.pick_files(platform="win32", run=run) == [photo]
+
+
+# F34-BEGIN: the chooser of the copy of the adjustments
+def _copy_file(tmp_path, name="cópia dos ajustes.json"):
+    path = tmp_path / name
+    path.write_text("{}", encoding="utf-8")
+    return path
+
+
+def test_pick_archive_on_windows_owns_the_dialog_and_filters_json(tmp_path):
+    chosen, calls, released = _copy_file(tmp_path), [], []
+    out = folderpicker.pick_archive(
+        platform="win32",
+        run=fake_run(f"{chosen}\r\n", record=calls),
+        owner=lambda: 4321,
+        release=released.append,
+    )
+    assert out == str(chosen) and released == [4321]
+    args, kwargs = calls[0]
+    assert args[0] == "powershell" and "-STA" in args and "*.json" in args[-1]
+    assert kwargs["env"]["FOTOLOTE_DONO"] == "4321" and not kwargs.get("shell")
+    assert kwargs["creationflags"] == folderpicker.NO_WINDOW
+
+
+def test_pick_archive_on_macos_asks_for_a_file(tmp_path):
+    chosen, calls = _copy_file(tmp_path), []
+    out = folderpicker.pick_archive(platform="darwin", run=fake_run(f"{chosen}\n", record=calls))
+    assert out == str(chosen) and "choose file" in calls[0][0][2]
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
+def test_pick_archive_cancelled_or_not_a_json_file_gives_none(platform, tmp_path):
+    other = _copy_file(tmp_path, "foto.jpg")
+    for run in (
+        fake_run("", 0),
+        fake_run("", 1),
+        fake_run(str(tmp_path)),
+        fake_run(str(other)),
+        fake_run(str(tmp_path / "nao.json")),
+        fake_run(raises=subprocess.TimeoutExpired("x", 1)),
+    ):
+        assert folderpicker.pick_archive(platform=platform, run=run, owner=lambda: 0) is None
+
+
+def test_pick_archive_unavailable(tmp_path):
+    with pytest.raises(folderpicker.PickerUnavailable):
+        folderpicker.pick_archive(platform="darwin", run=fake_run(raises=OSError("x")))
+
+
+def test_pick_archive_opens_no_window_when_told_not_to(monkeypatch):
+    monkeypatch.setenv("FOTOLOTE_SEM_JANELA", "1")
+    monkeypatch.setattr(
+        folderpicker.subprocess, "run", lambda *a, **k: pytest.fail("abriria uma janela")
+    )
+    with pytest.raises(folderpicker.PickerUnavailable):
+        folderpicker.pick_archive(owner=lambda: 0)
+
+
+# F34-END

@@ -1,4 +1,7 @@
 import hashlib
+import os
+import sys
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -988,3 +991,95 @@ def test_e1_counted_bytes_follow_eviction_cleaning_and_damage(tmp_path):
 
 
 # ---- E1-IMAGEM-END ----
+
+
+# F34-BEGIN
+def _reserved(index):
+    return f"fotolote-{index:032x}.jpg"
+
+
+def _two_previews(tmp_path):
+    folder = tmp_path / "previas"
+    folder.mkdir()
+    (folder / _reserved(1)).write_bytes(b"a" * 100)
+    (folder / _reserved(2)).write_bytes(b"b" * 50)
+    return folder, preview.ProxyCache(folder)
+
+
+def _denied(*_args, **_kwargs):
+    raise PermissionError(13, "negado")
+
+
+def test_stats_never_invents_zero_when_the_folder_cannot_be_listed(tmp_path, monkeypatch):
+    _folder, cache = _two_previews(tmp_path)
+    monkeypatch.setattr(os, "scandir", _denied)
+    monkeypatch.setattr(os, "listdir", _denied)
+    with pytest.raises(OSError):
+        cache.stats()
+
+
+def test_clear_says_when_the_folder_cannot_be_listed(tmp_path, monkeypatch):
+    folder, cache = _two_previews(tmp_path)
+    monkeypatch.setattr(os, "scandir", _denied)
+    monkeypatch.setattr(os, "listdir", _denied)
+    with pytest.raises(OSError):
+        cache.clear()
+    monkeypatch.undo()
+    assert len(list(folder.iterdir())) == 2
+
+
+def test_clear_reports_what_could_not_be_removed(tmp_path, monkeypatch):
+    folder, cache = _two_previews(tmp_path)
+    real = os.unlink
+
+    def held(path, *args, **kwargs):
+        if str(path).endswith(_reserved(1)):
+            raise PermissionError(13, "em uso")
+        real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", held)
+    result = cache.clear()
+    assert result == {
+        "arquivos_removidos": 1,
+        "bytes_liberados": 50,
+        "nao_removidos": 1,
+        "bytes_nao_removidos": 100,
+    }
+    assert (folder / _reserved(1)).exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="só o Windows recusa apagar arquivo aberto")
+def test_clear_with_a_file_really_open_on_windows(tmp_path):
+    folder, cache = _two_previews(tmp_path)
+    with (folder / _reserved(1)).open("rb"):
+        result = cache.clear()
+    assert result["nao_removidos"] == 1 and result["bytes_liberados"] == 50
+
+
+def test_clear_leaves_a_preview_in_use_alone(tmp_path):
+    folder, cache = _two_previews(tmp_path)
+    done = {}
+    with cache._key_lock(_reserved(1)):
+        worker = threading.Thread(target=lambda: done.update(r=cache.clear()), daemon=True)
+        worker.start()
+        worker.join(5)
+        assert not worker.is_alive()
+    assert done["r"]["nao_removidos"] == 1 and (folder / _reserved(1)).exists()
+
+
+def test_clear_keeps_links_and_foreign_files(tmp_path):
+    folder, cache = _two_previews(tmp_path)
+    target = tmp_path / "fora.jpg"
+    target.write_bytes(b"alvo")
+    (folder / "carta.txt").write_bytes(b"alheio")
+    try:
+        (folder / _reserved(3)).symlink_to(target)
+    except OSError:
+        pytest.skip("links indisponíveis")
+    result = cache.clear()
+    assert result["arquivos_removidos"] == 2 and result["nao_removidos"] == 0
+    assert os.path.lexists(folder / _reserved(3)) and target.read_bytes() == b"alvo"
+    assert (folder / "carta.txt").read_bytes() == b"alheio"
+
+
+# F34-END

@@ -340,7 +340,7 @@ function harness(opts = {}) {
             throw new SyntaxError("Unexpected token <");
           },
         };
-      if (miscApi && /^\/api\/(pick-folder|shutdown|diagnostics)$/.test(path)) {
+      if (miscApi && /^\/api\/(pick-folder|pick-archive|shutdown|diagnostics)$/.test(path)) {
         const out = await miscApi(path, opts);
         return { ok: out.status < 400, status: out.status, json: async () => out.body };
       }
@@ -2706,8 +2706,8 @@ test("F20: the moved-folder notice shows only when the origin is unavailable", a
   const html = fs.readFileSync("fotolote/static/index.html", "utf8");
   assert.match(html, /id="origin-notice"[^>]*role="status"[^>]*aria-live="polite"/);
   assert.match(html, /<h2 id="origin-title"[^>]*>A pasta das fotos mudou de lugar<\/h2>/);
-  assert.match(html, /Seus ajustes estão guardados\. Mostre onde a pasta está agora\./);
-  assert.match(html, /Onde a pasta está agora/);
+  assert.match(html, /Seus ajustes estão guardados\./);
+  assert.match(html, /Pasta onde estão os originais/);
   assert.match(html, /Procurar as fotos nesta pasta/);
 });
 
@@ -2723,7 +2723,7 @@ test("F20: writing and queueing are blocked with a reason while the folder is mi
   await h.goStep4();
   assert.equal(h.el("btn-export-start").disabled, true);
   assert.equal(h.el("btn-export-queue").disabled, true);
-  assert.equal(h.el("export-start-hint").textContent, "Primeiro mostre onde a pasta das fotos está.");
+  assert.equal(h.el("export-start-hint").textContent, "Primeiro use Localizar pasta, no menu Ensaio.");
   await h.el("btn-export-start").emit("click");
   assert.equal(h.exports.filter((r) => r.method === "POST").length, 0);
 });
@@ -2954,171 +2954,17 @@ test("F20: changing session during the check stops polling", async () => {
   assert.equal(hasClass(h, "relink-progress"), true);
 });
 
-test("F20: the care area loads the preview space when opened and clears only after confirming", async () => {
-  const h = harness();
-  await settle();
-  let used = "As prévias ocupam 178 MB neste computador.";
-  h.care(
-    careApiFor({
-      "GET /api/cache": () => ({ status: 200, body: { arquivos: 812, bytes: 1, texto: used } }),
-      "POST /api/cache/clear": () => {
-        used = "As prévias ocupam 0 MB neste computador.";
-        return {
-          status: 200,
-          body: { arquivos_removidos: 812, bytes_liberados: 1, texto: "Liberei 178 MB. As prévias são refeitas quando você abrir as fotos." },
-        };
-      },
-    }),
-  );
-  assert.equal(h.careCalls.length, 0);
-  h.el("care-details").open = true;
-  await h.el("care-details").emit("toggle");
-  await settle();
-  assert.equal(h.el("cache-text").textContent, "As prévias ocupam 178 MB neste computador.");
-  await h.el("btn-cache-clear").emit("click");
-  await settle();
-  assert.equal(h.careCalls.filter((c) => c.method === "POST").length, 0);
-  assert.equal(hasClass(h, "cache-confirm"), false);
-  assert.match(
-    fs.readFileSync("fotolote/static/index.html", "utf8"),
-    /id="cache-confirm-text">As prévias serão refeitas quando você abrir as fotos\. Suas fotos, ajustes e entregas não são apagados\./,
-  );
-  await h.el("btn-cache-no").emit("click");
-  assert.equal(h.careCalls.filter((c) => c.method === "POST").length, 0);
-  await h.el("btn-cache-clear").emit("click");
-  await h.el("btn-cache-yes").emit("click");
-  await settle();
-  assert.equal(h.careCalls.filter((c) => c.path === "/api/cache/clear").length, 1);
-  assert.match(h.el("cache-message").textContent, /^Liberei 178 MB/);
-  assert.equal(h.el("cache-text").textContent, "As prévias ocupam 0 MB neste computador.");
-  assert.equal(hasClass(h, "cache-confirm"), true);
-});
-
-test("F20: clearing previews refused by the server shows plain text", async () => {
-  const h = harness();
-  await settle();
-  h.care(
-    careApiFor({
-      "GET /api/cache": () => ({ status: 200, body: { arquivos: 1, bytes: 1, texto: "x" } }),
-      "POST /api/cache/clear": () => ({ status: 400, body: { erro: "Há uma gravação em andamento." } }),
-    }),
-  );
-  h.el("care-details").open = true;
-  await h.el("care-details").emit("toggle");
-  await h.el("btn-cache-clear").emit("click");
-  await h.el("btn-cache-yes").emit("click");
-  await settle();
-  assert.equal(h.el("cache-message").textContent, "Há uma gravação em andamento.");
-});
-
-test("F20: saving the decisions sends the folder and shows file and folder", async () => {
-  const h = harness();
-  await settle();
-  h.care(
-    careApiFor({
-      "POST /archive": () => ({
-        status: 200,
-        body: {
-          arquivo: "fotolote-decisoes-x.json",
-          pasta: "/Volumes/HD/copias",
-          texto: "Guardei as decisões deste ensaio. As fotos não foram copiadas.",
-        },
-      }),
-    }),
-  );
-  h.el("archive-dest-input").value = "  ";
-  await h.el("btn-archive-save").emit("click");
-  await settle();
-  assert.equal(h.careCalls.length, 0);
-  assert.ok(h.el("archive-message").textContent.length > 0);
-  h.el("archive-dest-input").value = "/Volumes/HD/copias";
-  await h.el("btn-archive-save").emit("click");
-  await settle();
-  assert.deepEqual(h.careCalls[0].body, { pasta: "/Volumes/HD/copias" });
-  assert.equal(h.careCalls[0].path, "/api/sessions/s/archive");
-  const msg = h.el("archive-message").textContent;
-  assert.match(msg, /Guardei as decisões deste ensaio/);
-  assert.match(msg, /fotolote-decisoes-x\.json/);
-  assert.match(msg, /\/Volumes\/HD\/copias/);
-});
-
-test("F20: restoring validates the fields, polls, shows the engine notice and offers to open", async () => {
-  const h = harness();
-  await settle();
-  let polls = 0;
-  h.care(
-    careApiFor({
-      "POST /api/archive/restore": () => ({ status: 202, body: { estado: "conferindo", conferidas: 0, total: 10, texto: "", resultado: null, sessao: null } }),
-      "GET /api/archive/restore": () => {
-        polls += 1;
-        if (polls === 1) return { status: 200, body: { estado: "conferindo", conferidas: 4, total: 10, texto: "", resultado: null, sessao: null } };
-        return {
-          status: 200,
-          body: {
-            estado: "aplicada",
-            conferidas: 10,
-            total: 10,
-            texto: "Pronto. Trouxe as decisões.",
-            resultado: {
-              encontradas: 9,
-              faltando: 1,
-              alteradas: 0,
-              exata: false,
-              texto: "Encontrei 9 de 10 fotos.",
-              aviso_motor: "Estas decisões foram salvas por outra versão do programa. O resultado pode ficar um pouco diferente.",
-            },
-            sessao: "novo",
-          },
-        };
-      },
-      "GET /novo": () => ({ status: 200, body: {} }),
-    }),
-  );
-  h.el("restore-file-input").value = "";
-  h.el("restore-folder-input").value = "";
-  await h.el("btn-restore-start").emit("click");
-  await settle();
-  assert.equal(h.careCalls.length, 0);
-  assert.ok(h.el("restore-message").textContent.length > 0);
-  h.el("restore-file-input").value = "/Volumes/HD/copias/fotolote-decisoes-x.json";
-  await h.el("btn-restore-start").emit("click");
-  await settle();
-  assert.equal(h.careCalls.length, 0, "folder still empty");
-  h.el("restore-folder-input").value = "/Volumes/HD/fotos";
-  await h.el("btn-restore-start").emit("click");
-  await settle();
-  assert.deepEqual(h.careCalls[0].body, {
-    arquivo: "/Volumes/HD/copias/fotolote-decisoes-x.json",
-    pasta: "/Volumes/HD/fotos",
-  });
-  assert.equal(h.pendingTimers(), 1);
-  await h.tick();
-  assert.equal(h.el("restore-message").textContent, "Conferindo as fotos… 4 de 10");
-  assert.equal(hasClass(h, "btn-restore-open"), true);
-  await h.tick();
-  assert.equal(h.pendingTimers(), 0);
-  assert.match(h.el("restore-message").textContent, /Encontrei 9 de 10 fotos/);
-  assert.match(h.el("restore-engine").textContent, /outra versão do programa/);
-  assert.equal(hasClass(h, "btn-restore-open"), false);
-  const before = h.calls.length;
-  await h.el("btn-restore-open").emit("click");
-  await settle();
-  assert.ok(h.calls.slice(before).includes("/api/sessions/novo"));
-});
-
 test("F20: new screen text avoids technical vocabulary", async () => {
   const html = fs.readFileSync("fotolote/static/index.html", "utf8");
   const js = fs.readFileSync("fotolote/static/app.js", "utf8");
   const section = (html.split('id="origin-notice"')[1] || "").split("<!-- PASSO 2")[0];
-  const care = (html.split('id="care-details"')[1] || "").split("</details>")[0];
-  assert.ok(section.length > 100 && care.length > 100);
+  assert.ok(section.length > 100);
   const strings = (js.split("RELINK-UI-BEGIN")[1] || "").split("RELINK-UI-END")[0];
   assert.ok(strings.length > 500);
-  const visible = (section + care).replace(/<[^>]+>/g, " ") +
+  const visible = section.replace(/<[^>]+>/g, " ") +
     (strings.match(/["'`]([^"'`\n]{3,})["'`]/g) || []).filter((x) => !/^["'`]\/api|^["'`][a-z-]+["'`]$/.test(x)).join(" ");
   for (const word of [/adobe\s*rgb/i, /\bsrgb\b/i, /\bperfil\b/i, /\bjob\b/i, /\bbatch\b/i, /\bpreset\b/i, /\bjson\b/i, /\bhash\b/i, /\bcache\b/i, /manifesto/i, /\bapi\b/i])
     assert.doesNotMatch(visible, word);
-  assert.match(html, /Cuidar deste ensaio e do computador/);
 });
 
 /* F07: os cenários do painel antigo (sugestões, giro à mão, grupo) saíram com o fluxo; ver F26 no fim do arquivo. */
@@ -5886,7 +5732,7 @@ test("L05: shortcuts and help are up to date, nothing asks her to save the light
   for (const word of [/\(G\)/, /\(E\)/, /Enter/, /[Ss]etas/, /Shift/, /Ctrl/, /⌘/, /Dois cliques/]) assert.match(gridWords, word);
   assert.match(html, /id="btn-undo"[^>]*title="[^"]*Ctrl\+Z[^"]*⌘Z/);
   assert.doesNotMatch(js, /Ajuste salvo|guarde ou desfaça|Salve os ajustes|[Ss]alve (a|o) (luz|ajuste)/);
-  const light = html.split('id="sec-light"')[1].split("<!-- MODELOS-INICIO")[0] + html.split('id="step2-actions"')[1].split("</aside>")[0];
+  const light = html.split('id="sec-light"')[1].split("<!-- CROP-UI-BEGIN")[0] + html.split('id="step2-actions"')[1].split("</aside>")[0];
   assert.doesNotMatch(light.replace(/<[^>]+>/g, " "), /[Ss]alv/);
   assert.doesNotMatch(html + js, /Unir grupos|unir os grupos|btn-merge/i);
   const bar = html.split('id="selection-bar"')[1].split("</section>")[0];
@@ -5946,7 +5792,7 @@ const cssRule = (selector) => {
 };
 const EXPORT_SECTIONS = ["sec-export-types", "sec-export-sign", "sec-export-later"];
 const OLD_STEP1_IDS =
-  "folder-form folder-input-help folder-input btn-pick-folder btn-open-folder folder-pick-note session-summary-box sum-readable sum-groups sum-failures export-done-notice btn-export-view-result btn-go-step2 care-details care-summary btn-relink-open cache-text btn-cache-clear cache-confirm cache-confirm-text btn-cache-no btn-cache-yes cache-message archive-dest-input btn-archive-pick btn-archive-save archive-pick-note archive-message restore-file-input restore-folder-input btn-restore-pick btn-restore-start restore-pick-note restore-message restore-engine btn-restore-open btn-diagnostics diagnostics-note";
+  "folder-form folder-input-help folder-input btn-pick-folder btn-open-folder folder-pick-note session-summary-box sum-readable sum-groups sum-failures export-done-notice btn-export-view-result btn-go-step2";
 const OLD_STEP4_IDS =
   "exp-torecord exp-leftout export-empty-notice export-form export-dest-input btn-pick-export-dest export-pick-note export-dest-help export-dest-estimate export-extras export-extra-1 export-extra-1-dest btn-pick-extra-1 export-extra-1-note export-extra-1-type export-extra-1-help export-extra-1-print-row export-extra-1-print export-extra-1-warn export-extra-1-estimate btn-remove-extra-1 export-extra-2 export-extra-2-dest btn-pick-extra-2 export-extra-2-note export-extra-2-type export-extra-2-help export-extra-2-print-row export-extra-2-print export-extra-2-warn export-extra-2-estimate btn-remove-extra-2 export-extra-3 export-extra-3-dest btn-pick-extra-3 export-extra-3-note export-extra-3-type export-extra-3-help export-extra-3-print-row export-extra-3-print export-extra-3-warn export-extra-3-estimate btn-remove-extra-3 btn-add-dest export-profile-title btn-profile-pen btn-profile-banlek btn-profile-prova btn-profile-impressao export-profile-help export-print-row chk-print export-print-help export-creator-input export-copyright-input btn-export-check btn-export-start btn-export-queue export-queue-message export-start-hint export-estimate export-message export-progress-box export-progress-title export-progress export-progress-fill export-progress-text export-dest-list export-reason export-progress-actions btn-export-pause btn-export-resume btn-export-cancel export-cancel-confirm export-cancel-question btn-export-cancel-no btn-export-cancel-yes export-result export-failures";
 
@@ -6102,12 +5948,11 @@ test("Gravar: the summary says in words what will be recorded, what stays out an
   assert.equal(h.el("export-summary-out").textContent, "", "no total, no guess");
 });
 
-test("Fotos: the folder and the way forward come first, with the care area closed below them", () => {
+test("Fotos: the folder and the way forward come first", () => {
   const step = STEP1_HTML();
   assert.match(DELIVER_PAGE(), /<section[^>]*id="step-1"[^>]*class="[^"]*\bstart\b/);
-  assert.match(step, /<details[^>]*id="care-details"(?![^>]*\bopen\b)[^>]*>\s*<summary id="care-summary">Cuidar deste ensaio e do computador<\/summary>/);
-  const order = ["btn-pick-folder", "btn-open-folder", "btn-go-step2", "sum-readable", "care-details"].map((id) => step.indexOf(`id="${id}"`));
-  assert.deepEqual([...order].sort((a, b) => a - b), order, "choose the folder, go on, numbers, then the care area");
+  const order = ["btn-pick-folder", "btn-open-folder", "btn-go-step2", "sum-readable"].map((id) => step.indexOf(`id="${id}"`));
+  assert.deepEqual([...order].sort((a, b) => a - b), order, "choose the folder, go on, numbers");
   assert.match(step, /As fotos originais nunca são alteradas\./);
   assert.match(STEP4_HTML(), /As fotos originais nunca são alteradas\./);
   assert.match(STEP4_HTML(), /Nunca escolha a pasta das fotos originais\./);
@@ -9312,3 +9157,687 @@ test("F33-R10: after Usar esta pasta the list is read again; one orange button o
   assert.doesNotMatch(texts(h.el("library-list")), /precisa ser localizada/);
 });
 /* F33-END */
+
+/* F34-BEGIN: menu of the ensaio, copy of the adjustments, restore and settings */
+const PAGE34 = () => fs.readFileSync("fotolote/static/index.html", "utf8");
+const APP34 = () => fs.readFileSync("fotolote/static/app.js", "utf8");
+const part34 = (id, next) => (PAGE34().split(`id="${id}"`)[1] || "").split(next)[0];
+const click = async (h, id) => {
+  await h.el(id).emit("click");
+  await settle();
+  await settle();
+};
+const press34 = async (h, key, id, extra = {}) => {
+  const seen = { prevented: false };
+  for (const f of h.listeners.keydown || [])
+    f({ key, code: "", target: id ? h.el(id) : { tagName: "BODY" },
+      preventDefault() { seen.prevented = true; }, stopImmediatePropagation() {}, ...extra });
+  await settle();
+  return seen;
+};
+const focused = (h) => h.doc.activeElement && h.doc.activeElement.id;
+const okBody = (body, status = 200) => ({ status, body });
+const COPY = { em: "2026-12-21T14:32:00-03:00", arquivo: "ajustes-a.json",
+  pasta: "D:\\Cópias", mudou_depois: true };
+const INSPECT = { nome: "Casamento", criado_em: "2026-12-20T09:05:00-03:00", fotos: 318,
+  aviso_motor: "Esta cópia dos ajustes foi feita por outra versão do programa.",
+  aviso_escopo: "Esta cópia vale só para as 318 fotos escolhidas." };
+/* the program always sends a sentence while it checks, as fotolote/archive.py does */
+const WORKING34 = "Conferindo as fotos desta pasta.";
+const run34 = (estado, over = {}) => ({ estado, conferidas: 0, total: 10,
+  texto: estado === "conferindo" ? WORKING34 : "", resultado: null, sessao: null, ...over });
+async function careServer(h, handlers = {}) {
+  h.care(careApiFor({
+    "GET /archive": () => okBody({ copia: null }),
+    "GET /api/cache": () => okBody({ arquivos: 2, bytes: 5, texto: "As prévias ocupam 5 MB." }),
+    "GET /api/archive/restore": () => okBody(run34("nenhuma")),
+    ...handlers,
+  }));
+}
+async function copyOpen(h, handlers) {
+  await careServer(h, handlers);
+  await click(h, "btn-ensaio-menu");
+  await click(h, "btn-menu-copy");
+}
+async function restoreOpen(h, handlers, picks) {
+  await careServer(h, handlers);
+  if (picks) h.misc(async () => okBody({ caminho: picks }));
+  await click(h, "btn-restore-window");
+}
+const posts = (h, re) => h.careCalls.filter((c) => c.method === "POST" && re.test(c.path));
+
+test("F34: the care block left step 1 and each function has one place", () => {
+  const page = PAGE34();
+  assert.doesNotMatch(page, /care-details|care-summary|Cuidar deste ensaio/);
+  assert.doesNotMatch(page, /id="btn-relink-open"/);
+  const settings = part34("settings-window", "<!-- F34-SETTINGS-END");
+  for (const id of ["cache-text", "btn-cache-clear", "cache-confirm", "btn-cache-yes",
+    "btn-cache-no", "cache-message", "update-version", "chk-update-check", "btn-diagnostics",
+    "diagnostics-note", "btn-settings-close"])
+    assert.ok(settings.includes(`id="${id}"`), `${id} is not in the settings window`);
+  assert.match(settings, /Armazenamento/);
+  assert.match(settings, /Liberar espaço das prévias/);
+  assert.match(settings, /Procurar versão nova ao abrir/);
+  const top = page.split('id="app-top"')[1].split("</header>")[0];
+  assert.doesNotMatch(top, /Configurações/, "the top line stays in one row on a small screen");
+  const step = page.split('id="step-1"')[1].split("<!-- PASSO 2")[0];
+  for (const id of ["btn-settings", "btn-settings-form"])
+    assert.match(step, new RegExp(`id="${id}"[^>]*>\\s*Configurações\\s*<`));
+  for (const id of ["settings-window", "copy-window", "restore-window"])
+    assert.match(page, new RegExp(
+      `id="${id}"[^>]*role="dialog"[^>]*aria-modal="true"[^>]*aria-labelledby="`));
+});
+
+test("F34: the menu of the ensaio works by keyboard and Esc gives the focus back", async () => {
+  const h = harness();
+  await ready(h);
+  assert.match(PAGE34(), /id="btn-ensaio-menu"[^>]*aria-haspopup="menu"/);
+  assert.match(part34("ensaio-menu", "</div>"), /Criar cópia dos ajustes[\s\S]*Localizar pasta/);
+  await click(h, "btn-ensaio-menu");
+  assert.equal(hasClass(h, "ensaio-menu"), false);
+  assert.equal(h.el("btn-ensaio-menu").getAttribute("aria-expanded"), "true");
+  assert.equal(focused(h), "btn-menu-copy");
+  await press34(h, "ArrowDown", "btn-menu-copy");
+  assert.equal(focused(h), "btn-menu-find");
+  await press34(h, "ArrowDown", "btn-menu-find");
+  assert.equal(focused(h), "btn-menu-copy");
+  await press34(h, "End", "btn-menu-copy");
+  assert.equal(focused(h), "btn-menu-find");
+  await press34(h, "Escape", "btn-menu-find");
+  assert.equal(hasClass(h, "ensaio-menu"), true);
+  assert.equal(focused(h), "btn-ensaio-menu");
+  assert.equal(h.el("btn-ensaio-menu").getAttribute("aria-expanded"), "false");
+  await click(h, "btn-ensaio-menu");
+  const tab = await press34(h, "Tab", "btn-menu-copy");
+  assert.equal(tab.prevented, false);
+  assert.equal(hasClass(h, "ensaio-menu"), true);
+});
+
+test("F34: Localizar pasta opens the relink panel and returns to the menu", async () => {
+  const h = harness();
+  await ready(h);
+  await careServer(h);
+  await click(h, "btn-ensaio-menu");
+  await click(h, "btn-menu-find");
+  assert.equal(hasClass(h, "ensaio-menu"), true);
+  assert.equal(hasClass(h, "origin-notice"), false);
+  assert.equal(focused(h), "relink-input");
+  await click(h, "btn-relink-close");
+  assert.equal(focused(h), "btn-ensaio-menu");
+  assert.match(part34("origin-notice", "</section>"),
+    /Vamos conferir as fotos antes de religar os ajustes\./);
+});
+
+test("F34: the copy window explains itself, shows the last copy and later changes", async () => {
+  const h = harness();
+  await ready(h);
+  await copyOpen(h, { "GET /archive": () => okBody({ copia: COPY }) });
+  assert.equal(hasClass(h, "copy-window"), false);
+  const words = part34("copy-window", "<!-- F34-COPY-END").replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ");
+  assert.match(words, /Salva um arquivo com suas decisões até agora\. Guarde as fotos separadamente\./);
+  assert.match(words, /outro disco ou pen drive/);
+  assert.match(words, /se o disco estragar/);
+  assert.doesNotMatch(words, /backup|protegid/i);
+  const last = h.el("copy-last").textContent;
+  assert.match(last, /21\/12\/2026 às \d\d:\d\d/);
+  assert.match(last, /ajustes-a\.json/);
+  assert.ok(last.includes("D:\\Cópias"));
+  assert.match(h.el("copy-changed").textContent, /mudanças depois dessa cópia/);
+  await click(h, "btn-copy-close");
+  await copyOpen(h, {});
+  assert.match(h.el("copy-last").textContent, /Ainda não há cópia/);
+  assert.equal(h.el("copy-changed").textContent, "");
+});
+
+test("F34: a last copy that cannot be read is said with the words of the program", async () => {
+  const h = harness();
+  await ready(h);
+  const erro = "Não consegui ler a última cópia.";
+  await copyOpen(h, { "GET /archive": () => okBody({ erro }, 503) });
+  assert.equal(h.el("copy-last").textContent, erro);
+});
+
+test("F34: the copy is only asked for after the pending saving ends", async () => {
+  const gate = deferred();
+  const made = await openBench({
+    over: async (path) => (/autosave$/.test(path) ? gate.promise : null),
+  });
+  const { h } = made;
+  await careServer(h, { "POST /archive": () => okBody({ arquivo: "a.json", pasta: "E:\\x",
+    texto: "Criei a cópia.", copia: { ...COPY, mudou_depois: false } }) });
+  await move(h);
+  await click(h, "btn-ensaio-menu");
+  await click(h, "btn-menu-copy");
+  h.el("archive-dest-input").value = "E:\\x";
+  h.el("btn-archive-save").emit("click"); // it ends only after the saving
+  await settle();
+  assert.equal(posts(h, /archive$/).length, 0, "the adjustment is still on its way");
+  assert.match(h.el("archive-message").textContent, /Salvando/);
+  gate.resolve(saved(h, ISO(0, 15, 0)));
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(posts(h, /archive$/).length, 1);
+  assert.deepEqual(posts(h, /archive$/)[0].body, { pasta: "E:\\x" });
+});
+
+test("F34: when the saving failed no copy is made and the window says why", async () => {
+  const made = await openBench({
+    over: async (path) => (/autosave$/.test(path) ? NOT_SAVED : null),
+  });
+  const { h } = made;
+  await careServer(h, {});
+  await move(h);
+  await click(h, "btn-ensaio-menu");
+  await click(h, "btn-menu-copy");
+  h.el("archive-dest-input").value = "E:\\x";
+  await click(h, "btn-archive-save");
+  assert.equal(posts(h, /archive$/).length, 0);
+  assert.match(h.el("archive-message").textContent, /Não criei a cópia.*não (foi|foram) salv/);
+  assert.equal(hasClass(h, "copy-window"), false);
+  assert.equal(h.el("archive-dest-input").value, "E:\\x");
+});
+
+test("F34: a full disk keeps the window open with the destination filled", async () => {
+  const h = harness();
+  await ready(h);
+  const erro = "O disco escolhido está cheio. Nenhum arquivo foi criado.";
+  await copyOpen(h, { "POST /archive": () => okBody({ erro }, 400) });
+  h.el("archive-dest-input").value = "  ";
+  await click(h, "btn-archive-save");
+  assert.equal(posts(h, /archive$/).length, 0);
+  assert.match(h.el("archive-message").textContent, /pasta/);
+  h.el("archive-dest-input").value = "E:\\cheio";
+  await click(h, "btn-archive-save");
+  assert.equal(h.el("archive-message").textContent, erro);
+  assert.equal(h.el("app-main").inert, true, "the window is still the thing on screen");
+  assert.equal(hasClass(h, "copy-window"), false);
+  assert.equal(h.el("archive-dest-input").value, "E:\\cheio");
+  assert.equal(h.el("btn-archive-save").disabled, false);
+});
+
+test("F34: success comes only with the answer and keeps the reservation", async () => {
+  const h = harness();
+  await ready(h);
+  const gate = deferred();
+  await copyOpen(h, { "POST /archive": () => gate.promise });
+  h.el("archive-dest-input").value = "E:\\x";
+  h.el("btn-archive-save").emit("click"); // it ends only with the answer
+  await settle();
+  assert.match(h.el("archive-message").textContent, /Criando a cópia/);
+  assert.doesNotMatch(h.el("archive-message").textContent, /Criei|criada/);
+  const texto = "A cópia foi criada e conferida, mas não consegui anotar isso no programa.";
+  gate.resolve(okBody({ arquivo: "b.json", pasta: "E:\\x", texto, anotada: false,
+    copia: { ...COPY, arquivo: "b.json", pasta: "E:\\x", mudou_depois: false } }));
+  await settle();
+  await settle();
+  const said = h.el("archive-message").textContent;
+  assert.equal(said, texto, "file and folder are said once, in the last copy");
+  assert.match(h.el("copy-last").textContent, /b\.json\. Pasta: E:\\x/);
+  assert.match(h.el("copy-changed").textContent, /Nenhuma mudança depois/);
+});
+
+test("F34: cancelling the folder or the file window changes nothing", async () => {
+  const h = harness();
+  await ready(h);
+  await copyOpen(h, {});
+  h.misc(async () => okBody({ caminho: null, cancelado: true }));
+  h.el("archive-dest-input").value = "E:\\antes";
+  await click(h, "btn-archive-pick");
+  assert.equal(h.el("archive-dest-input").value, "E:\\antes");
+  await click(h, "btn-copy-close");
+  await restoreOpen(h, {});
+  h.el("restore-file-input").value = "";
+  await click(h, "btn-restore-file-pick");
+  assert.equal(h.el("restore-file-input").value, "");
+  assert.equal(posts(h, /inspect/).length, 0);
+  h.misc(async () => okBody({ indisponivel: true, texto: "Cole o caminho do arquivo." }));
+  await click(h, "btn-restore-file-pick");
+  assert.equal(h.el("restore-file-note").textContent, "Cole o caminho do arquivo.");
+});
+
+test("F34: the copy is read and shown with its warnings before Restaurar is offered", async () => {
+  const h = harness();
+  await ready(h);
+  await restoreOpen(h, { "POST /api/archive/inspect": () => okBody(INSPECT) }, "E:\\a.json");
+  assert.equal(h.el("btn-restore-start").disabled, true);
+  assert.equal(hasClass(h, "restore-folder-box"), true);
+  await click(h, "btn-restore-file-pick");
+  assert.deepEqual(posts(h, /inspect/)[0].body, { arquivo: "E:\\a.json" });
+  assert.equal(hasClass(h, "restore-info"), false);
+  const info = h.el("restore-info-text").textContent;
+  assert.match(info, /Casamento/);
+  assert.match(info, /20\/12\/2026/);
+  assert.match(info, /318 fotos/);
+  assert.equal(h.el("restore-engine").textContent, INSPECT.aviso_motor);
+  assert.equal(h.el("restore-scope").textContent, INSPECT.aviso_escopo);
+  assert.equal(h.el("btn-restore-start").disabled, false);
+  assert.match(part34("restore-window", "<!-- F34-RESTORE-END"),
+    /Um novo ensaio será criado sem substituir o atual\./);
+  h.el("restore-file-input").value = "E:\\outro.json";
+  await h.el("restore-file-input").emit("input");
+  assert.equal(h.el("btn-restore-start").disabled, true);
+  assert.equal(hasClass(h, "restore-info"), true);
+});
+
+test("F34: a refused file says why and offers nothing", async () => {
+  const h = harness();
+  await ready(h);
+  const erro = "Este arquivo não é uma cópia dos ajustes.";
+  await restoreOpen(h, { "POST /api/archive/inspect": () => okBody({ erro }, 400) });
+  h.el("restore-file-input").value = "E:\\foto.json";
+  await click(h, "btn-restore-read");
+  assert.equal(h.el("restore-message").textContent, erro);
+  assert.equal(hasClass(h, "restore-folder-box"), true);
+  assert.equal(h.el("btn-restore-start").disabled, true);
+  await click(h, "btn-restore-start");
+  assert.equal(posts(h, /restore$/).length, 0);
+});
+
+test("F34: restoring shows progress and opens the new ensaio the way Continuar does", async () => {
+  const made = await openBench({ items: [ensaio("s"), ensaio("novo", { nome: "Casamento" })] });
+  const { h, srv } = made;
+  let polls = 0;
+  await restoreOpen(h, {
+    "POST /api/archive/inspect": () => okBody(INSPECT),
+    "POST /api/archive/restore": () => okBody(run34("conferindo"), 202),
+    "GET /api/archive/restore": () => {
+      polls += 1;
+      if (polls === 1) return okBody(run34("nenhuma"));
+      if (polls === 2) return okBody(run34("conferindo", { conferidas: 4 }));
+      return okBody(run34("aplicada", { texto: "Encontrei 9 de 10 fotos.", sessao: "novo",
+        resultado: { texto: "Encontrei 9 de 10 fotos.", aviso_motor: null } }));
+    },
+  });
+  h.el("restore-file-input").value = "E:\\a.json";
+  await click(h, "btn-restore-read");
+  h.el("restore-folder-input").value = "";
+  await click(h, "btn-restore-start");
+  assert.equal(posts(h, /restore$/).length, 0, "the folder is still missing");
+  h.el("restore-folder-input").value = "E:\\fotos";
+  await click(h, "btn-restore-start");
+  assert.deepEqual(posts(h, /restore$/)[0].body, { arquivo: "E:\\a.json", pasta: "E:\\fotos" });
+  await h.tick();
+  assert.equal(h.el("restore-message").textContent, "Conferindo as fotos desta pasta. 4 de 10");
+  assert.equal(hasClass(h, "btn-restore-open"), true);
+  await h.tick();
+  assert.equal(h.el("restore-message").textContent, "Encontrei 9 de 10 fotos.");
+  assert.equal(hasClass(h, "btn-restore-open"), false);
+  assert.equal(hasClass(h, "btn-restore-start"), true, "one main button");
+  assert.equal(srv.of(/\/open$/).length, 0, "nothing opens by itself");
+  const before = srv.log.length;
+  await click(h, "btn-restore-open");
+  const after = srv.log.slice(before).filter((c) => !/library$/.test(c.path));
+  assert.equal(after[0].path, "/api/library/novo/open");
+  assert.equal(hasClass(h, "restore-window"), true);
+  assert.equal(h.el("session-name").textContent, "Casamento");
+});
+
+test("F34: a restore that fails leaves the open ensaio and the list as they were", async () => {
+  const made = await openBench();
+  const { h, srv } = made;
+  const texto = "Não consegui restaurar os ajustes. Nada mudou no ensaio atual.";
+  await restoreOpen(h, {
+    "POST /api/archive/inspect": () => okBody(INSPECT),
+    "POST /api/archive/restore": () => okBody(run34("falhou", { texto }), 202),
+  });
+  h.el("restore-file-input").value = "E:\\a.json";
+  await click(h, "btn-restore-read");
+  h.el("restore-folder-input").value = "E:\\fotos";
+  const lists = srv.of(/library$/).length;
+  await click(h, "btn-restore-start");
+  assert.equal(h.el("restore-message").textContent, texto);
+  assert.equal(hasClass(h, "btn-restore-open"), true);
+  assert.equal(h.el("session-name").textContent, "Ensaio s");
+  assert.equal(srv.of(/\/open$/).length, 0);
+  assert.equal(srv.of(/library$/).length, lists);
+  assert.equal(h.el("btn-restore-start").disabled, false);
+});
+
+test("F34: cancel is only said when the program cancelled", async () => {
+  const h = harness();
+  await ready(h);
+  let refuse = false;
+  const committing = "Já estou terminando de restaurar os ajustes. Aguarde um instante.";
+  await restoreOpen(h, {
+    "POST /api/archive/inspect": () => okBody(INSPECT),
+    "POST /api/archive/restore": () => okBody(run34("conferindo"), 202),
+    "POST /api/archive/restore/cancel": () => okBody(refuse
+      ? run34("conferindo", { texto: committing, conferidas: 10 })
+      : run34("cancelada", { texto: "Restauração cancelada. Nada mudou." })),
+  });
+  h.el("restore-file-input").value = "E:\\a.json";
+  await click(h, "btn-restore-read");
+  h.el("restore-folder-input").value = "E:\\fotos";
+  await click(h, "btn-restore-start");
+  assert.equal(hasClass(h, "btn-restore-cancel"), false);
+  await click(h, "btn-restore-cancel");
+  assert.equal(h.el("restore-message").textContent, "Restauração cancelada. Nada mudou.");
+  assert.equal(h.pendingTimers(), 0);
+  refuse = true;
+  await click(h, "btn-restore-start");
+  await click(h, "btn-restore-cancel");
+  assert.equal(h.el("restore-message").textContent, committing);
+  assert.doesNotMatch(h.el("restore-message").textContent, /cancel/i);
+  assert.equal(hasClass(h, "btn-restore-cancel"), true);
+  assert.equal(h.pendingTimers(), 1);
+});
+
+test("F34: preparing restarts the count with the sentence of the program, and can stop", async () => {
+  const h = harness();
+  await ready(h);
+  const preparing = "Preparando as fotos para o ensaio restaurado.";
+  let n = 0;
+  await restoreOpen(h, {
+    "POST /api/archive/inspect": () => okBody(INSPECT),
+    "POST /api/archive/restore": () => okBody(run34("conferindo", { conferidas: 9 }), 202),
+    "GET /api/archive/restore": () => okBody(n++ === 0
+      ? run34("nenhuma") : run34("conferindo", { texto: preparing, conferidas: 0 })),
+    "POST /api/archive/restore/cancel": () => okBody(
+      run34("cancelada", { texto: "Conferência cancelada. Nada foi alterado." })),
+  });
+  h.el("restore-file-input").value = "E:\\a.json";
+  await click(h, "btn-restore-read");
+  h.el("restore-folder-input").value = "E:\\fotos";
+  await click(h, "btn-restore-start");
+  await h.tick();
+  assert.equal(h.el("restore-message").textContent, preparing + " 0 de 10");
+  assert.equal(h.el("restore-bar").getAttribute("aria-valuenow"), "0");
+  assert.equal(hasClass(h, "btn-restore-cancel"), false);
+  await click(h, "btn-restore-cancel");
+  assert.match(h.el("restore-message").textContent, /cancelada/);
+});
+
+test("F34: reloading in the middle finds the restore again", async () => {
+  let polls = 0;
+  const h = harness({
+    extra: async (path) => {
+      if (path !== "/api/archive/restore") return null;
+      polls += 1;
+      return okBody(run34("conferindo", { conferidas: polls }));
+    },
+  });
+  await settle();
+  await settle();
+  assert.equal(hasClass(h, "restore-window"), false);
+  assert.equal(h.el("restore-message").textContent, "Conferindo as fotos desta pasta. 1 de 10");
+  assert.equal(h.pendingTimers(), 1);
+  await h.tick();
+  assert.equal(h.el("restore-message").textContent, "Conferindo as fotos desta pasta. 2 de 10");
+});
+
+test("F34: settings measure the previews and never show unknown as zero", async () => {
+  const h = harness();
+  await ready(h);
+  await careServer(h, { "GET /api/cache": () => okBody({ arquivos: null, bytes: null,
+    texto: "Não consegui medir o espaço das prévias agora." }) });
+  assert.equal(h.careCalls.filter((c) => /cache/.test(c.path)).length, 0);
+  await click(h, "btn-settings");
+  assert.equal(hasClass(h, "settings-window"), false);
+  assert.match(h.el("cache-text").textContent, /[Tt]amanho desconhecido/);
+  assert.match(h.el("cache-text").textContent, /Não consegui medir/);
+  assert.doesNotMatch(h.el("cache-text").textContent, /\b0\b/);
+});
+
+test("F34: freeing space confirms, shows what stayed in use and measures again", async () => {
+  const h = harness();
+  await ready(h);
+  let used = "As prévias ocupam 178 MB neste computador.";
+  const done = "Liberei 170 MB. 1 prévia não pôde ser removida (8 MB), talvez por estar em uso.";
+  await careServer(h, {
+    "GET /api/cache": () => okBody({ arquivos: 9, bytes: 9, texto: used }),
+    "POST /api/cache/clear": () => {
+      used = "As prévias ocupam 8 MB neste computador.";
+      return okBody({ arquivos_removidos: 8, nao_removidos: 1, texto: done });
+    },
+  });
+  await click(h, "btn-settings");
+  await click(h, "btn-cache-clear");
+  assert.equal(posts(h, /cache/).length, 0);
+  assert.equal(hasClass(h, "cache-confirm"), false);
+  assert.equal(hasClass(h, "btn-cache-clear"), true, "one orange button");
+  assert.equal(focused(h), "btn-cache-no");
+  await click(h, "btn-cache-no");
+  assert.equal(focused(h), "btn-cache-clear");
+  await click(h, "btn-cache-clear");
+  await click(h, "btn-cache-yes");
+  assert.equal(h.el("cache-message").textContent, done);
+  assert.equal(h.el("cache-text").textContent, used);
+});
+
+test("F34: a busy program refuses the cleaning with its own words", async () => {
+  const h = harness();
+  await ready(h);
+  const erro = "Há uma gravação em andamento. Espere terminar.";
+  await careServer(h, { "POST /api/cache/clear": () => okBody({ erro }, 400) });
+  await click(h, "btn-settings");
+  await click(h, "btn-cache-clear");
+  await click(h, "btn-cache-yes");
+  assert.equal(h.el("cache-message").textContent, erro);
+});
+
+const WINDOWS34 = [
+  ["settings-window", "btn-settings", null, "btn-settings-close"],
+  ["settings-window", "btn-settings-form", null, "btn-settings-close"],
+  ["copy-window", "btn-ensaio-menu", "btn-menu-copy", "btn-copy-close"],
+  ["restore-window", "btn-restore-window", null, "btn-restore-close"],
+  ["restore-window", "btn-restore-window-form", null, "btn-restore-close"],
+];
+test("F34: each window keeps the focus, closes with Esc and gives the focus back", async () => {
+  for (const [win, opener, item, close] of WINDOWS34) {
+    const h = harness();
+    await ready(h);
+    await careServer(h);
+    await click(h, opener);
+    if (item) await click(h, item);
+    assert.equal(hasClass(h, win), false, win);
+    assert.equal(h.el("app-main").inert, true, "the page behind is off");
+    assert.equal(h.el("app-top").inert, true);
+    const first = focused(h);
+    assert.ok(first, `${win} takes the focus`);
+    const seen = [];
+    for (let i = 0; i < 12; i++) {
+      const tab = await press34(h, "Tab", focused(h));
+      assert.equal(tab.prevented, true, "Tab never leaves the window");
+      seen.push(focused(h));
+    }
+    assert.ok(seen.includes(close) && seen.includes(first), `${win}: ${seen}`);
+    await press34(h, "Escape", focused(h));
+    assert.equal(hasClass(h, win), true, win);
+    assert.equal(h.el("app-main").inert, false);
+    assert.equal(focused(h), opener);
+  }
+});
+
+test("F34: the shortcuts of the editor do nothing with a window or the menu open", async () => {
+  for (const opener of ["btn-settings", "btn-ensaio-menu"]) {
+    const { h, srv } = await openBench();
+    await careServer(h);
+    await click(h, opener);
+    assert.equal(hasClass(h, opener === "btn-settings" ? "settings-window" : "ensaio-menu"),
+      false);
+    const before = h.calls.length;
+    const panels = () => ["step-1", "step-2", "overview", "crop-controls"]
+      .map((id) => hasClass(h, id)).join();
+    const was = panels();
+    for (const key of ["x", "g", "r", "e", "ArrowRight", "ArrowLeft", " "]) await press34(h, key);
+    await press34(h, "z", null, { ctrlKey: true });
+    assert.equal(h.calls.length, before, opener);
+    assert.equal(srv.of(/left-out|undo/).length, 0);
+    assert.equal(panels(), was);
+  }
+});
+
+test("F34: the old words left the screen and the new windows speak plainly", () => {
+  const page = PAGE34();
+  const app = APP34();
+  for (const old of ["Guardar as decisões", "Guardando as decisões", "Trazer decisões",
+    "Ensaio trazido", "ensaio trazido", ">Trazer<", "arquivo de decisões", "Arquivo de decisões",
+    "Mostrar onde", "Mostre onde a pasta", "onde a pasta das fotos está."])
+    assert.ok(!page.includes(old) && !app.includes(old), `old words still there: ${old}`);
+  const html = ["origin-notice", "settings-window", "copy-window", "restore-window"]
+    .map((id) => part34(id, id === "origin-notice" ? "</section>" : "-END -->")).join(" ");
+  const code = app.split("/* F34-BEGIN").slice(1).map((p) => p.split("/* F34-END")[0]).join(" ");
+  assert.ok(html.length > 500 && code.length > 500);
+  const visible = html.replace(/<[^>]+>/g, " ") + (code.match(/"[^"\n]{3,}"/g) || [])
+    .filter((x) => !/^"\/api|^"[a-z0-9-]+"$/.test(x)).join(" ");
+  for (const word of [/backup/i, /\bjson\b/i, /\bcache\b/i, /\bhash\b/i, /\bapi\b/i, /manifesto/i])
+    assert.doesNotMatch(visible, word);
+});
+/* review repairs */
+const DONE34 = () => run34("aplicada", { texto: "Encontrei 9.", sessao: "novo",
+  resultado: { texto: "Encontrei 9.", aviso_motor: INSPECT.aviso_motor } });
+async function restored(server = {}) {
+  const made = await openBench({ items: [ensaio("s"), ensaio("novo")], ...server });
+  let applied = false;
+  await restoreOpen(made.h, {
+    "POST /api/archive/inspect": () => okBody(INSPECT),
+    "POST /api/archive/restore": () => {
+      applied = true;
+      return okBody(DONE34(), 202);
+    },
+    "GET /api/archive/restore": () => okBody(applied ? DONE34() : run34("nenhuma")),
+  });
+  made.h.el("restore-file-input").value = "E:\\a.json";
+  await click(made.h, "btn-restore-read");
+  made.h.el("restore-folder-input").value = "E:\\fotos";
+  await click(made.h, "btn-restore-start");
+  return made;
+}
+const offersOpen = (h, why) => {
+  assert.equal(hasClass(h, "btn-restore-open"), false, why);
+  assert.equal(hasClass(h, "btn-restore-start"), true, why + ": no second restore");
+};
+
+test("F34-R1: a failed or abandoned opening keeps the restored ensaio on offer", async () => {
+  const failed = await restored({ open: () => okBody({ erro: "Não consegui abrir." }, 500) });
+  await click(failed.h, "btn-restore-open");
+  await click(failed.h, "btn-restore-window");
+  offersOpen(failed.h, "the opening failed");
+
+  const stay = await restored({
+    over: async (path) => (/autosave$/.test(path) ? NOT_SAVED : null),
+  });
+  await click(stay.h, "btn-restore-close");
+  await move(stay.h);
+  await click(stay.h, "btn-restore-window");
+  await click(stay.h, "btn-restore-open");
+  assert.equal(hasClass(stay.h, "switch-warning"), false);
+  await click(stay.h, "btn-switch-stay");
+  await click(stay.h, "btn-restore-window");
+  offersOpen(stay.h, "she stayed");
+});
+
+test("F34-R1: once the restored ensaio is on screen the window starts clean", async () => {
+  const { h } = await restored();
+  await click(h, "btn-restore-open");
+  await click(h, "btn-restore-window");
+  assert.equal(hasClass(h, "btn-restore-open"), true);
+  assert.equal(h.el("restore-file-input").value, "");
+  assert.equal(h.el("restore-folder-input").value, "");
+  assert.equal(hasClass(h, "restore-info"), true);
+  assert.equal(h.el("restore-message").textContent, "");
+});
+
+test("F34-R2: an adjustment refused before the copy means no copy, and the reason", async () => {
+  for (const status of [409, 404]) {
+    const made = await openBench({
+      over: async (path) => (/autosave$/.test(path)
+        ? { status, body: { erro: "Esta foto mudou em outro lugar." } } : null),
+    });
+    const { h } = made;
+    await careServer(h, { "POST /archive": () => okBody({ texto: "Criei.", copia: COPY }) });
+    h.el("ctrl-exposure").value = "1.5";
+    await h.el("ctrl-exposure").emit("input");
+    await click(h, "btn-ensaio-menu");
+    await click(h, "btn-menu-copy");
+    h.el("archive-dest-input").value = "E:\\x";
+    await click(h, "btn-archive-save");
+    assert.equal(posts(h, /archive$/).length, 0, String(status));
+    assert.match(h.el("archive-message").textContent,
+      /Não criei a cópia: uma foto mudou em outro lugar/);
+    await click(h, "btn-archive-save");
+    assert.equal(posts(h, /archive$/).length, 1, "asked again, after being told");
+  }
+});
+
+test("F34-R3: the finished restore can give way to another copy", async () => {
+  const { h } = await restored();
+  assert.equal(hasClass(h, "btn-restore-again"), false);
+  await click(h, "btn-restore-again");
+  assert.equal(h.el("restore-file-input").value, "");
+  assert.equal(h.el("restore-folder-input").value, "");
+  assert.equal(h.el("restore-message").textContent, "");
+  assert.equal(hasClass(h, "btn-restore-open"), true);
+  assert.equal(hasClass(h, "btn-restore-again"), true);
+  assert.equal(focused(h), "restore-file-input");
+  await click(h, "btn-restore-close");
+  await click(h, "btn-restore-window");
+  assert.equal(hasClass(h, "btn-restore-open"), true, "she already left that result");
+  assert.match(part34("restore-window", "<!-- F34-RESTORE-END"),
+    /id="btn-restore-again"[^>]*class="btn btn-secondary[^>]*>Restaurar outra cópia</);
+});
+
+test("F34-R3: after a reload the result comes with what it is about", async () => {
+  const h = harness();
+  await ready(h);
+  await careServer(h, { "GET /api/archive/restore": () => okBody(DONE34()) });
+  await click(h, "btn-restore-window");
+  offersOpen(h, "not opened yet");
+  assert.equal(h.el("restore-info-text").textContent,
+    "A última restauração criou um ensaio novo, que ainda não foi aberto.");
+  assert.equal(hasClass(h, "restore-info-text"), false);
+  assert.equal(h.el("restore-engine").textContent, INSPECT.aviso_motor);
+});
+
+test("F34-R4: the focus survives the folder window and the end of the restore", async () => {
+  const h = harness();
+  await ready(h);
+  const lose = async () => {
+    h.doc.activeElement = null; // the browser drops it when the button goes grey
+    return okBody({ caminho: null, cancelado: true });
+  };
+  await copyOpen(h, {});
+  h.misc(lose);
+  await click(h, "btn-archive-pick");
+  assert.equal(focused(h), "btn-archive-pick");
+  await click(h, "btn-copy-close");
+  await restoreOpen(h, {
+    "POST /api/archive/inspect": () => okBody(INSPECT),
+    "POST /api/archive/restore": () => okBody(run34("conferindo"), 202),
+    "GET /api/archive/restore": () => okBody(
+      h.el("restore-folder-input").value === "E:\\fotos" ? DONE34() : run34("nenhuma")),
+  });
+  h.el("restore-file-input").value = "E:\\a.json";
+  await click(h, "btn-restore-read");
+  await click(h, "btn-restore-pick");
+  assert.equal(focused(h), "btn-restore-pick");
+  h.el("restore-folder-input").value = "E:\\fotos";
+  h.el("btn-restore-start").focus(); // as a click or Tab leaves it
+  await click(h, "btn-restore-start");
+  assert.equal(focused(h), "btn-restore-cancel", "the start button is grey while it checks");
+  await h.tick();
+  assert.equal(focused(h), "btn-restore-open");
+});
+
+test("F34-R5: the warnings are announced and describe the Restaurar button", () => {
+  const part = part34("restore-window", "<!-- F34-RESTORE-END");
+  for (const id of ["restore-engine", "restore-scope"])
+    assert.match(part, new RegExp(`id="${id}"[^>]*role="status"`));
+  assert.match(part,
+    /id="btn-restore-start"[^>]*aria-describedby="restore-engine restore-scope"/);
+});
+
+test("F34-R6: a long name shrinks with dots instead of breaking the top line", async () => {
+  const css = fs.readFileSync("fotolote/static/styles.css", "utf8");
+  const box = css.split("F34-BEGIN: menu of the ensaio")[1].split(".save-box {")[1].split("}")[0];
+  assert.match(box, /flex:\s*1 1 \d+px/);
+  assert.match(box, /min-width:\s*0/);
+  assert.match(box, /grid-template-columns:\s*minmax\(0, max-content\) auto auto/);
+  assert.match(css, /#restore-info \{[^}]*overflow-wrap:\s*anywhere/);
+  const long = "N".repeat(79);
+  const { h } = await openBench({ items: [ensaio("s", { nome: long })] });
+  assert.equal(h.el("session-name").getAttribute("title"), long);
+});
+/* F34-END */

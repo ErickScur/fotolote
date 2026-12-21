@@ -5,13 +5,16 @@ Everything here only reads the photo folders. The photo folder of a session chan
 Logs carry counts, never paths or names.
 """
 
+import errno
 import hashlib
 import json
 import os
+import secrets
 import threading
+import unicodedata
 from pathlib import Path
 
-from . import alerts, applog
+from . import alerts, applog, opening
 from .inventory import linked
 from .preview import validate_outside_source
 
@@ -343,16 +346,23 @@ MAX_PHOTOS = 200_000
 MAX_GROUPS = 100_000
 MAX_DISMISSED = 64  # dismissed alert names accepted per photo
 DISMISSABLE = tuple(a for a in alerts.NOMINAL_ALERTS if a != alerts.ALERT_READ_FAILURE)
-NOT_AN_ARCHIVE_TEXT = "Este arquivo não é uma cópia de decisões guardada por este programa."
+NOT_AN_ARCHIVE_TEXT = "Este arquivo não é uma cópia dos ajustes feita por este programa."
 OTHER_VERSION_TEXT = (
-    "Este arquivo foi guardado por outra versão do programa e não pode ser lido aqui."
+    "Esta cópia dos ajustes foi feita por outra versão do programa e não pode ser lida aqui."
 )
-TOO_BIG_TEXT = "Este arquivo é grande demais para ser uma cópia de decisões."
-SAVED_TEXT = "Guardei as decisões deste ensaio. As fotos não foram copiadas."
+TOO_BIG_TEXT = "Este arquivo é grande demais para ser uma cópia dos ajustes."
+SAVED_TEXT = "Criei a cópia dos ajustes deste ensaio. As fotos não foram copiadas."
 ENGINE_WARNING = (
-    "Estas decisões foram salvas por outra versão do programa. "
+    "Esta cópia dos ajustes foi feita por outra versão do programa. "
     "O resultado pode ficar um pouco diferente."
 )
+# F34-BEGIN: nothing is called done before the file was read back
+NOT_CREATED_TEXT = "Nenhum arquivo foi criado."
+LEFTOVER_TEXT = "Ficou um arquivo incompleto nessa pasta: {}. Pode apagá-lo."
+COPY_FULL_TEXT = "Não há espaço livre nessa pasta para a cópia dos ajustes. Libere espaço."
+COPY_FAILED_TEXT = "Não consegui criar a cópia dos ajustes nessa pasta. Confira a pasta."
+COPY_DAMAGED_TEXT = "A cópia dos ajustes não passou na conferência depois de gravada."
+# F34-END
 CONTROL_KEYS = {
     "geometry",
     "exposure_ev",
@@ -374,41 +384,136 @@ def _safe_name(name):
     return cleaned.strip(" ._")[:60] or "ensaio"
 
 
-def _write_new(directory, stem, data):
-    """Create `stem.json` exclusively (never overwriting); add a counter on a name clash."""
+# F34-BEGIN
+_NEW_FILE = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+
+
+class CopyFailed(ValueError):
+    """The copy was not made; the message is plain Portuguese for the user."""
+
+
+def _verify_written(target, data):
+    """Read the file back from disk: same bytes, and an archive this program accepts."""
+    try:
+        read_document(target)
+        same = target.read_bytes() == data
+    except (OSError, ValueError):
+        same = False
+    if not same:
+        raise CopyFailed(COPY_DAMAGED_TEXT)
+
+
+def _failure(failure, tmp, removed):
+    if isinstance(failure, CopyFailed):
+        text = str(failure)
+    else:
+        full = getattr(failure, "errno", None) == errno.ENOSPC
+        text = COPY_FULL_TEXT if full else COPY_FAILED_TEXT
+    leftover = getattr(failure, "leftover", None) or (None if removed else tmp.name)
+    after = LEFTOVER_TEXT.format(leftover) if leftover else NOT_CREATED_TEXT
+    return CopyFailed(f"{text} {after}")
+
+
+def _promote_new(tmp, directory, stem):
+    """Give the finished temporary a free name, the way the export does (no hard links)."""
+    from . import export
+
     for attempt in range(1, 1000):
         name = f"{stem}.json" if attempt == 1 else f"{stem}-{attempt}.json"
-        target = directory / name
+        final = directory / name
         try:
-            descriptor = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            descriptor = os.open(final, _NEW_FILE, 0o600)  # reserves the name, empty
         except FileExistsError:
             continue
+        try:
+            own = export._ident(os.fstat(descriptor))
+        finally:
+            os.close(descriptor)
+        if not export._is_our_reservation(final, own):  # someone else's by now
+            continue
+        try:
+            export._promote(tmp, final)
+        except BaseException as failure:
+            removed = export._remove_own_reservation(final, own)
+            if not isinstance(failure, export._ItemFailure | export._JobPause):
+                raise
+            refused = CopyFailed(COPY_FAILED_TEXT)
+            refused.leftover = None if removed else final.name
+            raise refused from None
+        return final
+    raise CopyFailed(COPY_FAILED_TEXT)
+
+
+def _write_new(directory, stem, data, verify=None):
+    """Create `stem.json` without ever overwriting; add a counter on a name clash.
+
+    Written under a temporary name, synced and, with `verify`, read back before it gets the
+    final name. Any failure removes only what this call created.
+    """
+    from . import export
+
+    tmp = directory / f".fotolote-copia-{secrets.token_hex(8)}.part"
+    try:
+        descriptor = os.open(tmp, _NEW_FILE, 0o600)
+    except OSError as failure:
+        raise _failure(failure, tmp, True) from None
+    try:
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(data)
-        return target
-    raise ValueError("Não foi possível criar o arquivo de decisões.")
+            stream.flush()
+            os.fsync(stream.fileno())
+        if verify:
+            verify(tmp, data)
+        return _promote_new(tmp, directory, stem)
+    except (OSError, CopyFailed) as failure:
+        raise _failure(failure, tmp, export._unlink_quietly(tmp)) from None
+    except BaseException:
+        export._unlink_quietly(tmp)
+        raise
+
+
+# F34-END
+
+
+# F34-BEGIN: only the photo folder itself and what is inside it are refused
+def _inside(path, folder):
+    """True when `path` is `folder` or lies in it, however it is written; True if unsure."""
+    try:
+        target, root = path.resolve(strict=True), folder.resolve(strict=True)
+        if Path(os.path.normcase(target)).is_relative_to(os.path.normcase(root)):
+            return True
+        return any(os.path.samefile(part, root) for part in (target, *target.parents))
+    except OSError:
+        return True
+
+
+# F34-END
 
 
 def _check_destination(rev, folder):
     path = Path(os.path.expanduser(str(folder)))
     if not path.is_absolute() or not path.is_dir() or linked(path):
-        raise ValueError("Escolha uma pasta que já exista para guardar as decisões.")
+        raise ValueError("Escolha uma pasta que já exista para a cópia dos ajustes.")
     source_dir, _, _ = rev.decisions_snapshot()
-    if source_dir.is_dir():
-        try:
-            validate_outside_source(path, source_dir)
-        except (ValueError, OSError):
-            raise ValueError("Guarde as decisões fora da pasta das fotos originais.") from None
+    if ".." in path.parts or (source_dir.is_dir() and _inside(path, source_dir)):
+        raise ValueError("Crie a cópia dos ajustes fora da pasta das fotos originais.")
     return path
 
 
 def build_document(rev):
+    return _build(rev)[0]
+
+
+def _build(rev):
     """The decisions of a session as a plain dict: no absolute paths, no complete EXIF."""
     from datetime import datetime
 
     from . import export
 
-    source_dir, groups, rows = rev.decisions_snapshot()
+    with rev.consistent_read():  # F34: decisions, scope and counter of the same instant
+        source_dir, groups, rows = rev.decisions_snapshot()
+        scope = rev.source_scope()
+        changes = rev.saved_info()["mudancas"]
     order = {g["id"]: g["position"] for g in groups}
     rows.sort(key=lambda r: (order.get(r["group_id"], 10**9), r["position"], r["rel_path"]))
     index_of = {r["id"]: i for i, r in enumerate(rows)}
@@ -440,8 +545,8 @@ def build_document(rev):
                 },
             }
         )
-    return {
-        "escopo": rev.source_scope(),
+    document = {
+        "escopo": scope,
         "esquema": SCHEMA_NAME,
         "versao": SCHEMA_VERSION,
         "criado_em": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -453,21 +558,27 @@ def build_document(rev):
             for g in groups
         ],
     }
+    return document, changes
 
 
 def export_archive(rev, folder):
     """Write the decisions of `rev` as a JSON file in `folder`; the photos are not copied."""
+    return create_copy(rev, folder)[0]
+
+
+def create_copy(rev, folder):
+    """(verified file, change counter of the decisions written in it)."""
     from datetime import datetime
 
     destination = _check_destination(rev, folder)
-    document = build_document(rev)
-    stem = "fotolote-decisoes-{}-{}".format(
+    document, changes = _build(rev)
+    stem = "fotolote-ajustes-{}-{}".format(
         _safe_name(document["ensaio"]["nome"]), datetime.now().strftime("%Y%m%d-%H%M%S")
     )
     data = json.dumps(document, ensure_ascii=False, indent=1, allow_nan=False).encode("utf-8")
-    target = _write_new(destination, stem, data)
+    target = _write_new(destination, stem, data, _verify_written)
     applog.log_event("decisoes_guardadas", fotos=len(document["fotos"]))
-    return target
+    return target, changes
 
 
 def _number(value, low, high, label):
@@ -507,15 +618,26 @@ def _strict_controls(raw):
             raise ValueError(NOT_AN_ARCHIVE_TEXT)
         for gain in gains:
             _number(gain, 0.25, 4.0, NOT_AN_ARCHIVE_TEXT)
-        if "mode" in wb and not isinstance(wb["mode"], str):
-            raise ValueError(NOT_AN_ARCHIVE_TEXT)
+        if "mode" in wb:
+            if not isinstance(wb["mode"], str):
+                raise ValueError(NOT_AN_ARCHIVE_TEXT)
+            raw = {**raw, "wb": {**wb, "mode": _clean_text(wb["mode"])}}
     return tone.normalize_controls(raw)
+
+
+def _clean_text(value):
+    """Text from the file without control characters or broken (surrogate) ones."""
+    return "".join(c for c in value if unicodedata.category(c) not in ("Cc", "Cs"))
 
 
 def _safe_rel(value):
     if not isinstance(value, str) or not value or len(value) > 1024:
         raise ValueError(NOT_AN_ARCHIVE_TEXT)
-    if any(ord(c) < 32 for c in value) or value.startswith(("/", "\\")) or ":" in value[:2]:
+    if (
+        any(ord(c) < 32 or unicodedata.category(c) == "Cs" for c in value)
+        or value.startswith(("/", "\\"))
+        or ":" in value[:2]
+    ):
         raise ValueError(NOT_AN_ARCHIVE_TEXT)
     parts = value.replace("\\", "/").split("/")
     if any(p in {"", ".", ".."} for p in parts):
@@ -528,7 +650,7 @@ def _text(value, limit, *, optional=False):
         return None
     if not isinstance(value, str) or len(value) > limit:
         raise ValueError(NOT_AN_ARCHIVE_TEXT)
-    return value
+    return _clean_text(value)
 
 
 def validate_document(document):
@@ -619,8 +741,64 @@ def validate_document(document):
         if len(names) != len(set(names)) or any(p["rel_path"] not in names for p in photos):
             raise ValueError(NOT_AN_ARCHIVE_TEXT)
         scope = {"modo": scope["modo"], "membros": names}
-    return {"motor": engine, "fotos": photos, "grupos": groups, "escopo": scope}
+    return {
+        "motor": engine,
+        "fotos": photos,
+        "grupos": groups,
+        "escopo": scope,
+        "nome": _shown_name(document.get("ensaio")),
+        "criado_em": _shown_date(document.get("criado_em")),
+    }
     # F32-END
+
+
+# F34-BEGIN: what she is told before restoring
+def _shown_name(raw):
+    """The folder name written in the copy, never a path; None when there is none."""
+    name = raw.get("nome") if isinstance(raw, dict) else None
+    if not isinstance(name, str):
+        return None
+    name = _clean_text(name.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1])
+    return name[:200] or None
+
+
+def _shown_date(raw):
+    from datetime import datetime
+
+    try:
+        return datetime.fromisoformat(raw).isoformat(timespec="seconds")
+    except (TypeError, ValueError):
+        return None
+
+
+def engine_warning(document):
+    from . import export
+
+    return None if document["motor"] == export.ENGINE_VERSION else ENGINE_WARNING
+
+
+def scope_warning(document):
+    """None unless the session was made of chosen photos, not of the whole folder."""
+    if document["escopo"]["modo"] != "arquivos":
+        return None
+    count = len(document["escopo"]["membros"])
+    chosen = _plural(count, "a foto escolhida", f"as {count_text(count)} fotos escolhidas")
+    return f"Esta cópia vale só para {chosen}, não para a pasta inteira."
+
+
+def inspect_archive(path):
+    """Read and validate a copy; creates nothing."""
+    document = read_document(path)
+    return {
+        "nome": document["nome"],
+        "criado_em": document["criado_em"],
+        "fotos": len(document["fotos"]),
+        "aviso_motor": engine_warning(document),
+        "aviso_escopo": scope_warning(document),
+    }
+
+
+# F34-END
 
 
 def read_document(path):
@@ -641,13 +819,14 @@ def read_document(path):
         decoded = json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError):
         raise ValueError(NOT_AN_ARCHIVE_TEXT) from None
-    return validate_document(decoded)
+    try:
+        return validate_document(decoded)
+    except (TypeError, AttributeError, KeyError, OverflowError, RecursionError):
+        raise ValueError(NOT_AN_ARCHIVE_TEXT) from None
 
 
 def plan_restore(document, folder, *, on_progress=None, should_stop=None):
     """Match the archived photos to files of identical content under `folder`."""
-    from . import export
-
     by_hash, by_path, _ = _scan(Path(folder), on_progress, should_stop)
     used, mapping, changed = set(), {}, 0
     for index, photo in enumerate(document["fotos"]):
@@ -660,14 +839,13 @@ def plan_restore(document, folder, *, on_progress=None, should_stop=None):
             changed += 1
     found, total = len(mapping), len(document["fotos"])
     missing = total - found
-    same_engine = document["motor"] == export.ENGINE_VERSION
     return {
         "encontradas": found,
         "faltando": missing,
         "alteradas": changed,
         "exata": total > 0 and missing == 0,
         "texto": relink_text(found, missing, changed, total),
-        "aviso_motor": None if same_engine else ENGINE_WARNING,
+        "aviso_motor": engine_warning(document),
         "mapa": mapping,
     }
 
@@ -714,19 +892,28 @@ def apply_restore(rev, document, plan, new_paths):
         new_paths.get(i, p["rel_path"]): p["sha256"] for i, p in enumerate(document["fotos"])
     }
     rev.restore_overlay(
-        {"groups": groups, "photos": photos}, approvals=plan["aviso_motor"] is None, pending=pending
+        {"groups": groups, "photos": photos},
+        approvals=plan["aviso_motor"] is None,
+        pending=pending,
+        complete=True,  # F34: it enters the list in the same transaction as the decisions
     )
     return len(new_paths) - len(photos)
 
 
-COMMITTING_TEXT = "Já estou terminando de trazer as decisões. Aguarde um instante."
+PREPARING_TEXT = "Preparando as fotos para o ensaio restaurado."
+COMMITTING_TEXT = "Já estou terminando de restaurar os ajustes. Aguarde um instante."
 
 
 class RestoreManager:
-    """Reads an archive and creates a new session with the decisions, in the background."""
+    """Reads an archive and creates a new session with the decisions, in the background.
 
-    def __init__(self, create_session, cache_dir=None):
+    `create_session` must create it incomplete (hidden); `publish` receives it only once the
+    decisions are in, and never makes it the open one.
+    """
+
+    def __init__(self, create_session, cache_dir=None, publish=None):
         self._create = create_session
+        self._publish = publish
         self._lock = threading.RLock()
         self._run = None
         self._cache_dir = None if cache_dir is None else Path(cache_dir)
@@ -778,11 +965,25 @@ class RestoreManager:
             run.thread.start()
         return self.status()
 
+    def _preparing(self, run, total):
+        """Progress of the creation: half reading, half editing; never goes back."""
+        parts = {"lendo": 0.0, "editando": 0.0}
+
+        def report(stage, done, count, _name=None):
+            if stage in parts and count:
+                parts[stage] = done / count
+                with self._lock:
+                    if not run.stop.is_set():
+                        run.done = max(run.done, int(total * sum(parts.values()) / 2))
+
+        return report
+
     def _work(self, run, document):
         def update(done, total):
             with self._lock:
                 run.done, run.total = done, total
 
+        rev = None
         try:
             plan = plan_restore(
                 document, run.folder, on_progress=update, should_stop=run.stop.is_set
@@ -804,9 +1005,19 @@ class RestoreManager:
                         "Confira os nomes e tente novamente. Nenhuma sessão foi criada."
                     )
                     return
-                run.committing = True  # from here the new session is being written
+                run.text, run.done, run.total = PREPARING_TEXT, 0, len(frozen)
+            rev = self._create(  # the long part: hidden, so it can be cancelled
+                run.folder,
+                members=frozen,
+                mode=document["escopo"]["modo"],
+                incomplete=True,
+                progress=self._preparing(run, len(frozen)),
+                cancel=run.stop,
+            )
+            with self._lock:
+                opening.stop_if(run.stop)
+                run.committing = True  # from here the decisions are being written
                 run.text = COMMITTING_TEXT
-            rev = self._create(run.folder, members=frozen, mode=document["escopo"]["modo"])
             changed = apply_restore(rev, document, plan, plan["mapa"])
             if changed:
                 plan["encontradas"] -= changed
@@ -816,16 +1027,23 @@ class RestoreManager:
                 plan["texto"] = relink_text(
                     plan["encontradas"], plan["faltando"], plan["alteradas"], len(document["fotos"])
                 )
-        except Cancelled:
+            session_id = rev.session_id
+            if self._publish is not None:
+                self._publish(rev)
+        except (Cancelled, opening.OpenCancelled):
+            if rev is not None:  # hidden: closing is all that is left to do
+                rev.close()
             return
         except Exception as exc:  # noqa: BLE001 - never expose paths or tracebacks
             with self._lock:
                 if not run.stop.is_set() or getattr(run, "committing", False):
                     run.state, run.text = "falhou", FAILED_TEXT
             applog.log_event("restauracao_falhou", erro=type(exc).__name__)
+            if rev is not None:  # F34: it stays incomplete: in no list, never the open one
+                rev.close()
             return
         with self._lock:
-            run.result, run.session = plan, rev.session_id
+            run.result, run.session = plan, session_id
             run.state, run.text = "aplicada", plan["texto"]
             run.done = run.total
         applog.log_event(

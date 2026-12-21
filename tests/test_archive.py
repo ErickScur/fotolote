@@ -1,9 +1,13 @@
 """F20 core: relink by content, decision copy and restore (synthetic photos only)."""
 
+import errno
 import hashlib
 import json
 import os
 import shutil
+import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -192,11 +196,11 @@ def test_cache_clear_removes_only_reserved_files_at_top_level(tmp_path):
 
     result = cache.clear()
 
-    assert result["arquivos_removidos"] == 3  # two files and the link itself
-    assert result["bytes_liberados"] == 150  # the link's target size is not counted
+    assert result["arquivos_removidos"] == 2  # F34: links are left alone
+    assert result["bytes_liberados"] == 150
     assert not (cache_dir / reserved(1)).exists()
     assert not (cache_dir / reserved(2)).exists()
-    assert not os.path.lexists(link)
+    assert os.path.lexists(link)
     assert outside.read_bytes() == b"alvo-do-link"
     assert (cache_dir / "sub" / reserved(9)).read_bytes() == b"dentro"
     assert (cache_dir / "entrega" / "foto.jpg").read_bytes() == b"pronta"
@@ -208,7 +212,12 @@ def test_cache_clear_removes_only_reserved_files_at_top_level(tmp_path):
 
 def test_cache_clear_tolerates_missing_folder_and_vanishing_files(tmp_path, monkeypatch):
     cache = preview.ProxyCache(tmp_path / "nao_existe")
-    assert cache.clear() == {"arquivos_removidos": 0, "bytes_liberados": 0}
+    assert cache.clear() == {
+        "arquivos_removidos": 0,
+        "bytes_liberados": 0,
+        "nao_removidos": 0,
+        "bytes_nao_removidos": 0,
+    }
 
     cache_dir = tmp_path / "previas"
     cache_dir.mkdir()
@@ -712,7 +721,7 @@ def test_export_archive_writes_a_private_exclusive_json_without_absolute_paths(t
     again = archive.export_archive(rev, dest)
     assert path != again and path.exists() and again.exists()
     assert path.parent == dest
-    assert path.name.startswith("fotolote-decisoes-ensaio-") and path.suffix == ".json"
+    assert path.name.startswith("fotolote-ajustes-ensaio-") and path.suffix == ".json"
     assert tree(source) == before
     text = path.read_text(encoding="utf8")
     doc = json.loads(text)
@@ -856,7 +865,7 @@ def test_restore_with_other_engine_keeps_controls_and_left_out_marks_and_warns(
     manager, done, created = restore_with(tmp_path, path, source)
     assert done["estado"] == "aplicada", done
     assert done["resultado"]["aviso_motor"] == (
-        "Estas decisões foram salvas por outra versão do programa. "
+        "Esta cópia dos ajustes foi feita por outra versão do programa. "
         "O resultado pode ficar um pouco diferente."
     )
     new = created[0]
@@ -1055,28 +1064,30 @@ def test_partial_relink_keeps_the_source_available(tmp_path):
     rev.close()
 
 
-def test_restore_cancel_is_honest_once_the_session_is_being_created(tmp_path):
-    """Review finding: cancel said nothing changed while the thread still created the session."""
+def test_restore_cancel_is_honest_once_the_decisions_are_being_written(tmp_path, monkeypatch):
+    """Review finding: cancel said nothing changed while the thread still wrote the session."""
     source, rev = decided_session(tmp_path)
     dest = tmp_path / "copias"
     dest.mkdir()
     path = archive.export_archive(rev, dest)
     entered, release = threading.Event(), threading.Event()
-    created = []
+    created, real = [], archive.apply_restore
 
-    def slow_create(folder, **scope):
+    def slow_apply(*args):
         entered.set()
         assert release.wait(20)
-        new = session.create_session(rev.db_path, folder, detector=NoFaces(), **scope)
-        created.append(new)
-        return new
+        return real(*args)
 
-    manager = archive.RestoreManager(slow_create)
+    def create(folder, **scope):
+        created.append(session.create_session(rev.db_path, folder, detector=NoFaces(), **scope))
+        return created[-1]
+
+    monkeypatch.setattr(archive, "apply_restore", slow_apply)
+    manager = archive.RestoreManager(create)
     manager.start(path, source)
     assert entered.wait(20)
     during = manager.cancel()
-    assert during["estado"] == "conferindo"
-    assert "cancelada" not in during["texto"].lower()
+    assert during["estado"] == "conferindo" and during["texto"] == archive.COMMITTING_TEXT
     release.set()
     done = wait_done(manager, None, wanted=("aplicada", "falhou", "cancelada"))
     assert done["estado"] == "aplicada" and done["sessao"] == created[-1].session_id
@@ -1181,7 +1192,7 @@ def test_document_checks_the_dismissed_alerts_field(tmp_path):
     assert archive.validate_document(doc)["fotos"][0]["dispensados"] == ["Rosto escuro"]
     for bad in ("Rosto escuro", {"a": 1}, [1], [None], ["x"] * 65, 7):
         doc["fotos"][0]["avisos_dispensados"] = bad
-        with pytest.raises(ValueError, match="não é uma cópia de decisões"):
+        with pytest.raises(ValueError, match="não é uma cópia dos ajustes"):
             archive.validate_document(doc)
 
 
@@ -1207,3 +1218,363 @@ def test_f26_archive_carries_left_out_and_ignores_old_approvals(tmp_path):
     manager.shutdown()
     created[0].close()
     rev.close()
+
+
+# F34-BEGIN
+def copy_setup(tmp_path):
+    _source, rev = decided_session(tmp_path)
+    dest = tmp_path / "copias"
+    dest.mkdir()
+    (dest / "carta.json").write_bytes(b"alheio")
+    return rev, dest
+
+
+def only_the_foreign_file(dest):
+    assert [p.name for p in dest.iterdir()] == ["carta.json"]
+    assert (dest / "carta.json").read_bytes() == b"alheio"
+
+
+class FullDisk:
+    def __init__(self, stream):
+        self.stream = stream
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.stream.close()
+
+    def write(self, data):
+        self.stream.write(data[:10])
+        self.stream.flush()
+        raise OSError(errno.ENOSPC, "cheio", "C:/segredo/caminho")
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+def test_copy_disk_full_while_writing_leaves_nothing_of_ours(tmp_path, monkeypatch):
+    rev, dest = copy_setup(tmp_path)
+    real = os.fdopen
+    monkeypatch.setattr(archive.os, "fdopen", lambda *a, **k: FullDisk(real(*a, **k)))
+    with pytest.raises(ValueError, match="espaço") as refused:
+        archive.export_archive(rev, dest)
+    assert str(tmp_path) not in str(refused.value) and "segredo" not in str(refused.value)
+    only_the_foreign_file(dest)
+    rev.close()
+
+
+@pytest.mark.parametrize("code, word", [(errno.ENOSPC, "espaço"), (errno.EIO, "não consegui")])
+def test_copy_failed_sync_is_not_success(tmp_path, monkeypatch, code, word):
+    rev, dest = copy_setup(tmp_path)
+
+    def fail(_descriptor):
+        raise OSError(code, "falha")
+
+    monkeypatch.setattr(archive.os, "fsync", fail)
+    with pytest.raises(ValueError, match=f"(?i){word}"):
+        archive.export_archive(rev, dest)
+    only_the_foreign_file(dest)
+    rev.close()
+
+
+@pytest.mark.parametrize("damage", [b"", b"{}", b"lixo"])
+def test_copy_is_read_back_before_success(tmp_path, monkeypatch, damage):
+    rev, dest = copy_setup(tmp_path)
+    real = os.fsync
+
+    def corrupt(descriptor):
+        real(descriptor)
+        next(p for p in dest.iterdir() if p.name != "carta.json").write_bytes(damage)
+
+    monkeypatch.setattr(archive.os, "fsync", corrupt)
+    with pytest.raises(ValueError, match="conferência"):
+        archive.export_archive(rev, dest)
+    only_the_foreign_file(dest)
+    rev.close()
+
+
+def test_copy_name_collision_keeps_the_other_file_even_when_it_fails(tmp_path, monkeypatch):
+    (tmp_path / "nome.json").write_bytes(b"alheio")
+    assert archive._write_new(tmp_path, "nome", b"um").name == "nome-2.json"
+
+    def fail(_descriptor):
+        raise OSError(errno.EIO, "falha")
+
+    monkeypatch.setattr(archive.os, "fsync", fail)
+    with pytest.raises((OSError, ValueError)):
+        archive._write_new(tmp_path, "nome", b"dois")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["nome-2.json", "nome.json"]
+    assert (tmp_path / "nome.json").read_bytes() == b"alheio"
+
+
+def test_copy_uses_the_words_of_the_screen(tmp_path):
+    rev, dest = copy_setup(tmp_path)
+    path = archive.export_archive(rev, dest)
+    assert path.name.startswith("fotolote-ajustes-ensaio-")
+    for text in (
+        archive.SAVED_TEXT,
+        archive.NOT_AN_ARCHIVE_TEXT,
+        archive.OTHER_VERSION_TEXT,
+        archive.TOO_BIG_TEXT,
+        archive.ENGINE_WARNING,
+        archive.COMMITTING_TEXT,
+    ):
+        assert "decisões" not in text.lower()
+    rev.close()
+
+
+def test_copy_never_says_nothing_was_created_when_a_file_stayed(tmp_path, monkeypatch):
+    def fail(_descriptor):
+        raise OSError(errno.EIO, "falha")
+
+    def held(path, *args, **kwargs):
+        raise PermissionError(13, "em uso")
+
+    monkeypatch.setattr(archive.os, "fsync", fail)
+    monkeypatch.setattr(Path, "unlink", held)
+    monkeypatch.setattr(archive.os, "unlink", held)
+    with pytest.raises(ValueError, match="Ficou um arquivo incompleto nessa pasta: .fotolote-"):
+        archive._write_new(tmp_path, "nome", b"um")
+    assert not (tmp_path / "nome.json").exists()
+
+
+def test_relink_moved_folder_leaves_the_changed_namesake_pending(tmp_path):
+    source = build_event(tmp_path)
+    rev = new_session(tmp_path, source)
+    moved = tmp_path / "hd" / "ensaio"
+    moved.parent.mkdir()
+    shutil.move(str(source), str(moved))
+    make_photo(moved / "camA" / "IMG_0000.jpg", "NIKON D750", "2026:07:01 10:00:00", 99)
+    plan = archive.plan_relink(rev, moved)
+    assert plan["alteradas"] == 1 and plan["encontradas"] == 5
+    archive.apply_relink(rev, moved, plan)
+    photo = next(p for p in rev.get_state()["photos"] if p["rel_path"] == "camA/IMG_0000.jpg")
+    assert photo["id"] not in plan["mapa"]
+    with session.load_session(rev.db_path, rev.session_id, detector=NoFaces()) as again:
+        marked = next(p for p in again.get_state()["photos"] if p["id"] == photo["id"])
+        assert "Falha de leitura" in marked["alerts"]
+    rev.close()
+
+
+# F34-END
+
+
+# F34-BEGIN: review repairs
+class Slow(NoFaces):
+    """Holds the creation of the session inside the editing of the photos."""
+
+    def __init__(self, gate=None, pause=0.0, seen=None):
+        self.gate, self.pause, self.seen = gate, pause, seen
+        self.entered = threading.Event()
+
+    def detect(self, linear):
+        self.entered.set()
+        if self.seen is not None:
+            self.seen()
+        if self.gate is not None:
+            assert self.gate.wait(20)
+        time.sleep(self.pause)
+        return []
+
+
+def creating(tmp_path, detector, after=None):
+    source, path, _ = valid_document(tmp_path)
+    db, made = tmp_path / "outro" / "r.sqlite", []
+
+    def create(folder, **scope):
+        made.append(session.create_session(db, folder, detector=detector, **scope))
+        if after:
+            after()
+        return made[-1]
+
+    manager = archive.RestoreManager(create)
+    return manager, source, path, db, made
+
+
+def test_restore_cancel_during_the_creation_of_the_session(tmp_path):
+    gate = threading.Event()
+    detector = Slow(gate)
+    manager, source, path, db, made = creating(tmp_path, detector)
+    manager.start(path, source)
+    assert detector.entered.wait(20)
+    during = manager.status()
+    assert during["texto"].startswith("Preparando as fotos")
+    assert during["conferidas"] < during["total"]
+    assert manager.cancel()["estado"] == "cancelada"
+    gate.set()
+    manager.shutdown()
+    done = manager.status()
+    assert done["estado"] == "cancelada" and done["sessao"] is None
+    assert not made and session.list_library(db) == []
+
+
+def test_restore_progress_advances_while_the_session_is_created(tmp_path, monkeypatch):
+    monkeypatch.setattr(archive.opening, "workers", lambda: 1)  # one photo at a time
+    seen = []
+    manager = None
+
+    def look():
+        status = manager.status()
+        seen.append((status["conferidas"], status["total"], status["texto"]))
+
+    manager, source, path, _db, made = creating(tmp_path, Slow(pause=0.15, seen=look))
+    manager.start(path, source)
+    assert wait_done(manager, None, wanted=("aplicada", "falhou"))["estado"] == "aplicada"
+    counts = [done for done, _, _ in seen]
+    assert counts[0] < 6 and counts == sorted(counts) and counts[-1] > counts[0], seen
+    assert all(total == 6 and text.startswith("Preparando") for _, total, text in seen)
+    manager.shutdown()
+    made[-1].close()
+
+
+def test_restore_shutdown_interrupts_the_creation(tmp_path):
+    gate = threading.Event()
+    detector = Slow(gate)
+    manager, source, path, db, made = creating(tmp_path, detector)
+    manager.start(path, source)
+    assert detector.entered.wait(20)
+    threading.Timer(0.2, gate.set).start()
+    manager.shutdown(20)
+    assert not made and session.list_library(db) == []
+    assert manager.status()["sessao"] is None
+
+
+def test_restore_cancel_right_after_the_creation_closes_the_hidden_session(tmp_path):
+    holder = {}
+    manager, source, path, db, made = creating(
+        tmp_path, NoFaces(), after=lambda: holder["manager"].cancel()
+    )
+    holder["manager"] = manager
+    manager.start(path, source)
+    wait_done(manager, None, wanted=("cancelada",))
+    manager.shutdown(20)
+    assert manager.status()["estado"] == "cancelada" and manager.status()["sessao"] is None
+    with pytest.raises(sqlite3.ProgrammingError):
+        made[0].photo_count()
+    assert session.list_library(db) == []
+
+
+KILLED_COPY = """
+import os, sys
+from fotolote import archive, session
+
+db, sid, dest = sys.argv[1:]
+rev = session.load_session(db, sid)
+
+def die(descriptor):
+    os.ftruncate(descriptor, 100)
+    os._exit(9)
+
+archive.os.fsync = die
+archive.create_copy(rev, dest)
+"""
+
+
+def test_copy_killed_while_writing_leaves_no_file_with_the_final_name(tmp_path):
+    source = build_event(tmp_path)
+    with new_session(tmp_path, source) as rev:
+        db, sid = rev.db_path, rev.session_id
+    dest = tmp_path / "copias"
+    dest.mkdir()
+    done = subprocess.run(
+        [sys.executable, "-c", KILLED_COPY, str(db), sid, str(dest)],
+        cwd=Path(__file__).resolve().parents[1],
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 9
+    assert [p.suffix for p in dest.iterdir()] == [".part"]
+    assert next(dest.iterdir()).name.startswith(".fotolote-copia-")
+
+
+def test_copy_name_taken_between_the_check_and_the_promotion(tmp_path):
+    other = tmp_path / ".fotolote-copia-alheio.part"
+    other.write_bytes(b"de outro pedido")
+
+    def taken(_path, _data):
+        (tmp_path / "nome.json").write_bytes(b"alheio")
+
+    assert archive._write_new(tmp_path, "nome", b"meu", taken).name == "nome-2.json"
+    assert (tmp_path / "nome.json").read_bytes() == b"alheio"
+    assert (tmp_path / "nome-2.json").read_bytes() == b"meu"
+    assert sorted(p.name for p in tmp_path.iterdir()) == [other.name, "nome-2.json", "nome.json"]
+
+
+def test_copy_failed_promotion_removes_only_what_it_created(tmp_path, monkeypatch):
+    def fail(*_args):
+        raise OSError(errno.EIO, "falha")
+
+    monkeypatch.setattr(archive.os, "replace", fail)
+    with pytest.raises(ValueError, match="Nenhum arquivo foi criado"):
+        archive._write_new(tmp_path, "nome", b"meu")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_copy_accepts_the_folder_that_holds_the_photos(tmp_path):
+    client = tmp_path / "cliente"
+    source = build_event(client)
+    with new_session(tmp_path, source) as rev:
+        for folder in (client, tmp_path):
+            path = archive.export_archive(rev, folder)
+            assert path.parent == folder and path.exists()
+
+
+def test_copy_refuses_the_photo_folder_by_any_way_of_writing_it(tmp_path):
+    source = build_event(tmp_path)
+    ways = [source, source / "camA", tmp_path / "ensaio" / "." / "camB"]
+    if sys.platform == "win32":
+        import _winapi
+
+        ways.append(Path(str(source).upper()))
+        _winapi.CreateJunction(str(source), str(tmp_path / "atalho"))
+    else:
+        (tmp_path / "atalho").symlink_to(source, target_is_directory=True)
+    ways += [tmp_path / "atalho", tmp_path / "atalho" / "camA"]
+    with new_session(tmp_path, source) as rev:
+        for folder in ways:
+            with pytest.raises(ValueError):
+                archive.export_archive(rev, folder)
+    assert not list(source.rglob("*.json"))
+
+
+BROKEN = "\ud800Ana\x07"
+
+
+def test_text_from_the_file_is_cleaned_and_restores(tmp_path):
+    source, path, document = valid_document(tmp_path)
+    bad = BROKEN
+    document["ensaio"]["nome"] = bad
+    document["grupos"][0]["rotulo"] = bad
+    document["fotos"][0]["motivo_excecao"] = bad
+    document["fotos"][0]["controles"]["wb"]["mode"] = bad
+    path = tmp_path / "sujo.json"
+    path.write_text(json.dumps(document), encoding="ascii")
+    read = archive.read_document(path)
+    assert read["nome"] == "Ana" and read["grupos"][0]["rotulo"] == "Ana"
+    assert read["fotos"][0]["motivo"] == "Ana"
+    assert read["fotos"][0]["controles"]["wb"]["mode"] == "Ana"
+    json.dumps(archive.inspect_archive(path), ensure_ascii=False).encode("utf-8")
+    manager, done, created = restore_with(tmp_path, path, source)
+    assert done["estado"] == "aplicada", done
+    json.dumps(created[-1].get_state(), ensure_ascii=False).encode("utf-8")
+    manager.shutdown()
+    created[-1].close()
+
+
+@pytest.mark.parametrize(
+    "where, value",
+    [("tipo", ["jpeg"]), ("aprovacao", {"a": 1}), ("rel_path", "camA/\ud800.jpg")],
+)
+def test_broken_values_are_refused_with_the_plain_sentence(tmp_path, where, value):
+    _source, _path, document = valid_document(tmp_path)
+    if where == "rel_path":
+        document["escopo"]["membros"].append(value)
+    document["fotos"][0][where] = value
+    path = tmp_path / "ruim.json"
+    path.write_text(json.dumps(document), encoding="ascii")
+    with pytest.raises(ValueError, match="não é uma cópia dos ajustes"):
+        archive.inspect_archive(path)
+
+
+# F34-END

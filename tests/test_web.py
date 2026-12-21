@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -2559,9 +2560,9 @@ def test_f20_archive_and_restore_over_http(make_server, tmp_path):
     dest.mkdir()
     code, body = call(server, f"/api/sessions/{sid}/archive", "POST", {"pasta": str(dest)})
     assert code == 200
-    assert body["arquivo"].startswith("fotolote-decisoes-fotos_ensaio-")
+    assert body["arquivo"].startswith("fotolote-ajustes-fotos_ensaio-")
     assert body["arquivo"].endswith(".json") and (dest / body["arquivo"]).exists()
-    assert body["texto"] == "Guardei as decisões deste ensaio. As fotos não foram copiadas."
+    assert body["texto"] == "Criei a cópia dos ajustes deste ensaio. As fotos não foram copiadas."
     assert body["pasta"] == str(dest)
 
     assert call(server, "/api/archive/restore")[1]["estado"] == "nenhuma"
@@ -4897,3 +4898,443 @@ def test_f36_http_preview_apply_reuse_conflict(make_server, tmp_path):
 
 
 # F36-END
+
+
+# F34-BEGIN: copy of the adjustments, inspection, restore, preview space
+def f34_open(make_server, tmp_path, **kwargs):
+    server = make_server(**kwargs)
+    sid, source = open_approved(server, tmp_path, approve=False)
+    dest = tmp_path / "copias"
+    dest.mkdir()
+    return server, sid, source, dest
+
+
+def f34_adjust(server, sid, value=0.4):
+    state = call(server, f"/api/sessions/{sid}")[1]
+    pid = next(p["id"] for p in state["photos"] if p["readable"])
+    rev = server.get_session(sid)
+    rev.apply_individual_controls(pid, {"exposure_ev": value})
+    return pid
+
+
+def f34_copy(server, sid, dest):
+    return call(server, f"/api/sessions/{sid}/archive", "POST", {"pasta": str(dest)})
+
+
+def f34_query(server, sql, args=()):
+    conn = sqlite3.connect(server.db_path, timeout=0)
+    try:
+        rows = conn.execute(sql, args).fetchall()
+        conn.commit()
+        return rows
+    finally:
+        conn.close()
+
+
+def f34_restore(server, file, folder):
+    code, body = call(
+        server, "/api/archive/restore", "POST", {"arquivo": str(file), "pasta": str(folder)}
+    )
+    assert code == 202, body
+
+    def done():
+        status = call(server, "/api/archive/restore")[1]
+        return status if status["estado"] != "conferindo" else None
+
+    return wait_for(done)
+
+
+def f34_listed(server):
+    return [i["id"] for i in call(server, "/api/library")[1]["ensaios"]]
+
+
+def test_f34_copy_is_noted_and_tells_if_something_changed_since(make_server, tmp_path):
+    server, sid, _source, dest = f34_open(make_server, tmp_path)
+    assert call(server, f"/api/sessions/{sid}/archive") == (200, {"copia": None})
+    before = f34_query(server, "SELECT changes, saved_at FROM library")
+    code, body = f34_copy(server, sid, dest)
+    assert code == 200, body
+    copia = body["copia"]
+    assert set(copia) == {"em", "arquivo", "pasta", "mudou_depois"}
+    assert copia["arquivo"] == body["arquivo"] and copia["pasta"] == body["pasta"] == str(dest)
+    assert copia["mudou_depois"] is False and copia["em"]
+    assert call(server, f"/api/sessions/{sid}/archive") == (200, {"copia": copia})
+    assert f34_query(server, "SELECT changes, saved_at FROM library") == before
+    f34_adjust(server, sid)
+    assert call(server, f"/api/sessions/{sid}/archive")[1]["copia"]["mudou_depois"] is True
+    assert call(server, "/api/sessions/s_nao_existe/archive")[0] == 404
+
+
+def test_f34_change_while_the_file_is_written_is_not_called_copied(
+    make_server, tmp_path, monkeypatch
+):
+    from fotolote import archive
+
+    server, sid, _source, dest = f34_open(make_server, tmp_path)
+    real = archive._write_new
+
+    def meanwhile(*args):
+        f34_adjust(server, sid)
+        return real(*args)
+
+    monkeypatch.setattr(archive, "_write_new", meanwhile)
+    assert f34_copy(server, sid, dest)[1]["copia"]["mudou_depois"] is True
+
+
+def test_f34_counter_and_decisions_come_from_the_same_picture_of_the_database(
+    make_server, tmp_path, monkeypatch
+):
+    server, sid, _source, dest = f34_open(make_server, tmp_path)
+    rev = server.get_session(sid)
+    real, wrote = rev.source_scope, []
+
+    def meanwhile():
+        try:
+            f34_query(server, "UPDATE sources SET is_exception = 1 - is_exception")
+            wrote.append(True)
+        except sqlite3.OperationalError:
+            wrote.append(False)
+        return real()
+
+    monkeypatch.setattr(rev, "source_scope", meanwhile)
+    body = f34_copy(server, sid, dest)[1]
+    assert wrote and body["copia"]["mudou_depois"] is wrote[0]
+
+
+def test_f34_copy_that_cannot_be_noted_still_exists_and_says_so(make_server, tmp_path):
+    server, sid, _source, dest = f34_open(make_server, tmp_path)
+    other = sqlite3.connect(server.db_path)
+    other.execute("BEGIN IMMEDIATE")  # reading works, writing does not
+    try:
+        code, body = f34_copy(server, sid, dest)
+    finally:
+        other.rollback()
+        other.close()
+    assert code == 200 and body["anotada"] is False, body
+    assert (dest / body["arquivo"]).exists() and "anotar" in body["texto"]
+    assert body["copia"]["arquivo"] == body["arquivo"]
+    assert call(server, f"/api/sessions/{sid}/archive")[1]["copia"] is None
+
+
+def test_f34_locked_database_makes_no_copy(make_server, tmp_path):
+    server, sid, _source, dest = f34_open(make_server, tmp_path)
+    other = sqlite3.connect(server.db_path)
+    other.execute("BEGIN EXCLUSIVE")
+    try:
+        code, body = f34_copy(server, sid, dest)
+    finally:
+        other.rollback()
+        other.close()
+    assert code == 503 and "cópia" in body["erro"], body
+    assert str(tmp_path) not in body["erro"] and not list(dest.iterdir())
+
+
+def test_f34_disk_full_answers_in_plain_text(make_server, tmp_path, monkeypatch):
+    from fotolote import archive
+
+    server, sid, _source, dest = f34_open(make_server, tmp_path)
+
+    def full(_descriptor):
+        raise OSError(28, "cheio", str(tmp_path))
+
+    monkeypatch.setattr(archive.os, "fsync", full)
+    code, body = f34_copy(server, sid, dest)
+    assert code == 400 and "espaço" in body["erro"] and str(tmp_path) not in body["erro"]
+    assert not list(dest.iterdir())
+    assert call(server, f"/api/sessions/{sid}/archive")[1] == {"copia": None}
+
+
+def test_f34_closing_without_a_copy_loses_nothing(tmp_path):
+    db, cache = tmp_path / "db" / "r.sqlite", tmp_path / "cache"
+    states = []
+    for turn in (0, 1):
+        server = web.create_server(db, cache, host="127.0.0.1", port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            if turn == 0:
+                sid, _source = open_approved(server, tmp_path, approve=False)
+                pid = f34_adjust(server, sid)
+            photo = next(
+                p for p in call(server, f"/api/sessions/{sid}")[1]["photos"] if p["id"] == pid
+            )
+            states.append(photo["controls"])
+            assert call(server, f"/api/sessions/{sid}/archive")[1] == {"copia": None}
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+    assert states[0] == states[1] and states[1]["exposure_ev"] == 0.4
+
+
+def test_f34_pick_archive_route(make_server, tmp_path):
+    from fotolote import folderpicker
+
+    chosen = tmp_path / "c.json"
+    answers = [str(chosen), None]
+
+    def picker():
+        if not answers:
+            raise folderpicker.PickerUnavailable("x")
+        return answers.pop(0)
+
+    server = make_server(archive_picker=picker)
+    assert request(f"{server.base_url}/api/pick-archive", "POST", None, {})[0] == 403
+    assert call(server, "/api/pick-archive", "POST", {}) == (200, {"caminho": str(chosen)})
+    assert call(server, "/api/pick-archive", "POST", {}) == (
+        200,
+        {"caminho": None, "cancelado": True},
+    )
+    body = call(server, "/api/pick-archive", "POST", {})[1]
+    assert body["indisponivel"] is True and "arquivo" in body["texto"]
+    server.picker_lock.acquire()
+    try:
+        assert call(server, "/api/pick-archive", "POST", {})[0] == 409
+    finally:
+        server.picker_lock.release()
+
+
+def test_f34_inspect_reads_only(make_server, tmp_path):
+    server, sid, _source, dest = f34_open(make_server, tmp_path)
+    file = dest / f34_copy(server, sid, dest)[1]["arquivo"]
+    before = f34_query(server, "SELECT COUNT(*) FROM sessions")
+    code, body = call(server, "/api/archive/inspect", "POST", {"arquivo": str(file)})
+    assert code == 200, body
+    assert body == {
+        "nome": "fotos_ensaio",
+        "criado_em": json.loads(file.read_bytes())["criado_em"],
+        "fotos": 6,
+        "aviso_motor": None,
+        "aviso_escopo": None,
+    }
+    assert f34_query(server, "SELECT COUNT(*) FROM sessions") == before
+    document = json.loads(file.read_bytes())
+    document["motor"]["versao"] = "outro"
+    document["escopo"]["modo"] = "arquivos"
+    document["ensaio"]["nome"] = "C:\\Users\\alguem\\segredo"
+    file.write_text(json.dumps(document), encoding="utf-8")
+    body = call(server, "/api/archive/inspect", "POST", {"arquivo": str(file)})[1]
+    assert body["aviso_motor"] and body["nome"] == "segredo"
+    assert "escolhidas" in body["aviso_escopo"]
+    document["versao"] = 3
+    file.write_text(json.dumps(document), encoding="utf-8")
+    code, body = call(server, "/api/archive/inspect", "POST", {"arquivo": str(file)})
+    assert code == 400 and "versão" in body["erro"] and str(tmp_path) not in body["erro"]
+    for payload in ({}, {"arquivo": 5}, {"arquivo": str(tmp_path / "nao.json")}):
+        code, body = call(server, "/api/archive/inspect", "POST", payload)
+        assert code == 400 and "cópia" in body["erro"], (payload, body)
+
+
+def test_f34_copy_of_a_session_of_chosen_photos_warns(make_server, tmp_path):
+    server = make_server()
+    source = build_folder(tmp_path)
+    rev = server.open_new_session(source, members=["CAM1_00.jpg", "CAM1_01.jpg"], mode="arquivos")
+    dest = tmp_path / "copias"
+    dest.mkdir()
+    file = dest / f34_copy(server, rev.session_id, dest)[1]["arquivo"]
+    body = call(server, "/api/archive/inspect", "POST", {"arquivo": str(file)})[1]
+    assert body["fotos"] == 2 and "2 fotos escolhidas" in body["aviso_escopo"]
+    status = f34_restore(server, file, source)
+    assert status["estado"] == "aplicada"
+    assert server.get_session(status["sessao"]).source_scope()["modo"] == "arquivos"
+
+
+def test_f34_restored_session_shows_only_when_whole(make_server, tmp_path, monkeypatch):
+    from fotolote import session
+
+    server, sid, source, dest = f34_open(make_server, tmp_path)
+    f34_adjust(server, sid)
+    file = dest / f34_copy(server, sid, dest)[1]["arquivo"]
+    moved = tmp_path / "hd" / "fotos"
+    moved.parent.mkdir()
+    source.rename(moved)
+    real, seen = session.ReviewSession.restore_overlay, {}
+
+    def look(rev, *args, **kwargs):
+        seen["id"] = rev.session_id
+        seen["listed"] = f34_listed(server)
+        seen["current"] = server.current_session_id()
+        seen["latest"] = session.latest_session_id(server.db_path)
+        seen["get"] = call(server, f"/api/sessions/{rev.session_id}")[0]
+        seen["open"] = call(server, f"/api/library/{rev.session_id}/open", "POST", {})[0]
+        seen["same"] = session.find_same_scope(server.db_path, moved, rev.source_scope()["membros"])
+        return real(rev, *args, **kwargs)
+
+    monkeypatch.setattr(session.ReviewSession, "restore_overlay", look)
+    status = f34_restore(server, file, moved)
+    assert status["estado"] == "aplicada", status
+    new = status["sessao"]
+    assert seen == {
+        "id": new,
+        "listed": [sid],
+        "current": sid,
+        "latest": sid,
+        "get": 400,
+        "open": 404,
+        "same": None,
+    }
+    assert f34_listed(server)[0] == new and server.current_session_id() == sid
+    state = call(server, f"/api/sessions/{new}")[1]
+    assert 0.4 in [p["controls"]["exposure_ev"] for p in state["photos"] if p["readable"]]
+
+
+F34_FAILURES = {
+    "criacao": "CREATE TRIGGER quebra BEFORE INSERT ON recipe_revisions "
+    "BEGIN SELECT RAISE(ABORT, 'x'); END",
+    "decisoes": "CREATE TRIGGER quebra BEFORE INSERT ON recipe_revisions "
+    "WHEN NEW.author = 'restaurada' BEGIN SELECT RAISE(ABORT, 'x'); END",
+    "fim": "CREATE TRIGGER quebra BEFORE UPDATE OF incomplete ON library "
+    "WHEN NEW.incomplete = 0 BEGIN SELECT RAISE(ABORT, 'x'); END",
+}
+
+
+@pytest.mark.parametrize("point", F34_FAILURES)
+def test_f34_failed_restore_leaves_no_visible_session(make_server, tmp_path, point):
+    server, sid, source, dest = f34_open(make_server, tmp_path)
+    file = dest / f34_copy(server, sid, dest)[1]["arquivo"]
+    f34_query(server, F34_FAILURES[point])
+    status = f34_restore(server, file, source)
+    assert status["estado"] == "falhou" and status["sessao"] is None, status
+    assert f34_listed(server) == [sid] and server.current_session_id() == sid
+    rows = f34_query(server, "SELECT session_id, incomplete FROM library ORDER BY incomplete")
+    assert rows[0] == (sid, 0) and all(flag == 1 for _, flag in rows[1:])
+    assert not f34_query(server, "SELECT 1 FROM recipe_revisions WHERE author = 'restaurada'")
+
+
+F34_KILLED = """
+import sys, time
+from fotolote import archive, session
+
+class NoFaces:
+    available = True
+    def detect(self, linear):
+        return []
+
+db, file, folder, point = sys.argv[1:]
+
+def stop(*args, **kwargs):
+    print("aqui", flush=True)
+    time.sleep(120)
+
+if point == "criacao":
+    session.ReviewSession._insert_revision = stop
+else:
+    real = session.ReviewSession.restore_overlay
+    def overlay(self, *args, **kwargs):
+        if point == "criado":
+            stop()
+        session.ReviewSession._refresh_group_sample = stop
+        return real(self, *args, **kwargs)
+    session.ReviewSession.restore_overlay = overlay
+
+manager = archive.RestoreManager(
+    lambda pasta, **scope: session.create_session(db, pasta, detector=NoFaces(), **scope)
+)
+manager.start(file, folder)
+time.sleep(120)
+"""
+
+
+@pytest.mark.parametrize("point", ["criacao", "criado", "decisoes"])
+def test_f34_process_killed_during_restore_leaves_nothing_visible(tmp_path, point):
+    from fotolote import archive, session
+
+    source = build_folder(tmp_path)
+    db = tmp_path / "db" / "r.sqlite"
+    dest = tmp_path / "copias"
+    dest.mkdir()
+    with session.create_session(db, source) as rev:
+        sid = rev.session_id
+        file = archive.export_archive(rev, dest)
+    child = subprocess.Popen(
+        [sys.executable, "-c", F34_KILLED, str(db), str(file), str(source), point],
+        cwd=Path(__file__).resolve().parents[1],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    guard = threading.Timer(60, child.kill)
+    guard.start()
+    try:
+        assert child.stdout.readline().strip() == "aqui"
+    finally:
+        child.kill()
+        child.wait(30)
+        child.stdout.close()
+        guard.cancel()
+    assert [i["id"] for i in session.list_library(db)] == [sid]
+    assert session.latest_session_id(db) == sid
+    members = [p.name for p in source.iterdir()]
+    assert session.find_same_scope(db, source, members)["id"] == sid
+
+
+def test_f34_cache_measure_that_fails_is_not_zero(make_server, tmp_path, monkeypatch):
+    server = make_server()
+
+    def fail():
+        raise PermissionError(13, "negado", str(tmp_path))
+
+    monkeypatch.setattr(server.cache, "stats", fail)
+    code, body = call(server, "/api/cache")
+    assert code == 200 and body["bytes"] is None and body["arquivos"] is None, body
+    assert "medir" in body["texto"] and str(tmp_path) not in body["texto"]
+
+
+def test_f34_cache_clear_tells_what_stayed(make_server, tmp_path, monkeypatch):
+    server = make_server()
+    result = {
+        "arquivos_removidos": 1,
+        "bytes_liberados": 2048,
+        "nao_removidos": 2,
+        "bytes_nao_removidos": 4096,
+    }
+    monkeypatch.setattr(server.cache, "clear", lambda: dict(result))
+    code, body = call(server, "/api/cache/clear", "POST", {})
+    assert code == 200 and "2 prévias não puderam ser removidas" in body["texto"], body
+
+    def fail():
+        raise PermissionError(13, "negado", str(tmp_path))
+
+    monkeypatch.setattr(server.cache, "clear", fail)
+    code, body = call(server, "/api/cache/clear", "POST", {})
+    assert code == 400 and "Nada foi apagado" in body["erro"], body
+
+
+# F34-END
+
+
+# F34-BEGIN: review repairs over HTTP
+def test_f34_inspect_of_broken_text_answers(make_server, tmp_path):
+    server, sid, _source, dest = f34_open(make_server, tmp_path)
+    file = dest / f34_copy(server, sid, dest)[1]["arquivo"]
+    document = json.loads(file.read_bytes())
+    document["ensaio"]["nome"] = chr(0xD800) + "x"
+    file.write_text(json.dumps(document), encoding="ascii")
+    code, body = call(server, "/api/archive/inspect", "POST", {"arquivo": str(file)})
+    assert code == 200 and body["nome"] == "x", body
+
+
+def test_f34_cancel_while_the_restored_session_is_prepared(make_server, tmp_path):
+    server, sid, source, dest = f34_open(make_server, tmp_path)
+    file = dest / f34_copy(server, sid, dest)[1]["arquivo"]
+    entered, release = threading.Event(), threading.Event()
+
+    class Held:
+        available = True
+
+        def detect(self, linear):
+            entered.set()
+            assert release.wait(20)
+            return []
+
+    server.detector = Held()
+    payload = {"arquivo": str(file), "pasta": str(source)}
+    assert call(server, "/api/archive/restore", "POST", payload)[0] == 202
+    assert entered.wait(20)
+    assert call(server, "/api/archive/restore/cancel", "POST", {})[1]["estado"] == "cancelada"
+    release.set()
+    server.restores.shutdown(20)
+    assert call(server, "/api/archive/restore")[1]["estado"] == "cancelada"
+    assert f34_listed(server) == [sid] and server.current_session_id() == sid
+
+
+# F34-END

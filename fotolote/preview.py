@@ -624,44 +624,57 @@ class ProxyCache:
             self._evicting.release()
 
     def stats(self):
-        if not self.cache_dir.exists():
-            return {"hits": self._hits, "misses": self._misses, "bytes": 0, "entries": 0}
-        files = self._managed_files()
-        return {
-            "hits": self._hits,
-            "misses": self._misses,
-            "bytes": sum(p.stat().st_size for p in files),
-            "entries": len(files),
-        }
-
-    def clear(self):
-        """Delete only the program's own preview files (reserved names) at the top level."""
-        removed = freed = 0
-        if not self.cache_dir.is_dir():
-            return {"arquivos_removidos": 0, "bytes_liberados": 0}
+        """Raises OSError when the space cannot be measured: zero is never invented."""
+        total = count = 0
         for path in self._reserved_entries():
             try:
-                with self._key_lock(path.name):  # waits for a request that is sending it
-                    info = path.lstat()
-                    is_link = linked(path)
-                    if not is_link and not stat.S_ISREG(info.st_mode):
+                info = path.lstat()
+            except FileNotFoundError:
+                continue  # left meanwhile
+            if not linked(path) and stat.S_ISREG(info.st_mode):
+                total += info.st_size
+                count += 1
+        return {"hits": self._hits, "misses": self._misses, "bytes": total, "entries": count}
+
+    def clear(self):
+        """Delete only the program's own preview files (reserved names) at the top level.
+
+        Links are left alone. What is in use stays and is counted. Raises OSError when the
+        folder cannot be listed.
+        """
+        removed = freed = kept = kept_bytes = 0
+        for path in self._reserved_entries():
+            size = 0
+            try:
+                info = path.lstat()
+                if linked(path) or not stat.S_ISREG(info.st_mode):
+                    continue
+                size = info.st_size
+                with self._state:  # nobody can start using the file while this is held
+                    if path.name in self._key_locks:
+                        kept, kept_bytes = kept + 1, kept_bytes + size
                         continue
                     os.unlink(path)
+                    self._forget(path.name)  # E1-IMAGEM
             except FileNotFoundError:
                 continue
-            except OSError:
+            except OSError:  # on Windows: the file is open somewhere
+                kept, kept_bytes = kept + 1, kept_bytes + size
                 continue
             removed += 1
-            freed += 0 if is_link else info.st_size
-            with self._state:
-                self._forget(path.name)  # E1-IMAGEM
+            freed += size
         with self._state:  # E1-IMAGEM: what was cleared is decoded again when asked
             self._bases.clear()
-        return {"arquivos_removidos": removed, "bytes_liberados": freed}
+        return {
+            "arquivos_removidos": removed,
+            "bytes_liberados": freed,
+            "nao_removidos": kept,
+            "bytes_nao_removidos": kept_bytes,
+        }
 
     def _reserved_entries(self):
         try:
             names = os.listdir(self.cache_dir)
-        except OSError:
+        except FileNotFoundError:
             return []
         return [self.cache_dir / n for n in names if RESERVED_NAME.fullmatch(n)]

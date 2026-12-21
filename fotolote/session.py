@@ -1004,6 +1004,30 @@ class ReviewSession:
             row = self._library_row()
         return {"salvo_em": row and row["saved_at"], "mudancas": row["changes"] if row else 0}
 
+    # F34-BEGIN: the copy of the adjustments
+    @contextmanager
+    def consistent_read(self):
+        """Reads inside see one picture of the database; writers wait for the end."""
+        with self._lock:
+            self._conn.execute("BEGIN")
+            try:
+                yield
+            finally:
+                self._conn.rollback()  # nothing was written
+
+    def record_copy(self, name, directory, changes):
+        """Note a finished copy; not a decision. Returns when it was made."""
+        at = datetime.now().astimezone().isoformat(timespec="seconds")
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE library SET copy_at = ?, copy_name = ?, copy_dir = ?, copy_changes = ? "
+                "WHERE session_id = ?",
+                (at, name, str(directory), changes, self.session_id),
+            )
+        return at
+
+    # F34-END
+
     def photo_count(self):
         with self._lock:
             return self._conn.execute(
@@ -1663,7 +1687,7 @@ class ReviewSession:
         ):
             self._conn.execute(f"DELETE FROM {table} WHERE source_id = ?", (source_id,))
 
-    def restore_overlay(self, spec, approvals=True, pending=None):
+    def restore_overlay(self, spec, approvals=True, pending=None, complete=False):
         """Replace a freshly created session's decisions by stored ones, in one transaction.
 
         `spec` = {"groups": [{"label", "reference", "members": [source ids in order]}],
@@ -1787,6 +1811,11 @@ class ReviewSession:
                                 (source_id, sid, alert, revision_id, now),
                             )
                     self._refresh_group_sample(group_id, int(sess["sample_seed"]))
+                if complete:  # F34: visible only with every decision in
+                    self._conn.execute(
+                        "UPDATE library SET incomplete = 0, last_used_at = ? WHERE session_id = ?",
+                        (_now_exact(), sid),
+                    )
 
     def relink_rows(self):
         """Folder and photo identities (id, path, content hash) for matching a moved folder."""
@@ -6144,6 +6173,7 @@ def create_session(
     mode="pasta",
     progress=None,
     cancel=None,
+    incomplete=False,
 ):
     """C2 (ABERTURA): `progress(etapa, feitas, total, nome)`; `cancel` stops with OpenCancelled.
 
@@ -6207,6 +6237,10 @@ def create_session(
 
             conn.execute("UPDATE sessions SET source_mode = ? WHERE id = ?", (mode, session_id))
             _write_place(conn, session_id)  # F33: a new session is the last one used
+            if incomplete:  # F34: hidden until a restore puts its decisions in
+                conn.execute(
+                    "UPDATE library SET incomplete = 1 WHERE session_id = ?", (session_id,)
+                )
             frozen = (
                 members
                 if members is not None
@@ -6384,6 +6418,8 @@ def load_session(db_path, session_id=None, *, detector=None, progress=None, canc
             row = conn.execute(LATEST_SQL).fetchone()  # F33: last used, never an incomplete one
         else:
             row = conn.execute("SELECT id FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            if row is not None and _is_incomplete(conn, session_id):  # F34
+                row = None
         if row is None:
             raise ValueError("Sessão não encontrada")
         opened = ReviewSession(conn, db_file, row["id"], detector=detector)
@@ -6488,6 +6524,40 @@ def latest_session_id(db_path):
     if row is None:
         raise SessionNotFound(SESSION_NOT_FOUND_TEXT)
     return row["id"]
+
+
+# F34-BEGIN
+def _is_incomplete(conn, session_id):
+    """True while a restore has not put the decisions in: not to be opened."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'library'").fetchone():
+        return False
+    return bool(
+        conn.execute(
+            "SELECT 1 FROM library WHERE session_id = ? AND incomplete = 1", (session_id,)
+        ).fetchone()
+    )
+
+
+def _copy_block(row):
+    if row is None or row["copy_at"] is None:
+        return None
+    return {
+        "em": row["copy_at"],
+        "arquivo": row["copy_name"],
+        "pasta": row["copy_dir"],
+        "mudou_depois": row["changes"] > row["copy_changes"],
+    }
+
+
+def copy_info(db_path, session_id):
+    """The last finished copy of a listed session, or None; opens no photo."""
+    with _library_db(db_path) as conn:
+        _known_session(conn, session_id)
+        row = conn.execute("SELECT * FROM library WHERE session_id = ?", (session_id,)).fetchone()
+    return _copy_block(row)
+
+
+# F34-END
 
 
 def set_library_hidden(db_path, session_id, hidden):

@@ -12,7 +12,7 @@ Diagnóstico concluído em 19/12/2026. L01 autorizado em 19/12/2026. Este índic
 | [F06](features/F06.md) | Exportação e retomada | F05 | Em validação |
 | [F07](features/F07.md) | Lente, rotação e recorte assistidos | F05 | Em validação |
 | [F08](features/F08.md) | Lote de 2 mil e distribuição | F06 | Em validação |
-| [F09](features/F09.md) | Personalização aprendida | F08 e dados consentidos | Hipótese |
+| [F09](features/F09.md) | Personalização aprendida, com reconhecimento de pessoas | F08, F22, F40, F41 | Proposta |
 
 ## Extensões após o diagnóstico
 
@@ -51,7 +51,7 @@ O responsável confirmou que o MVP está aprovado e em uso pela fotógrafa. O re
 | [F31](features/F31.md) | Grupos de luz menos fragmentados | F03, F21, F22, F25 | Proposta |
 | [F32](features/F32.md) | Abrir pasta ou escolher fotos com prévia | F28 | Em validação |
 | [F33](features/F33.md) | Biblioteca local e salvamento automático | F20, F32 | Em validação |
-| [F34](features/F34.md) | Cópia dos ajustes, recuperação e espaço em disco | F20, F33 | Proposta |
+| [F34](features/F34.md) | Cópia dos ajustes, recuperação e espaço em disco | F20, F33 | Em validação |
 | [F35](features/F35.md) | Retirar avisos fotográficos da edição | F24, F26, F28 | Em validação |
 | [F36](features/F36.md) | Aplicar ajustes ou modelo ao ensaio inteiro | F10, F21, F25, F28, F32 | Em validação |
 | [F37](features/F37.md) | Identidade visual, biblioteca e bancada | F29, F30, F31, F34, F35, F36 | Proposta |
@@ -60,4 +60,4 @@ O responsável confirmou que o MVP está aprovado e em uso pela fotógrafa. O re
 | [F40](features/F40.md) | Mapa de estilo por ensaio, luz e tipo de foto | F39 | Proposta |
 | [F41](features/F41.md) | Prova cega de receitas por contexto | F10, F22, F40 | Proposta |
 
-**Marcos anteriores** — F02 decide o motor base. **MVP rápido no Windows 11**: `F05 → F06 → F08` (UI simples em 4 passos, exportação Pen Drive/Banlek e ícone por duplo clique, sem esperar F07). **Onda 2**: `F10`, `F13`, `F12` e `F20`. **Sob demanda**: `F07`, `F11`, `F14`, `F16`. **Congeladas (`Hipótese`)**: `F09`, `F15`, `F17`, `F18`, `F19`. A aprovação de cada marco depende da [avaliação](qa/protocolo.md). [L03](agentic/lotes/L03.md) entregou F05 e F06, ambas em validação. [L04](agentic/lotes/L04.md) entregou em 20/12/2026 F08, F10, F13, F12, F20, F07, F21 e F11, todas em validação, sem ficha pulada. O aceite humano é feito ao final com fotos reais e pode reabrir qualquer ficha. [L05](agentic/lotes/L05.md) respondeu em 20/12/2026 a dois testes reais com F22 a F26, todas em validação, e preparou a F27.
+**Marcos anteriores** — F02 decide o motor base. **MVP rápido no Windows 11**: `F05 → F06 → F08` (UI simples em 4 passos, exportação Pen Drive/Banlek e ícone por duplo clique, sem esperar F07). **Onda 2**: `F10`, `F13`, `F12` e `F20`. **Sob demanda**: `F07`, `F11`, `F14`, `F16`. **Congeladas (`Hipótese`)**: `F15`, `F17`, `F18`, `F19`. A aprovação de cada marco depende da [avaliação](qa/protocolo.md). [L03](agentic/lotes/L03.md) entregou F05 e F06, ambas em validação. [L04](agentic/lotes/L04.md) entregou em 20/12/2026 F08, F10, F13, F12, F20, F07, F21 e F11, todas em validação, sem ficha pulada. O aceite humano é feito ao final com fotos reais e pode reabrir qualquer ficha. [L05](agentic/lotes/L05.md) respondeu em 20/12/2026 a dois testes reais com F22 a F26, todas em validação, e preparou a F27.

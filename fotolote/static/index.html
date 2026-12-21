@@ -17,6 +17,18 @@
     <!-- F33-BEGIN: the ensaio on screen and whether it is saved -->
     <div id="save-box" class="save-box hidden">
       <span id="session-name" class="session-name"></span>
+      <!-- F34-BEGIN: menu of the ensaio -->
+      <div class="ensaio-menu-box">
+        <button type="button" id="btn-ensaio-menu" class="btn btn-secondary ensaio-menu-button"
+          aria-haspopup="menu" aria-expanded="false" aria-controls="ensaio-menu">Ensaio ▾</button>
+        <div id="ensaio-menu" class="ensaio-menu hidden" role="menu" aria-label="Ensaio aberto">
+          <button type="button" id="btn-menu-copy" class="btn btn-quiet" role="menuitem"
+            tabindex="-1">Criar cópia dos ajustes</button>
+          <button type="button" id="btn-menu-find" class="btn btn-quiet" role="menuitem"
+            tabindex="-1">Localizar pasta</button>
+        </div>
+      </div>
+      <!-- F34-END -->
       <span id="save-state" class="save-state" role="status" aria-live="polite"></span>
       <button type="button" id="btn-save-retry"
         class="btn btn-warn save-retry hidden">Tentar novamente</button>
@@ -117,9 +129,10 @@
     <section id="origin-notice" class="origin-notice hidden" role="status" aria-live="polite" aria-labelledby="origin-title">
       <h2 id="origin-title" tabindex="-1">A pasta das fotos mudou de lugar</h2>
       <p id="origin-text" class="origin-text"></p>
-      <p id="origin-help" class="helper-text">Seus ajustes estão guardados. Mostre onde a pasta está agora.</p>
+      <p id="origin-help" class="helper-text">Seus ajustes estão guardados.</p>
+      <p class="helper-text">Mostre onde estão os mesmos originais. Vamos conferir as fotos antes de religar os ajustes.</p>
       <div id="relink-form" class="relink-form">
-        <label for="relink-input" class="field-label">Onde a pasta está agora</label>
+        <label for="relink-input" class="field-label">Pasta onde estão os originais</label>
         <div class="folder-input-row">
           <input id="relink-input" type="text" class="text-input" autocomplete="off" aria-describedby="relink-error relink-pick-note" placeholder="Exemplo: /Volumes/HD/Ensaios/Evento">
           <button type="button" id="btn-relink-pick" class="btn btn-secondary btn-large">Escolher pasta…</button>
@@ -180,6 +193,12 @@
               class="btn btn-secondary btn-large">Abrir outro</button>
             <button type="button" id="btn-library-hidden"
               class="btn btn-quiet hidden" aria-pressed="false"></button>
+            <!-- F34-BEGIN -->
+            <button type="button" id="btn-restore-window" class="btn btn-quiet restore-entry"
+              aria-haspopup="dialog">Restaurar ajustes</button>
+            <button type="button" id="btn-settings" class="btn btn-quiet restore-entry"
+              aria-haspopup="dialog">Configurações</button>
+            <!-- F34-END -->
           </div>
         </section>
         <button type="button" id="btn-library-back"
@@ -208,6 +227,12 @@
             </button>
           </div>
           <p id="folder-pick-note" class="helper-text pick-note hidden" role="status"></p>
+          <!-- F34-BEGIN -->
+          <button type="button" id="btn-restore-window-form" class="btn btn-quiet restore-entry"
+            aria-haspopup="dialog">Restaurar ajustes</button>
+          <button type="button" id="btn-settings-form" class="btn btn-quiet restore-entry"
+            aria-haspopup="dialog">Configurações</button>
+          <!-- F34-END -->
         </form>
 
         <!-- F32-BEGIN -->
@@ -268,77 +293,6 @@
             <button type="button" id="btn-export-view-result" class="btn btn-secondary">Ver resultado da gravação</button>
           </p>
         </div>
-
-        <details id="care-details" class="care-details">
-          <summary id="care-summary">Cuidar deste ensaio e do computador</summary>
-
-          <div class="care-block">
-            <h3>Mudei a pasta de lugar</h3>
-            <p class="helper-text">Se você levou as fotos do ensaio para outro disco ou outra pasta, mostre onde elas estão agora. Seus ajustes são mantidos.</p>
-            <button type="button" id="btn-relink-open" class="btn btn-secondary" disabled>Mostrar onde a pasta está agora</button>
-          </div>
-
-          <div class="care-block">
-            <h3>Espaço das prévias</h3>
-            <p id="cache-text" class="helper-text" role="status" aria-live="polite">Abra esta área para ver quanto espaço as prévias ocupam.</p>
-            <button type="button" id="btn-cache-clear" class="btn btn-secondary">Liberar espaço</button>
-            <div id="cache-confirm" class="export-notice hidden" role="alertdialog" aria-labelledby="cache-confirm-text">
-              <p id="cache-confirm-text">As prévias serão refeitas quando você abrir as fotos. Suas fotos, ajustes e entregas não são apagados.</p>
-              <div class="export-actions">
-                <button type="button" id="btn-cache-no" class="btn btn-secondary">Não, deixar como está</button>
-                <button type="button" id="btn-cache-yes" class="btn btn-warn">Sim, liberar espaço</button>
-              </div>
-            </div>
-            <p id="cache-message" class="export-message" role="status" aria-live="polite"></p>
-          </div>
-
-          <div class="care-block">
-            <h3>Guardar as decisões</h3>
-            <p class="helper-text">Guarda seus ajustes em um arquivo pequeno, sem copiar as fotos.</p>
-            <label for="archive-dest-input" class="field-label">Pasta onde guardar</label>
-            <div class="folder-input-row">
-              <input id="archive-dest-input" type="text" class="text-input" autocomplete="off">
-              <button type="button" id="btn-archive-pick" class="btn btn-secondary">Escolher pasta…</button>
-              <button type="button" id="btn-archive-save" class="btn btn-primary" disabled>Guardar as decisões deste ensaio</button>
-            </div>
-            <p id="archive-pick-note" class="helper-text pick-note hidden" role="status"></p>
-            <p id="archive-message" class="export-message" role="status" aria-live="polite"></p>
-          </div>
-
-          <div class="care-block">
-            <h3>Trazer decisões guardadas</h3>
-            <p class="helper-text">Cria um ensaio novo com as decisões guardadas, usando as fotos da pasta que você indicar.</p>
-            <label for="restore-file-input" class="field-label">Arquivo de decisões</label>
-            <input id="restore-file-input" type="text" class="text-input" autocomplete="off" placeholder="Cole aqui o caminho completo do arquivo">
-            <label for="restore-folder-input" class="field-label">Pasta das fotos</label>
-            <div class="folder-input-row">
-              <input id="restore-folder-input" type="text" class="text-input" autocomplete="off">
-              <button type="button" id="btn-restore-pick" class="btn btn-secondary">Escolher pasta…</button>
-              <button type="button" id="btn-restore-start" class="btn btn-primary">Trazer</button>
-            </div>
-            <p id="restore-pick-note" class="helper-text pick-note hidden" role="status"></p>
-            <p id="restore-message" class="export-message" role="status" aria-live="polite"></p>
-            <p id="restore-engine" class="relink-careful hidden" role="status"></p>
-            <button type="button" id="btn-restore-open" class="btn btn-primary hidden">Abrir o ensaio trazido</button>
-          </div>
-
-          <!-- UPDATE-UI-BEGIN (F27) -->
-          <div class="care-block">
-            <h3>Versão do programa</h3>
-            <p id="update-version" class="helper-text"></p>
-            <label class="stacks-check"><input type="checkbox" id="chk-update-check" checked> Procurar versão nova ao abrir</label>
-            <p class="helper-text">O programa só pergunta, uma vez ao abrir, qual é a versão mais nova. Nenhuma foto nem informação sua é enviada.</p>
-            <p id="update-pref-message" class="export-message" role="status" aria-live="polite"></p>
-          </div>
-          <!-- UPDATE-UI-END -->
-
-          <div class="care-block">
-            <h3>Algo não funcionou?</h3>
-            <p class="helper-text">Junta em um arquivo as informações que ajudam a entender o problema. Suas fotos não entram nele.</p>
-            <button type="button" id="btn-diagnostics" class="btn btn-secondary">Gerar pacote de diagnóstico</button>
-            <p id="diagnostics-note" class="helper-text" role="status"></p>
-          </div>
-        </details>
       </div>
     </section>
 
@@ -1081,6 +1035,122 @@
       </div>
     </div>
   </div>
+
+  <!-- F34-SETTINGS-BEGIN -->
+  <div id="settings-window" class="modal-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="settings-title">
+    <div class="modal-card f34-card">
+      <h2 id="settings-title">Configurações</h2>
+      <div class="f34-body">
+        <section class="f34-block" aria-labelledby="settings-storage-title">
+          <h3 id="settings-storage-title">Armazenamento</h3>
+          <p class="helper-text">Se faltar espaço, libere o que as prévias ocupam. Elas serão refeitas. Fotos, ajustes e entregas ficam onde estão.</p>
+          <p id="cache-text" class="f34-strong" role="status" aria-live="polite"></p>
+          <button type="button" id="btn-cache-clear" class="btn btn-primary">Liberar espaço das prévias</button>
+          <div id="cache-confirm" class="export-notice hidden" role="alertdialog" aria-labelledby="cache-confirm-text">
+            <p id="cache-confirm-text">As prévias serão refeitas quando você abrir as fotos. Suas fotos, ajustes e entregas não são apagados.</p>
+            <div class="export-actions">
+              <button type="button" id="btn-cache-no" class="btn btn-secondary">Não, deixar como está</button>
+              <button type="button" id="btn-cache-yes" class="btn btn-primary">Sim, liberar espaço</button>
+            </div>
+          </div>
+          <p id="cache-message" class="export-message" role="status" aria-live="polite"></p>
+        </section>
+        <!-- UPDATE-UI-BEGIN (F27) -->
+        <section class="f34-block" aria-labelledby="settings-version-title">
+          <h3 id="settings-version-title">Versão do programa</h3>
+          <p id="update-version" class="helper-text"></p>
+          <label class="stacks-check"><input type="checkbox" id="chk-update-check" checked> Procurar versão nova ao abrir</label>
+          <p class="helper-text">O programa só pergunta, uma vez ao abrir, qual é a versão mais nova. Nenhuma foto nem informação sua é enviada.</p>
+          <p id="update-pref-message" class="export-message" role="status" aria-live="polite"></p>
+        </section>
+        <!-- UPDATE-UI-END -->
+        <section class="f34-block" aria-labelledby="settings-help-title">
+          <h3 id="settings-help-title">Algo não funcionou?</h3>
+          <p class="helper-text">Junta em um arquivo as informações que ajudam a entender o problema. Suas fotos não entram nele.</p>
+          <button type="button" id="btn-diagnostics" class="btn btn-secondary">Gerar pacote de diagnóstico</button>
+          <p id="diagnostics-note" class="helper-text f34-path" role="status"></p>
+        </section>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="btn-settings-close" class="btn btn-secondary btn-large">Fechar</button>
+      </div>
+    </div>
+  </div>
+  <!-- F34-SETTINGS-END -->
+
+  <!-- F34-COPY-BEGIN -->
+  <div id="copy-window" class="modal-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="copy-title">
+    <div class="modal-card f34-card">
+      <h2 id="copy-title">Criar cópia dos ajustes</h2>
+      <div class="f34-body">
+        <p>Salva um arquivo com suas decisões até agora. Guarde as fotos separadamente.</p>
+        <p class="helper-text">É bom guardar a cópia em outro disco ou pen drive: uma cópia neste mesmo computador não ajuda se o disco estragar.</p>
+        <div class="f34-block">
+          <p id="copy-last" class="f34-path" role="status" aria-live="polite"></p>
+          <p id="copy-changed" class="f34-strong" role="status" aria-live="polite"></p>
+        </div>
+        <label for="archive-dest-input" class="field-label">Pasta onde guardar a cópia</label>
+        <div class="folder-input-row">
+          <input id="archive-dest-input" type="text" class="text-input" autocomplete="off" placeholder="Escolha ou cole o caminho da pasta">
+          <button type="button" id="btn-archive-pick" class="btn btn-secondary">Escolher pasta…</button>
+        </div>
+        <p id="archive-pick-note" class="helper-text pick-note hidden" role="status"></p>
+      </div>
+      <p id="archive-message" class="export-message f34-path" role="status" aria-live="polite"></p>
+      <div class="modal-actions">
+        <button type="button" id="btn-copy-close" class="btn btn-secondary btn-large">Fechar</button>
+        <button type="button" id="btn-archive-save" class="btn btn-primary btn-large">Criar cópia</button>
+      </div>
+    </div>
+  </div>
+  <!-- F34-COPY-END -->
+
+  <!-- F34-RESTORE-BEGIN -->
+  <div id="restore-window" class="modal-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="restore-title">
+    <div class="modal-card f34-card">
+      <h2 id="restore-title">Restaurar ajustes</h2>
+      <div class="f34-body">
+        <p>Escolha a cópia e a pasta de fotos. Um novo ensaio será criado sem substituir o atual.</p>
+        <label for="restore-file-input" class="field-label">Cópia dos ajustes</label>
+        <div class="folder-input-row">
+          <input id="restore-file-input" type="text" class="text-input" autocomplete="off" placeholder="Escolha ou cole o caminho do arquivo">
+          <button type="button" id="btn-restore-file-pick" class="btn btn-secondary">Escolher arquivo…</button>
+          <button type="button" id="btn-restore-read" class="btn btn-secondary">Ler a cópia</button>
+        </div>
+        <p id="restore-file-note" class="helper-text pick-note hidden" role="status"></p>
+        <div id="restore-info" class="f34-block hidden">
+          <p id="restore-info-text" class="f34-strong" role="status" aria-live="polite"></p>
+          <p id="restore-engine" class="relink-careful hidden" role="status"></p>
+          <p id="restore-scope" class="relink-careful hidden" role="status"></p>
+        </div>
+        <div id="restore-folder-box" class="hidden">
+          <label for="restore-folder-input" class="field-label">Pasta das fotos</label>
+          <div class="folder-input-row">
+            <input id="restore-folder-input" type="text" class="text-input" autocomplete="off" placeholder="Escolha ou cole o caminho da pasta">
+            <button type="button" id="btn-restore-pick" class="btn btn-secondary">Escolher pasta…</button>
+          </div>
+          <p id="restore-pick-note" class="helper-text pick-note hidden" role="status"></p>
+        </div>
+      </div>
+      <div id="restore-bar" class="progress-bar hidden" role="progressbar" aria-label="Andamento da restauração" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div id="restore-bar-fill" class="progress-fill"></div>
+      </div>
+      <p id="restore-message" class="export-message" role="status" aria-live="polite"></p>
+      <div class="modal-actions">
+        <button type="button" id="btn-restore-close" class="btn btn-secondary btn-large">Fechar</button>
+        <button type="button" id="btn-restore-cancel" class="btn btn-secondary btn-large hidden">Cancelar a restauração</button>
+        <button type="button" id="btn-restore-again"
+          class="btn btn-secondary btn-large hidden">Restaurar outra cópia</button>
+        <button type="button" id="btn-restore-start" class="btn btn-primary btn-large" disabled
+          aria-describedby="restore-engine restore-scope">Restaurar ajustes</button>
+        <button type="button" id="btn-restore-open" class="btn btn-primary btn-large hidden">Abrir o ensaio restaurado</button>
+      </div>
+    </div>
+  </div>
+  <!-- F34-RESTORE-END -->
 
   <div id="app-closed-notice" class="app-closed hidden" role="alert" tabindex="-1">
     <p>Pode fechar esta janela.</p>

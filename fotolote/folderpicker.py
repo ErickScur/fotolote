@@ -145,20 +145,25 @@ def pick_folder(
     *, platform=sys.platform, run=subprocess.run, timeout=300, owner=None, release=None
 ):
     """Return the chosen existing directory, or None if cancelled or nothing valid came back."""
+    return _owned(platform, owner, release, _candidates, os.path.isdir, run, timeout)
+
+
+def _owned(platform, owner, release, candidates, accept, run, timeout):
+    """Run a chooser owned by the window in front, which is turned on again afterwards."""
     extra, hwnd = {}, 0
     if platform == "win32":
         hwnd = (owner or _foreground_window)()
         env = {**os.environ, "FOTOLOTE_DONO": str(hwnd)}
         extra = {"creationflags": NO_WINDOW, "env": env}
     try:
-        return _run_chooser(platform, run, timeout, extra)
+        return _run_chooser(candidates(platform), accept, run, timeout, extra)
     finally:
         if hwnd:
             (release or _give_back)(hwnd)
 
 
-def _run_chooser(platform, run, timeout, extra):
-    for args in _candidates(platform):
+def _run_chooser(candidates, accept, run, timeout, extra):
+    for args in candidates:
         try:
             done = run(
                 args,
@@ -180,8 +185,59 @@ def _run_chooser(platform, run, timeout, extra):
         if done.returncode != 0:
             return None
         chosen = _clean(done.stdout)
-        return chosen if chosen and os.path.isdir(chosen) else None
+        return chosen if chosen and accept(chosen) else None
     raise PickerUnavailable("Nenhum seletor de pastas disponível")
+
+
+# F34-BEGIN: the chooser of one copy of the adjustments, in the mold of pick_folder
+ARCHIVE_WINDOWS_SCRIPT = (
+    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+    "Add-Type -AssemblyName System.Windows.Forms; "
+    "Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition '"
+    "public class FotoloteDono : System.Windows.Forms.IWin32Window { "
+    "System.IntPtr h; public FotoloteDono(long v) { h = new System.IntPtr(v); } "
+    "public System.IntPtr Handle { get { return h; } } }'; "
+    "$d = New-Object System.Windows.Forms.OpenFileDialog; "
+    "$d.Title = 'Escolha a cópia dos ajustes'; "
+    "$d.Filter = 'Cópia dos ajustes (*.json)|*.json'; "
+    "$dono = [long]$env:FOTOLOTE_DONO; "
+    "$r = if ($dono) { $d.ShowDialog((New-Object FotoloteDono $dono)) } "
+    "else { $d.ShowDialog() }; "
+    "if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.FileName) }"
+)
+ARCHIVE_MAC_SCRIPT = (
+    'POSIX path of (choose file with prompt "Escolha a cópia dos ajustes" of type {"public.json"})'
+)
+ARCHIVE_TK_SCRIPT = TK_SCRIPT.replace(
+    "filedialog.askdirectory(title='Escolha a pasta')",
+    "filedialog.askopenfilename(title='Escolha a cópia dos ajustes', "
+    "filetypes=[('Cópia dos ajustes', '*.json')])",
+)
+
+
+def _archive_candidates(platform):
+    tk = [] if getattr(sys, "frozen", False) else [[sys.executable, "-c", ARCHIVE_TK_SCRIPT]]
+    if platform == "win32":
+        return [["powershell", "-NoProfile", "-STA", "-Command", ARCHIVE_WINDOWS_SCRIPT], *tk]
+    if platform == "darwin":
+        return [["osascript", "-e", ARCHIVE_MAC_SCRIPT], *tk]
+    return tk
+
+
+def _is_copy_file(path):
+    return path.lower().endswith(".json") and os.path.isfile(path)
+
+
+def pick_archive(*, platform=sys.platform, run=None, timeout=300, owner=None, release=None):
+    """Return the chosen existing `.json` file, or None if cancelled or nothing valid."""
+    if run is None:
+        if os.environ.get("FOTOLOTE_SEM_JANELA"):  # automated runs never block on a window
+            raise PickerUnavailable("Janelas desligadas")
+        run = subprocess.run
+    return _owned(platform, owner, release, _archive_candidates, _is_copy_file, run, timeout)
+
+
+# F34-END
 
 
 # F32-BEGIN

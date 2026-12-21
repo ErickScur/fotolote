@@ -856,7 +856,7 @@ select {
   padding: 4px 10px;
 }
 
-/* F20: pasta movida, cuidados com o ensaio e o computador */
+/* F20: pasta movida */
 .origin-notice {
   flex: none;
   max-height: 45vh;
@@ -913,42 +913,6 @@ select {
   padding: 10px 14px;
   border-left: 4px solid var(--accent);
   background: var(--bg-stage);
-}
-
-.care-details {
-  margin-top: 28px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.care-details > summary {
-  cursor: pointer;
-  font-size: 18px;
-  font-weight: 700;
-  padding: 8px 0;
-}
-
-.care-block {
-  margin: 18px 0;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.care-block:last-child {
-  border-bottom: 0;
-}
-
-.care-block h3 {
-  margin: 0 0 6px;
-  font-size: 19px;
-}
-
-.care-block .folder-input-row {
-  margin-top: 6px;
-}
-
-.care-block .text-input {
-  min-width: 0;
 }
 
 /* F21: escolha do modo de aplicação ao grupo */
@@ -3604,7 +3568,7 @@ img.provisional {
 }
 /* While she shows where the folder is, that panel is what matters: the card gets compact. */
 .workspace:has(#origin-notice:not(.hidden)) .has-library :is(.summary-grid, .library-search-row,
-  .lead, .care-details) {
+  .lead) {
   display: none;
 }
 
@@ -3629,3 +3593,147 @@ img.provisional {
 }
 
 /* F33-END */
+
+/* F34-BEGIN: menu of the ensaio and the windows of copy, restore and settings */
+.save-box {
+  grid-template-columns: minmax(0, max-content) auto auto;
+  grid-template-areas: "name menu retry" "state menu retry";
+  justify-content: start;
+  /* A long name gives way (dots, full in the title) before the top line breaks. */
+  flex: 1 1 200px;
+  min-width: 0;
+  max-width: 440px;
+}
+
+.ensaio-menu-box {
+  grid-area: menu;
+  position: relative;
+}
+
+.ensaio-menu-button {
+  min-height: 36px;
+  padding: 4px 12px;
+  font-size: 14px;
+}
+
+.ensaio-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 240px;
+  padding: 6px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.ensaio-menu .btn {
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.restore-entry {
+  text-decoration: underline;
+}
+
+.folder-form > .restore-entry {
+  margin: 10px 10px 0 0;
+}
+
+/* The window never passes the screen: its middle scrolls and the buttons stay in sight. */
+.f34-card {
+  display: flex;
+  flex-direction: column;
+  max-width: 640px;
+  max-height: 100%;
+  padding: 20px 24px;
+}
+
+.f34-card h2 {
+  margin: 0 0 10px;
+}
+
+.f34-card > :not(.f34-body) {
+  flex: none;
+}
+
+.f34-body {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 4px 2px 2px;
+  color-scheme: dark;
+}
+
+.f34-body p {
+  margin: 0 0 10px;
+}
+
+.f34-block {
+  margin: 0 0 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.f34-block h3 {
+  margin: 0 0 4px;
+  font-size: 18px;
+}
+
+.f34-body > .f34-block:last-child {
+  border-bottom: 0;
+  margin-bottom: 0;
+}
+
+.f34-card .folder-input-row {
+  flex-wrap: wrap;
+}
+
+.f34-card .text-input {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.f34-strong {
+  font-weight: 700;
+}
+
+.f34-path {
+  overflow-wrap: anywhere;
+}
+
+.f34-card .export-message {
+  margin: 10px 0 0;
+  color: var(--text-main);
+}
+
+.f34-card .export-message:empty {
+  display: none;
+}
+
+.f34-card .progress-bar {
+  margin-top: 10px;
+}
+
+.f34-card .modal-actions {
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+/* F34-END */
+
+/* F34-BEGIN */
+#restore-info {
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+
+#restore-window .modal-actions .btn {
+  padding-left: 14px;
+  padding-right: 14px;
+}
+/* F34-END */
