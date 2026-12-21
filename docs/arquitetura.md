@@ -72,6 +72,8 @@ O SQLite passou ao esquema v2 (`export_jobs`, `export_items`, `export_leases`). 
 
 `fotolote.stacks` agrupa [fotos parecidas](features/F11.md) consecutivas do mesmo grupo e câmera, com até 3 segundos de intervalo e miniaturas semelhantes, e sugere uma por nitidez e luz, com o motivo em palavras. As pilhas ficam em tabelas próprias (esquema v7) e não entram em aprovação, receita nem exportação. O cálculo roda em segundo plano, fora do bloqueio do ensaio.
 
+A [biblioteca](features/F33.md) é uma linha por ensaio no mesmo SQLite (esquema v11). Gatilhos registram a última decisão gravada dentro da própria transação. A lista não abre sessões nem lê fotos.
+
 ### Arquitetura do MVP desktop (F05–F08) · 19/12/2026
 
 Decisões [D06 e D11–D16](DECISIONS.md) otimizadas para entrega rápida, uso pessoal no notebook Windows 11 Pro (i7-9750H, 16 GB RAM, RTX 2060, 200 GB SSD + 500 GB HD + pen drive) e máxima simplicidade de uso (usuária de 55 anos habituada a Lightroom/Photoshop):

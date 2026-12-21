@@ -90,3 +90,11 @@
 | D-P4 | Aprovada | O arquivo não usado do par não é lido nem tem SHA-256 na abertura (fica vazio) | Se o NEF passar a ser o arquivo preferido ou usado em alguma etapa |
 | D-P5 | Aceita com limite | Prévia e miniatura lembram o SHA-256 conferido por caminho, tamanho e data. Um original trocado por outro de mesmo tamanho e mesma data passa na prévia; a gravação confere o SHA-256 completo | Se a recusa imediata na tela for exigida para qualquer troca |
 | D-P6 | Aprovada | Miniatura linear com redução proporcional do JPEG, linearização por tabela e redução antes de linearizar. Diferença numérica pequena (até ~0,01 EV) aceita porque as medidas e propostas ficaram dentro das tolerâncias | Se a comparação visual com as finais reais apontar diferença |
+
+## Biblioteca e salvamento · L08 · 21/12/2026
+
+| ID | Estado | Decisão e motivo | Quando rever |
+|---|---|---|---|
+| D21 | Aprovada com o lote | A biblioteca fica no banco existente e o horário de "Salvo" é gravado por gatilho na transação da decisão | Se os gatilhos pesarem em ensaios reais grandes |
+| D22 | Aprovada com o lote | O programa abre na lista de ensaios, sem ler as fotos do último | Se ela preferir cair direto no último ensaio |
+| D23 | Aceita com limite | Ao reabrir, foto com mesmo tamanho e mesma data não é lida de novo, no limite de D-P5 | Se for exigida recusa imediata de qualquer troca |

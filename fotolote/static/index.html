@@ -14,6 +14,14 @@
       <span class="brand-mark" aria-hidden="true">◉</span>
       <span class="brand-title">Fotolote</span>
     </div>
+    <!-- F33-BEGIN: the ensaio on screen and whether it is saved -->
+    <div id="save-box" class="save-box hidden">
+      <span id="session-name" class="session-name"></span>
+      <span id="save-state" class="save-state" role="status" aria-live="polite"></span>
+      <button type="button" id="btn-save-retry"
+        class="btn btn-warn save-retry hidden">Tentar novamente</button>
+    </div>
+    <!-- F33-END -->
 
     <nav class="steps-nav" aria-label="Etapas do trabalho">
       <button type="button" class="step-btn active" data-step="1">1. Fotos</button>
@@ -54,6 +62,16 @@
     <div id="status-banner" class="status-banner hidden" role="status" aria-live="polite"></div>
     <button type="button" id="btn-banner-close" class="banner-close hidden" aria-label="Fechar o aviso" title="Fechar o aviso">×</button>
   </div>
+
+  <!-- F33-BEGIN: she is about to leave an ensaio that could not be saved -->
+  <div id="switch-warning" class="close-confirm switch-warning hidden"
+    role="alertdialog" aria-labelledby="switch-text">
+    <span id="switch-text"></span>
+    <button type="button" id="btn-switch-retry" class="btn btn-primary">Tentar novamente</button>
+    <button type="button" id="btn-switch-force" class="btn btn-warn">Abrir mesmo assim</button>
+    <button type="button" id="btn-switch-stay" class="btn btn-secondary">Ficar aqui</button>
+  </div>
+  <!-- F33-END -->
 
   <section id="queue-panel" class="queue-panel hidden" aria-labelledby="queue-title">
     <button type="button" id="btn-queue-toggle" class="queue-toggle" aria-expanded="false" aria-controls="queue-body">
@@ -135,10 +153,38 @@
     <!-- PASSO 1: FOTOS -->
     <section id="step-1" class="step-panel start">
       <div class="welcome-card">
-        <h1>Escolha a pasta com as fotos do evento</h1>
-        <p class="lead">
+        <h1 id="start-title">Escolha a pasta com as fotos do evento</h1>
+        <p id="start-lead" class="lead">
           As fotos originais nunca são alteradas. Tudo o que você ajustar fica salvo automaticamente neste computador.
         </p>
+
+        <!-- F33-BEGIN: Seus ensaios -->
+        <div id="library-error" class="library-error hidden" role="alert">
+          <p id="library-error-text"></p>
+          <button type="button" id="btn-library-reload"
+            class="btn btn-secondary">Tentar de novo</button>
+        </div>
+        <section id="library-panel" class="library-panel hidden" aria-labelledby="start-title">
+          <div id="library-search-row" class="library-search-row hidden">
+            <label for="library-search" class="library-search-label">Procurar pelo nome</label>
+            <input id="library-search" type="search" class="text-input" autocomplete="off">
+          </div>
+          <div id="library-undo" class="library-undo hidden" role="status">
+            <span id="library-undo-text"></span>
+            <button type="button" id="btn-library-undo" class="btn btn-secondary">Desfazer</button>
+          </div>
+          <ul id="library-list" class="library-list" aria-label="Seus ensaios"></ul>
+          <p id="library-empty" class="helper-text hidden">Nenhum ensaio com esse nome.</p>
+          <div class="library-actions">
+            <button type="button" id="btn-library-new"
+              class="btn btn-secondary btn-large">Abrir outro</button>
+            <button type="button" id="btn-library-hidden"
+              class="btn btn-quiet hidden" aria-pressed="false"></button>
+          </div>
+        </section>
+        <button type="button" id="btn-library-back"
+          class="btn btn-quiet library-back hidden">← Voltar aos meus ensaios</button>
+        <!-- F33-END -->
 
         <form id="folder-form" class="folder-form">
           <label for="folder-input" class="field-label">Pasta das fotos</label>
@@ -196,7 +242,7 @@
 
         <div id="session-summary-box" class="summary-box hidden">
           <div class="summary-head">
-            <h2>Pasta carregada com sucesso</h2>
+            <h2 id="summary-title">Pasta carregada com sucesso</h2>
             <div class="summary-actions">
               <button type="button" id="btn-go-step2" class="btn btn-primary btn-large">
                 Continuar para 2. Editar as fotos →
@@ -1025,6 +1071,10 @@
         <button type="button" id="btn-modal-cancel" class="btn btn-secondary btn-large">
           Cancelar
         </button>
+        <!-- F33-BEGIN -->
+        <button type="button" id="btn-modal-alt"
+          class="btn btn-secondary btn-large hidden"></button>
+        <!-- F33-END -->
         <button type="button" id="btn-modal-confirm" class="btn btn-primary btn-large">
           Confirmar aplicação
         </button>

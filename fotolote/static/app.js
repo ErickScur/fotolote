@@ -240,6 +240,284 @@
   byId("btn-banner-close").addEventListener("click", function () { showBanner(""); });
   /* VIEWER-ZOOM-END */
 
+  /* F33-BEGIN: whether what she did is saved on this computer. Every request that changes the
+     ensaio is followed here; "Salvo" is only said after the program answered. */
+  const SAVE_PATH = new RegExp("^/api/sessions/[^/]+/(?:"
+    + "photos/[^/]+/(?:controls|autosave|left-out|follow-group|geometry|retry-read)|"
+    + "left-out|retry-read|(?:selection|all)/apply|undo|redo-automatic|"
+    + "relink/apply|groups/(?:merge|split|[^/]+/apply)|"
+    + "stacks/[^/]+/(?:choose|keep-all)|"
+    + "presets(?:/(?:import|retirar)|/[^/]+/(?:duplicate|favorite|remove|apply|photo))?)$");
+  const LOST_TEXT = "Não foi possível falar com o programa. Confira se ele continua aberto.";
+  const saveUi = {
+    sid: null, pending: 0, waiters: [], failed: [], at: null, known: false, done: 0,
+    retrying: false,
+  };
+
+  function saveTicket(path, method, payload) {
+    if (method !== "POST" || !SAVE_PATH.test(path) || (payload && payload.simular)) return null;
+    saveUi.pending += 1;
+    const ticket = {
+      sid: state.sessionId, path: path, payload: payload, body: JSON.stringify(payload),
+      auto: /\/autosave$/.test(path), before: saveUi.at, done: saveUi.done,
+    };
+    saveRender();
+    return ticket;
+  }
+
+  function saveSame(a, b) {
+    return a.path === b.path && a.body === b.body;
+  }
+
+  /* outcome: "ok", "refused" (a rule said no), "server" (said it was not written) or "lost". */
+  function saveClose(ticket, outcome, res) {
+    if (!ticket) return;
+    saveUi.pending -= 1;
+    if (ticket.sid === saveUi.sid) {
+      const others = saveUi.failed.filter(function (job) { return !saveSame(job, ticket); });
+      if (outcome === "ok") {
+        saveUi.done += 1;
+        saveUi.failed = others;
+        saveUi.known = true;
+        const at = saveTimeOf(res);
+        if (at) saveTime(at);
+        else if (!ticket.auto && saveUi.at) saveAskTime(ticket.sid);
+      } else if ((outcome === "server" || outcome === "lost") && !ticket.auto) {
+        /* adjustments that failed are kept by the autosave itself */
+        ticket.lost = outcome === "lost";
+        saveUi.failed = others.concat([ticket]);
+      }
+    }
+    if (!saveUi.pending) {
+      const waiting = saveUi.waiters;
+      saveUi.waiters = [];
+      waiting.forEach(function (done) { done(); });
+    }
+    saveRender();
+    renderAutosaveStatus();
+  }
+
+  function saveTimeOf(res) {
+    if (!res) return null;
+    const block = res.biblioteca || (res.state && res.state.biblioteca);
+    return res.salvo_em || (block && block.salvo_em) || null;
+  }
+
+  function saveTime(at) {
+    if (at && (!saveUi.at || at > saveUi.at)) saveUi.at = at;
+  }
+
+  async function saveEntry(sid) {
+    const resp = await fetch("/api/library", {
+      method: "GET", headers: { "X-Fotolote-Token": authKey },
+    });
+    if (!resp.ok) throw new Error(LOST_TEXT);
+    const body = await resp.json();
+    return (body.ensaios || []).find(function (item) { return item.id === sid; }) || null;
+  }
+
+  /* An answer without the time (the stacks, the models): the list of ensaios has it. */
+  async function saveAskTime(sid) {
+    try {
+      const entry = await saveEntry(sid);
+      if (entry && sid === saveUi.sid) {
+        saveTime(entry.salvo_em);
+        saveRender();
+      }
+    } catch (_e) {
+      /* the previous time stays */
+    }
+  }
+
+  function saveAdoptSession(newState) {
+    if (saveUi.sid !== newState.session_id) {
+      saveUi.sid = newState.session_id;
+      saveUi.failed = [];
+      saveUi.at = null;
+      saveUi.known = false;
+      crop.angleMoving = false;
+    }
+    if (newState.biblioteca) {
+      saveUi.known = true;
+      saveTime(newState.biblioteca.salvo_em);
+    }
+  }
+
+  function saveMoving() {
+    return Boolean(auto.touched && Object.keys(auto.touched.keys).length)
+      || Boolean(crop.gesture || crop.angleMoving);
+  }
+
+  function saveClock(iso) {
+    const when = new Date(iso);
+    if (Number.isNaN(when.getTime())) return "";
+    return String(when.getHours()).padStart(2, "0") + ":"
+      + String(when.getMinutes()).padStart(2, "0");
+  }
+
+  function saveSetText(el, text) {
+    if (el.textContent !== text) el.textContent = text;  /* said once, not on every render */
+  }
+
+  function saveRender() {
+    const open = Boolean(state.sessionId);
+    byId("save-box").classList.toggle("hidden", !open);
+    if (!open) return;
+    switchFollow();
+    const block = state.data && state.data.biblioteca;
+    saveSetText(byId("session-name"), (block && block.nome) || "");
+    byId("session-name").setAttribute("title", (block && block.nome) || "");
+    const busy = auto.pending > 0 || saveUi.pending > 0;
+    const failed = auto.failed.size > 0 || saveUi.failed.length > 0;
+    let words = "";
+    if (busy || (!failed && saveMoving())) {
+      words = "Salvando…";
+    } else if (failed) {
+      words = "Não foi possível salvar";
+    } else if (saveUi.at) {
+      words = "Salvo neste computador às " + saveClock(saveUi.at);
+    } else if (saveUi.known) {
+      words = "Salvo neste computador";
+    }
+    saveSetText(byId("save-state"), words);
+    byId("save-state").classList.toggle("save-failed", failed && !busy);
+    byId("btn-save-retry").classList.toggle("hidden", !failed || busy);
+  }
+
+  function saveIdle() {
+    if (!saveUi.pending) return Promise.resolve();
+    return new Promise(function (resolve) { saveUi.waiters.push(resolve); });
+  }
+
+  /* Before leaving the ensaio: what she moved goes, the saves on their way end. True when
+     nothing is left unsaved. */
+  async function saveSettle() {
+    autosaveFlush();
+    await autosaveIdle();
+    await saveIdle();
+    await autosaveIdle();
+    return !(auto.failed.size || saveUi.failed.length);
+  }
+
+  /* One mark per thing not saved, to tell what she already accepted from what is new. */
+  function saveMarks() {
+    return Array.from(auto.failed, function (entry) { return JSON.stringify(entry); })
+      .concat(saveUi.failed.map(function (job) { return job.path + job.body; }));
+  }
+
+  function saveUnsavedWords() {
+    const photos = auto.failed.size;
+    const said = [];
+    if (photos) {
+      said.push(photos === 1
+        ? "O ajuste de 1 foto ainda não foi guardado e vai se perder."
+        : "Os ajustes de " + formatCount(photos) + " fotos ainda não foram guardados e vão "
+          + "se perder.");
+    }
+    if (saveUi.failed.length) {
+      said.push(photos
+        ? "Outra mudança também não foi salva."
+        : "A última mudança não foi salva e vai se perder.");
+    }
+    return said.join(" ");
+  }
+
+  /* The open ensaio as the program has it, without losing what is only on the screen. */
+  async function saveReload(sid) {
+    const fresh = await requestServer("/api/sessions/" + encodeURIComponent(sid), "GET");
+    if (sid !== state.sessionId) return;
+    const kept = auto.failed.has(state.selectedPhotoId) ? readSliders() : null;
+    ingestSessionState(fresh);
+    if (kept && auto.failed.has(state.selectedPhotoId)) populateSliders(kept);
+  }
+
+  /* The change was saved but the program could not send it back: never "not saved", never sent
+     again. The ensaio is read once more; the failure handed to the caller only says so. */
+  async function saveWritten(ticket, path, text) {
+    saveClose(ticket, "ok");
+    const sid = state.sessionId;
+    let words = text;
+    if (sid && path.indexOf("/api/sessions/" + encodeURIComponent(sid) + "/") === 0) {
+      try {
+        await saveReload(sid);
+        words = "A mudança foi salva.";
+      } catch (_e) {
+        /* the words of the program stay: they ask her to reload the page */
+      }
+    }
+    const failure = new Error(words);
+    failure.saved = true;
+    return failure;
+  }
+
+  /* Once each. A request whose answer was lost is only sent again when the program shows
+     nothing was written since; one made before newer changes is never replayed over them. */
+  async function saveRetry() {
+    if (saveUi.retrying || !state.sessionId) return false;
+    saveUi.retrying = true;
+    const droppedBefore = auto.dropped;
+    let leftBehind = false;
+    const sid = state.sessionId;
+    try {
+      const doneBefore = saveUi.done;
+      autosaveRetryAll();
+      await autosaveIdle();
+      const jobs = saveUi.failed.slice();
+      let message = "";
+      for (const job of jobs) {
+        if (sid !== state.sessionId) return false;
+        let replay = true;
+        if (job.done !== doneBefore) {
+          replay = false;
+          message = "Depois da falha você fez outras mudanças. Para não passar por cima delas, "
+            + "faça de novo a ação que não foi salva.";
+        } else if (job.lost) {
+          const entry = await saveEntry(sid);
+          if (sid !== state.sessionId) return false;
+          if (!entry || entry.salvo_em !== job.before) {
+            replay = false;
+            message = "A tela mostra agora o que está salvo. Confira: se a última mudança não "
+              + "aparecer, faça de novo.";
+            if (entry) saveTime(entry.salvo_em);
+          }
+        }
+        if (!replay) {
+          leftBehind = true;
+          saveUi.failed = saveUi.failed.filter(function (other) { return other !== job; });
+          continue;
+        }
+        try {
+          await requestServer(job.path, "POST", job.payload);
+        } catch (err) {
+          message = err.message;
+          if (saveUi.failed.some(function (other) { return saveSame(other, job); })) break;
+          if (!err.saved) leftBehind = true;
+          saveUi.failed = saveUi.failed.filter(function (other) { return other !== job; });
+        }
+      }
+      if (jobs.length) await saveReload(sid);
+      if (sid !== state.sessionId) return false;
+      if (auto.dropped !== droppedBefore) {  /* an adjustment the program would not take */
+        leftBehind = true;
+        message = message
+          || "Uma foto mudou em outro lugar e o ajuste não foi gravado. Confira e faça de novo.";
+      }
+      const left = saveUi.failed.length || auto.failed.size;
+      showBanner(message || (left ? "" : "Pronto, está salvo."));
+      return !left && !leftBehind;
+    } catch (err) {
+      showBanner(err.message);
+      return false;
+    } finally {
+      saveUi.retrying = false;
+      saveRender();
+      renderAutosaveStatus();
+    }
+  }
+
+  byId("btn-save-retry").addEventListener("click", saveRetry);
+  /* F33-END */
+
   async function requestServer(path, method, payload, extra) {
     const headers = { "X-Fotolote-Token": authKey };
     const opts = Object.assign({ method: method || "GET", headers: headers }, extra || {});
@@ -247,35 +525,49 @@
       headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(payload);
     }
+    /* F33: followed from before the wait, so nothing says "Salvo" meanwhile */
+    const ticket = saveTicket(path, opts.method, payload);
     /* F25: an action never overtakes an adjustment that is still being saved. */
     if (auto.pending && opts.method !== "GET" && !/\/autosave$/.test(path)) await autosaveIdle();
+    if (ticket) ticket.before = saveUi.at;
     let resp;
     try {
       resp = await fetch(path, opts);
     } catch (_e) {
-      throw new Error("Não foi possível falar com o programa. Confira se ele continua aberto.");
+      saveClose(ticket, "lost");
+      throw new Error(LOST_TEXT);
     }
     if (!resp.ok) {
       let msg = "Não foi possível concluir esta ação.";
+      let unsaved = false;
+      let written = false;
       try {
         const errObj = await resp.json();
         if (errObj && errObj.erro) {
           msg = errObj.erro;
         }
+        unsaved = Boolean(errObj && errObj.nao_salvo);
+        written = Boolean(errObj && errObj.ja_salvo);
       } catch (_e) {
         /* ignore parse issues */
       }
+      if (written) throw await saveWritten(ticket, path, msg);  /* F33 */
+      saveClose(ticket, unsaved ? "server" : resp.status >= 500 ? "lost" : "refused");  /* F33 */
       const failure = new Error(msg);
       failure.status = resp.status;
       originNoticeFrom(failure);
       throw failure;
     }
     originBackFrom(path, opts.method);
+    let answer;
     try {
-      return await resp.json();
+      answer = await resp.json();
     } catch (_e) {
-      throw new Error("Não foi possível falar com o programa. Confira se ele continua aberto.");
+      saveClose(ticket, "lost");
+      throw new Error(LOST_TEXT);
     }
+    saveClose(ticket, "ok", answer);  /* F33 */
+    return answer;
   }
 
   async function fetchImageBlob(sourceId, variant, revId, signal, size, low) {
@@ -705,6 +997,7 @@
     });
     showBanner("");
     hideApplyLimitLink();
+    if (stepNum === 1) libRefresh();  /* F33 */
     if (stepNum === 4) {
       prepareExportStep();
     }
@@ -1068,6 +1361,8 @@
     });
     renderOrigin();
     renderAttention();
+    saveRender();  /* F33 */
+    placeWatch();  /* F33 */
     if (!hasSession || (state.currentStep !== 2 && state.currentStep !== 3)) {
       renderFilmstrip();
     }
@@ -1109,6 +1404,7 @@
     state.data = newState;
     photosMemoDrop();  /* TELA-RAPIDA: the same object may come back with other photos in it */
     state.sessionId = newState.session_id;
+    saveAdoptSession(newState);  /* F33 */
     if (exportUi.sessionId !== newState.session_id) {
       resetExportForSession(newState.session_id);
     }
@@ -1628,7 +1924,7 @@
   const DRAFT_WAIT_MS = 3000;
   const auto = {
     tail: Promise.resolve(), pending: 0, touched: null, epoch: 0, phase: "idle",
-    failed: new Map(), why: "", waiting: [], banner: "",
+    failed: new Map(), why: "", waiting: [], banner: "", dropped: 0,
   };
   let draftLoading = 0;
   let draftWaiters = [];
@@ -1672,9 +1968,12 @@
     } else if (auto.phase === "failed") {
       words = [words, auto.why].filter(Boolean).join(" ");
     }
-    line.textContent = words;
+    /* F33: "guardados" never shows while another change is not saved */
+    const hush = auto.phase === "saved" && !auto.failed.size && saveUi.failed.length > 0;
+    line.textContent = hush ? "" : words;
     line.classList.toggle("autosave-failed", failed && auto.phase !== "saving");
     autosaveSavedMark();  /* TELA-RAPIDA */
+    saveRender();  /* F33 */
   }
 
   /* TELA-RAPIDA-BEGIN: "Ajustes guardados ✓" shows for a moment and goes back to the quiet line. */
@@ -1683,7 +1982,7 @@
 
   function autosaveSavedMark() {
     const line = byId("autosave-status");
-    const saved = auto.phase === "saved" && !auto.failed.size;
+    const saved = auto.phase === "saved" && !auto.failed.size && !saveUi.failed.length;
     line.classList.toggle("autosave-saved", saved);
     if (autosaveSavedTimer) clearTimeout(autosaveSavedTimer);
     autosaveSavedTimer = null;
@@ -1750,6 +2049,27 @@
       auto.touched = { photoId: photo.id, keys: {} };
     }
     auto.touched.keys[key] = true;
+    saveRender();  /* F33 */
+  }
+
+  /* F33: she let go of a control. "change" does not come when it ends where it started (or the
+     gesture is cancelled), so what is still marked as moving is settled here, after it. */
+  function autosaveRelease(key) {
+    setTimeout(function () {
+      const touched = auto.touched;
+      const photo = currentPhoto();
+      if (!touched || !touched.keys[key] || !photo || photo.id !== touched.photoId) return;
+      const same = Math.abs(
+        Number((photo.controls || {})[key] || 0) - Number(readSliders()[key])
+      ) < 0.0005;
+      if (same && !auto.pending && !auto.failed.has(photo.id)) {
+        delete touched.keys[key];
+        if (!Object.keys(touched.keys).length) auto.touched = null;
+        saveRender();
+        return;
+      }
+      autosaveCommit(key);
+    }, 0);
   }
 
   function autosaveMatches(photo) {
@@ -1826,8 +2146,13 @@
       return true;
     } catch (err) {
       if (epoch !== auto.epoch || sid !== state.sessionId) return false;
+      if (err.saved) {  /* F33: written; only the answer was missing */
+        showBanner(err.message);
+        return true;
+      }
       auto.phase = "failed";
       auto.why = "";
+      if (err.status === 409 || err.status === 404) auto.dropped += 1;  /* F33 */
       if (err.status === 409) {
         await autosaveReload(sid);
       } else {
@@ -3254,8 +3579,9 @@
 
   function updateUndoButton() {
     const blocked = exportInFlight();
-    byId("btn-undo").disabled = !(state.data && state.data.summary.can_undo) || blocked;
-    byId("btn-bulk-undo").disabled = byId("btn-undo").disabled;
+    const nothing = !(state.data && state.data.summary.can_undo) || blocked;
+    byId("btn-bulk-undo").disabled = nothing;
+    byId("btn-undo").disabled = nothing || state.currentStep === 1;  /* F33 */
     byId("btn-undo").setAttribute("title", blocked ? UNDO_BLOCKED_TITLE : UNDO_TITLE);
   }
 
@@ -4074,11 +4400,16 @@
     return entry ? entry.sessao : null;
   }
 
-  async function openQueueSession(ensaio) {
+  async function openQueueSession(ensaio, forced) {
     const sessionId = findSessionForEntry(ensaio);
     if (!sessionId) {
       queueUi.message = "Este ensaio não está mais na lista da fila.";
       renderQueue();
+      return;
+    }
+    /* F33 */
+    if (forced !== true && sessionId !== state.sessionId && !(await saveSettle())) {
+      switchAsk(function (force) { return openQueueSession(ensaio, force); });
       return;
     }
     try {
@@ -4608,6 +4939,7 @@
       relinkUi.busy = false;
       if (body && body.state) ingestSessionState(body.state);
       renderRelink();
+      libRefresh();  /* F33: the list still has the old name and "precisa ser localizada" */
       showBanner((body && body.texto) || "Pronto. O ensaio agora usa a pasta nova.");
     } catch (err) {
       if (sid !== state.sessionId) return;
@@ -4831,9 +5163,14 @@
     }
   }
 
-  async function openRestoredSession() {
+  async function openRestoredSession(forced) {
     const sessionId = restoreUi.status && restoreUi.status.sessao;
     if (!sessionId) return;
+    /* F33 */
+    if (forced !== true && sessionId !== state.sessionId && !(await saveSettle())) {
+      switchAsk(openRestoredSession);
+      return;
+    }
     try {
       const loaded = await requestServer("/api/sessions/" + encodeURIComponent(sessionId), "GET");
       state.selectedGroupId = null;
@@ -5624,6 +5961,417 @@
     });
   });
 
+  /* F33-BEGIN: "Seus ensaios", going back to one of them, and where she stopped */
+  const PLACE_WAIT_MS = 1200;
+  const libUi = {
+    items: [], mode: "lista", query: "", hidden: false, busy: null, undo: null, seq: 0,
+    drawn: "", alt: null, loaded: false, error: "",
+  };
+  const placeUi = { key: "", next: null, timer: null, sending: false, photo: null };
+
+  function libFold(text) {
+    return String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  }
+
+  function libWhen(iso) {
+    const when = new Date(iso);
+    if (Number.isNaN(when.getTime())) return "";
+    const day = function (date) {
+      return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    };
+    const now = new Date();
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (day(when) === day(now)) return "hoje às " + saveClock(iso);
+    if (day(when) === yesterday.getTime()) return "ontem";
+    const short = String(when.getDate()).padStart(2, "0") + "/"
+      + String(when.getMonth() + 1).padStart(2, "0");
+    return "em " + short
+      + (when.getFullYear() === now.getFullYear() ? "" : "/" + when.getFullYear());
+  }
+
+  function libButton(label, look, key, aria, handler) {
+    const button = makeEl("button", label, "btn " + look);
+    button.type = "button";
+    button.setAttribute("data-key", key);
+    button.setAttribute("aria-label", aria);
+    button.disabled = Boolean(libUi.busy) || Boolean(openJob.id);
+    button.addEventListener("click", handler);
+    return button;
+  }
+
+  function libRow(item) {
+    const li = makeEl("li", undefined, "lib-item" + (item.oculto ? " lib-hidden" : ""));
+    li.setAttribute("data-id", item.id);
+    const info = makeEl("div", undefined, "lib-info");
+    const head = makeEl("div", undefined, "lib-head");
+    head.appendChild(makeEl("strong", item.nome, "lib-name"));
+    if (item.id === state.sessionId) head.appendChild(makeEl("span", "Aberto agora", "lib-open"));
+    info.appendChild(head);
+    const facts = [];
+    if (item.local) facts.push("em " + item.local);
+    facts.push(formatCount(item.total) + (item.total === 1 ? " foto" : " fotos"));
+    const used = libWhen(item.ultimo_uso);
+    if (used) facts.push("Usado " + used);
+    info.appendChild(makeEl("span", facts.join(" · "), "lib-meta"));
+    if (item.situacao === "localizar") {
+      info.appendChild(makeEl("span", "A pasta precisa ser localizada", "lib-warn"));
+    } else if (item.situacao === "sem_resposta") {
+      info.appendChild(makeEl("span", "O disco não respondeu", "lib-warn"));
+    }
+    li.appendChild(info);
+    const actions = makeEl("div", undefined, "lib-actions");
+    if (item.oculto) {
+      actions.appendChild(libButton(
+        "Voltar a mostrar", "btn-secondary", "show-" + item.id,
+        "Voltar a mostrar o ensaio " + item.nome, function () { libHide(item, false); }
+      ));
+    } else {
+      actions.appendChild(libButton(
+        "Ocultar dos recentes", "btn-quiet lib-hide", "hide-" + item.id,
+        "Ocultar dos recentes o ensaio " + item.nome, function () { libHide(item, true); }
+      ));
+    }
+    /* one orange button on step 1: with an ensaio open it is "Continuar para 2" */
+    const main = state.sessionId ? "btn-secondary" : "btn-primary";
+    const lost = item.situacao === "localizar";
+    if (lost) {
+      actions.appendChild(libButton(
+        "Localizar pasta", main, "find-" + item.id,
+        "Localizar pasta do ensaio " + item.nome,
+        function () { return libContinue(item, "localizar"); }
+      ));
+    }
+    actions.appendChild(libButton(
+      "Continuar", lost ? "btn-secondary" : main, "go-" + item.id,
+      "Continuar o ensaio " + item.nome, function () { return libContinue(item, "continuar"); }
+    ));
+    li.appendChild(actions);
+    return li;
+  }
+
+  function libRender() {
+    byId("library-error").classList.toggle("hidden", !libUi.error);
+    byId("library-error-text").textContent = libUi.error
+      ? libUi.error + " Seus ensaios continuam guardados neste computador." : "";
+    const has = libUi.items.length > 0;
+    const working = Boolean(openJob.id) || Boolean(f32View);
+    const listing = has && libUi.mode === "lista" && !working;
+    byId("library-panel").classList.toggle("hidden", !listing);
+    byId("folder-form").classList.toggle("hidden", working || listing);
+    byId("btn-library-back").classList.toggle("hidden", !has || working || listing);
+    byId("start-title").textContent = listing
+      ? "Seus ensaios" : "Escolha a pasta com as fotos do evento";
+    byId("start-lead").classList.toggle("hidden", listing && Boolean(state.sessionId));
+    byId("start-lead").textContent = listing
+      ? "Continue um ensaio ou abra outro. As fotos originais nunca são alteradas."
+      : "As fotos originais nunca são alteradas. Tudo o que você ajustar fica salvo "
+        + "automaticamente neste computador.";
+    byId("step-1").classList.toggle("has-library", listing);
+    byId("summary-title").textContent = listing
+      ? "Ensaio aberto agora" : "Pasta carregada com sucesso";
+    if (!has) return;
+    byId("btn-library-new").className = "btn btn-secondary btn-large";
+    byId("library-search-row").classList.toggle("hidden", libUi.items.length <= 5);
+    const query = libUi.items.length > 5 ? libFold(libUi.query) : "";
+    const hidden = libUi.items.filter(function (item) { return item.oculto; }).length;
+    const shown = libUi.items.filter(function (item) {
+      return (libUi.hidden || !item.oculto) && libFold(item.nome).indexOf(query) >= 0;
+    });
+    const toggle = byId("btn-library-hidden");
+    toggle.classList.toggle("hidden", !hidden);
+    toggle.textContent = libUi.hidden ? "Esconder os ocultos" : "Mostrar ocultos (" + hidden + ")";
+    toggle.setAttribute("aria-pressed", libUi.hidden ? "true" : "false");
+    byId("library-undo").classList.toggle("hidden", !libUi.undo);
+    byId("library-undo-text").textContent = libUi.undo
+      ? "“" + libUi.undo.nome + "” saiu dos recentes. Nada foi apagado." : "";
+    byId("library-empty").classList.toggle("hidden", shown.length > 0);
+    byId("library-empty").textContent = query
+      ? "Nenhum ensaio com esse nome." : "Todos os ensaios estão ocultos.";
+    /* rebuilt only when something changed, so the keyboard stays where it was */
+    const drawn = JSON.stringify([
+      shown, state.sessionId, libUi.busy, openJob.id, new Date().toDateString(),
+    ]);
+    if (drawn === libUi.drawn) return;
+    libUi.drawn = drawn;
+    byId("library-list").replaceChildren.apply(byId("library-list"), shown.map(libRow));
+  }
+
+  /* Returns the ensaio the program has open, if any. An older answer never wins. */
+  async function libRefresh() {
+    if (!authKey) return null;
+    const seq = ++libUi.seq;
+    try {
+      const body = await requestServer("/api/library", "GET");
+      if (seq !== libUi.seq) return null;
+      libUi.items = (body && Array.isArray(body.ensaios)) ? body.ensaios : [];
+      libUi.loaded = true;
+      libUi.error = "";
+      libRender();
+      return (body && body.aberta) || null;
+    } catch (err) {
+      if (seq === libUi.seq && !libUi.loaded) {  /* otherwise the list on the screen stays */
+        libUi.error = err.message;
+        libRender();
+      }
+      return null;
+    }
+  }
+
+  async function libHide(item, out) {
+    try {
+      const body = await requestServer(
+        "/api/library/" + encodeURIComponent(item.id) + "/hide", "POST", { oculto: out }
+      );
+      ++libUi.seq;
+      libUi.items = body.ensaios;
+      libUi.undo = out ? { id: item.id, nome: item.nome } : null;
+      libRender();
+      if (out) focusEl("btn-library-undo");
+    } catch (err) {
+      showBanner(err.message);
+    }
+  }
+
+  /* The open ensaio could not be saved: she chooses before it leaves the screen. */
+  let switchGo = null;
+  let switchHeld = false;  /* something was left behind: only she closes the warning */
+  function switchWords() {
+    const photos = auto.failed.size;
+    byId("switch-text").textContent = "Não troquei de ensaio. " + (photos > 1
+      ? "Os ajustes de " + formatCount(photos) + " fotos ainda não foram salvos. "
+        + "Se abrir mesmo assim, eles se perdem."
+      : photos
+        ? "O ajuste de 1 foto ainda não foi salvo. Se abrir mesmo assim, ele se perde."
+        : "A última mudança não foi salva. Se abrir mesmo assim, ela se perde.");
+  }
+
+  function switchAsk(go) {
+    switchGo = go;
+    switchHeld = false;
+    switchWords();
+    byId("btn-switch-retry").classList.remove("hidden");
+    byId("switch-warning").classList.remove("hidden");
+    focusEl("btn-switch-retry");
+  }
+
+  function switchHold(go) {
+    switchGo = go;
+    switchHeld = true;
+    byId("switch-text").textContent = "Não troquei de ensaio. Uma mudança não pôde ser salva de "
+      + "novo. Fique aqui e faça de novo, ou abra mesmo assim sem ela.";
+    byId("btn-switch-retry").classList.add("hidden");
+    byId("switch-warning").classList.remove("hidden");
+    focusEl("btn-switch-stay");
+  }
+
+  /* Nothing left unsaved: the warning has nothing more to say. */
+  function switchFollow() {
+    if (!switchGo || switchHeld || auto.pending || saveUi.pending) return;
+    if (auto.failed.size || saveUi.failed.length) switchWords();
+    else switchClose();
+  }
+
+  function switchClose() {
+    switchGo = null;
+    switchHeld = false;
+    byId("switch-warning").classList.add("hidden");
+  }
+
+  byId("btn-switch-stay").addEventListener("click", switchClose);
+  byId("btn-switch-force").addEventListener("click", async function () {
+    const go = switchGo;
+    switchClose();
+    if (go) await go(true);
+  });
+  byId("btn-switch-retry").addEventListener("click", async function () {
+    const go = switchGo;
+    switchClose();
+    const clean = await saveRetry();
+    if (!go) return;
+    if (clean) await go(false);
+    else if (auto.failed.size || saveUi.failed.length) switchAsk(go);
+    else switchHold(go);
+  });
+
+  async function libContinue(item, intent, forced) {
+    if (libUi.busy || openJob.id || navLocked()) return;
+    libUi.busy = item.id;
+    switchClose();
+    libRender();
+    try {
+      if (item.id === state.sessionId) {  /* already on screen: nothing is read again */
+        libGoTo(intent, {
+          etapa: placeUi.step || (state.data.biblioteca || {}).etapa,
+          foto: placeUi.step ? placeUi.photo : (state.data.biblioteca || {}).foto,
+        });
+        return;
+      }
+      if (forced !== true && !(await saveSettle())) {
+        switchAsk(function (force) { return libContinue(item, intent, force); });
+        return;
+      }
+      const accepted = forced === true ? saveMarks() : [];
+      const job = await requestServer(
+        "/api/library/" + encodeURIComponent(item.id) + "/open", "POST", {}
+      );
+      openJobStart(job, item.nome, { id: item.id, intent: intent }, accepted);
+      if (job.estado === "concluido") await openJobFollow(job);
+    } catch (err) {
+      showBanner(err.message);
+      libRefresh();
+    } finally {
+      libUi.busy = null;
+      libRender();
+    }
+  }
+
+  /* Back where she stopped: step and photo. The old step 3 and no place mean step 2. */
+  function libGoTo(intent, place) {
+    if (intent === "localizar") {
+      setStep(1);
+      openRelinkPanel();
+      return;
+    }
+    const step = place.etapa === "4" ? 4 : 2;
+    const photo = place.foto ? photosMap()[place.foto] : null;
+    const bench = Boolean(photo && photo.readable);
+    if (bench) {
+      state.selectedPhotoId = photo.id;
+      syncPhotoContext(photo, true);
+    }
+    ov.view = bench ? "foto" : "grade";
+    setStep(step);
+  }
+
+  /* An opening ended: the ensaio takes the screen. */
+  function libArrive(fresh, library) {
+    const place = fresh.biblioteca || {};
+    if (placeUi.timer) {  /* where she was in the other ensaio goes now */
+      clearTimeout(placeUi.timer);
+      placeUi.timer = null;
+      placeSend(true);
+    }
+    placeUi.arriving = Boolean(library);  /* the step on screen is still the other one's */
+    state.selectedGroupId = null;
+    state.selectedPhotoId = library ? place.foto || null : null;
+    placeUi.step = null;
+    ingestSessionState(fresh);
+    libUi.mode = "lista";
+    libUi.undo = null;
+    if (!library) {
+      showBanner("Pasta aberta com sucesso.");
+      libRefresh();
+      return;
+    }
+    placeUi.photo = place.foto || null;
+    placeUi.key = [fresh.session_id, place.etapa, place.foto || null].join("|");
+    libGoTo(library.intent, place);
+    placeUi.arriving = false;
+    placeWatch();
+    const lost = Number((fresh.summary || {}).read_failures) || 0;
+    showBanner("Ensaio aberto." + (lost ? " " + (lost === 1
+      ? "1 foto não pôde ser lida." : formatCount(lost) + " fotos não puderam ser lidas.") : ""));
+    libRefresh();
+    refreshExportStatus().then(function () {
+      if (state.sessionId === fresh.session_id && exportInFlight()) setStep(4);
+    }).catch(function () { /* the step she is on stays */ });
+  }
+
+  function libModalReset() {
+    libUi.alt = null;
+    byId("btn-modal-alt").classList.add("hidden");
+    byId("btn-modal-cancel").textContent = "Cancelar";
+  }
+
+  /* The same folder with the same photos: going on is the default, starting over is asked. */
+  function libAskExisting(item, marked, forced) {
+    const used = libWhen(item.ultimo_uso);
+    openConfirmModal(
+      "Este ensaio já existe",
+      "“" + item.nome + "” tem estas mesmas fotos" + (used ? " e foi usado " + used : "")
+        + ". Quer continuar de onde parou ou começar um ensaio novo, do zero? O ensaio que já "
+        + "existe não é apagado.",
+      async function () {
+        await f32Cancel().catch(function () { /* the choice expires by itself */ });
+        await libContinue(item, "continuar", forced);
+      },
+      "Continuar este ensaio"
+    );
+    libUi.alt = function () { return f32Open(marked, true, forced); };
+    byId("btn-modal-alt").textContent = "Começar um ensaio novo";
+    byId("btn-modal-alt").classList.remove("hidden");
+    byId("btn-modal-cancel").textContent = "Voltar";
+    byId("btn-modal-confirm").focus();
+  }
+
+  byId("btn-modal-alt").addEventListener("click", async function () {
+    const action = libUi.alt;
+    closeGroupModal();
+    if (action) await action();
+  });
+  byId("library-search").addEventListener("input", function () {
+    libUi.query = byId("library-search").value;
+    libRender();
+  });
+  byId("btn-library-new").addEventListener("click", function () {
+    libUi.mode = "abrir";
+    libRender();
+    focusEl("folder-input");
+  });
+  byId("btn-library-back").addEventListener("click", async function () {
+    libUi.mode = "lista";
+    libRender();
+    await libRefresh();
+  });
+  byId("btn-library-hidden").addEventListener("click", function () {
+    libUi.hidden = !libUi.hidden;
+    libRender();
+  });
+  byId("btn-library-undo").addEventListener("click", async function () {
+    const undo = libUi.undo;
+    if (undo) await libHide(undo, false);
+  });
+
+  /* Where she is: sent a moment after she stops, one at a time, never twice, never a word. */
+  function placeWatch() {
+    if (!authKey || !state.sessionId || !state.data || placeUi.arriving) return;
+    if (state.currentStep === 1) return;  /* the list of ensaios is not a place to come back to */
+    const step = state.currentStep === 4 ? "4" : "2";
+    if (state.currentStep === 2) placeUi.photo = ovGridActive() ? null : state.selectedPhotoId;
+    else if (state.currentStep === 3) placeUi.photo = null;
+    placeUi.step = step;
+    const key = [state.sessionId, step, placeUi.photo].join("|");
+    if (key === placeUi.key) return;
+    placeUi.key = key;
+    placeUi.next = { sid: state.sessionId, etapa: step, foto: placeUi.photo };
+    if (placeUi.timer) clearTimeout(placeUi.timer);
+    placeUi.timer = setTimeout(function () {
+      placeUi.timer = null;
+      placeSend(false);
+    }, PLACE_WAIT_MS);
+    if (placeUi.timer && typeof placeUi.timer.unref === "function") placeUi.timer.unref();
+  }
+
+  function placeSend(leaving) {
+    const next = placeUi.next;
+    if (!next || (placeUi.sending && !leaving)) return;
+    placeUi.next = null;
+    placeUi.sending = true;
+    const done = function () {
+      placeUi.sending = false;
+      if (!placeUi.timer) placeSend(false);
+    };
+    fetch("/api/library/" + encodeURIComponent(next.sid) + "/place", {
+      method: "POST",
+      keepalive: true,
+      headers: { "X-Fotolote-Token": authKey, "Content-Type": "application/json" },
+      body: JSON.stringify({ etapa: next.etapa, foto: next.foto }),
+    }).then(done, done);
+  }
+
+  window.addEventListener("pagehide", function () { placeSend(true); });
+  /* F33-END */
+
   /* NATIVE-HELPERS-START: folder chooser, close button and support package */
   async function pickFolderInto(buttonId, inputId, noteId, afterFill) {
     const button = byId(buttonId);
@@ -5674,14 +6422,19 @@
     byId("app-closed-notice").focus();
   }
 
+  /* F33: honest about everything that could not be saved, not only the adjustments */
+  let closeTold = "";
+  function closeQuestion() {
+    closeTold = saveUnsavedWords();
+    let words = closeTold || "Seu trabalho já está salvo.";
+    if (!closeTold && (auto.pending || saveUi.pending)) {
+      words = "O programa termina de salvar antes de fechar.";
+    }
+    byId("close-confirm-text").textContent = "Fechar o programa agora? " + words;
+  }
+
   byId("btn-close-app").addEventListener("click", function () {
-    const unsaved = auto.failed.size;
-    byId("close-confirm-text").textContent = unsaved
-      ? "Fechar o programa agora? " + (unsaved === 1
-        ? "O ajuste de 1 foto ainda não foi guardado e vai se perder."
-        : "Os ajustes de " + formatCount(unsaved) + " fotos ainda não foram guardados e vão "
-          + "se perder.")
-      : "Fechar o programa agora? Seu trabalho já está salvo.";
+    closeQuestion();
     byId("close-confirm-queue").classList.toggle("hidden", !queueActive());
     byId("close-confirm").classList.remove("hidden");
     focusEl("btn-close-no");
@@ -5696,6 +6449,13 @@
     autosaveFlush();
     try {
       await autosaveIdle();
+      await saveIdle();
+      /* F33: something failed that the question did not say: ask again */
+      if (saveUnsavedWords() && saveUnsavedWords() !== closeTold) {
+        closeQuestion();
+        byId("btn-close-yes").disabled = false;
+        return;
+      }
       await requestServer("/api/shutdown", "POST", {});
       queueUi.closed = true;
       stacksUi.closed = true;
@@ -5731,6 +6491,7 @@
   let f32Marked = new Set();
   function f32Show(view) {
     f32View = view;
+    libRender();  /* F33 */
     byId("folder-form").classList.add("hidden");
     byId("selection-panel").classList.remove("hidden");
     byId("selection-count").textContent = view.total + " fotos escolhidas";
@@ -5767,13 +6528,26 @@
     byId("selection-grid").replaceChildren();
     byId("selection-panel").classList.add("hidden");
     byId("folder-form").classList.remove("hidden");
+    libRender();  /* F33 */
   }
-  async function f32Open(marked) {
+  async function f32Open(marked, fresh, forced) {
     if (!f32View) return;
     try {
+      /* F33: the ensaio on screen is saved before another one takes its place */
+      if (forced !== true && !(await saveSettle())) {
+        switchAsk(function (force) { return f32Open(marked, fresh, force); });
+        return;
+      }
+      if (!f32View) return;
       const payload = {token: f32View.token};
       if (marked) payload.ids = Array.from(f32Marked);
+      if (fresh) payload.novo = true;
+      const accepted = forced === true ? saveMarks() : [];  /* F33 */
       const job = await requestServer("/api/selection/open", "POST", payload);
+      if (job && job.ja_existe) {
+        libAskExisting(job.ja_existe, marked, forced);
+        return;
+      }
       f32View = null;
       f32Marked = new Set();
       byId("selection-grid").replaceChildren();
@@ -5783,8 +6557,11 @@
         state.selectedPhotoId = null;
         ingestSessionState(job);
       } else {
-        openJobStart(job, folderNameOf(byId("folder-input").value) || "Fotos escolhidas");
+        openJobStart(
+          job, folderNameOf(byId("folder-input").value) || "Fotos escolhidas", null, accepted
+        );
       }
+      libRender();  /* F33 */
     } catch (err) { showBanner(err.message); }
   }
   byId("selection-all").addEventListener("click", () => f32Open(false));
@@ -5866,6 +6643,7 @@
   function openPanelShow(on) {
     byId("open-progress").classList.toggle("hidden", !on);
     byId("folder-form").classList.toggle("hidden", on);
+    libRender();  /* F33 */
     if (on) {
       byId("session-summary-box").classList.add("hidden");
     } else if (state.data && state.sessionId) {
@@ -5874,8 +6652,13 @@
   }
 
   function openJobRender(job) {
-    byId("open-progress-title").textContent = openJob.name
-      ? "Abrindo a pasta " + openJob.name : "Abrindo a pasta";
+    /* F33: continuing an ensaio says so */
+    const what = openJob.library ? "Abrindo o ensaio" : "Abrindo a pasta";
+    byId("open-progress-title").textContent = openJob.name ? what + " " + openJob.name : what;
+    byId("open-progress-bar").setAttribute(
+      "aria-label", openJob.library ? "Andamento da abertura do ensaio"
+        : "Andamento da abertura da pasta"
+    );
     byId("open-progress-text").textContent = job.texto || "";
     const part = Math.min(1, Math.max(0, Number(job.fracao) || 0));
     const percent = Math.round(part * 100);
@@ -5888,12 +6671,17 @@
     byId("btn-open-stop").disabled = stopping;
   }
 
-  function openJobStart(job, name) {
+  function openJobStart(job, name, library, accepted) {
     openJob.epoch += 1;
     openJob.id = job.trabalho;
     openJob.name = name || "";
+    openJob.library = library || null;  /* F33 */
+    openJob.accepted = accepted || [];
     openJob.misses = 0;
-    writeStored(OPEN_STORED, JSON.stringify({ trabalho: job.trabalho, nome: openJob.name }));
+    writeStored(OPEN_STORED, JSON.stringify(
+      { trabalho: job.trabalho, nome: openJob.name, ensaio: openJob.library,
+        aceito: openJob.accepted }
+    ));
     byId("btn-open-folder").disabled = true;
     openPanelShow(true);
     openJobRender(job);
@@ -5919,6 +6707,7 @@
     writeStored(OPEN_STORED, "");
     byId("btn-open-folder").disabled = false;
     openPanelShow(false);
+    openJob.library = null;  /* F33 */
     if (message) showBanner(message);
   }
 
@@ -5930,7 +6719,9 @@
     } catch (err) {
       if (epoch !== openJob.epoch) return;
       if (err.status === 404) {
-        openJobEnd("O programa não encontrou mais esta abertura. Abra a pasta de novo.");
+        openJobEnd(openJob.library  /* F33 */
+          ? "O programa não encontrou mais esta abertura. Clique em Continuar de novo."
+          : "O programa não encontrou mais esta abertura. Abra a pasta de novo.");
         return;
       }
       openJob.misses += 1;
@@ -5955,6 +6746,7 @@
     }
     if (job.estado === "concluido" && job.session_id) {
       openJobRender(job);
+      if (openJob.timer) clearTimeout(openJob.timer);  /* F33: followed once */
       const epoch = openJob.epoch;
       try {
         const fresh = await requestServer(
@@ -5964,20 +6756,26 @@
         /* REPARO-ABERTURA: she may be editing another session meanwhile; what she moved and
            did not let go of is saved on its own photo, and the saves on their way end, before
            the screen changes session (the change drops what is still waiting). */
-        autosaveFlush();
-        await autosaveIdle();
+        const library = openJob.library;  /* F33 */
+        await saveSettle();
         if (epoch !== openJob.epoch) return;
+        const accepted = openJob.accepted || [];
+        const unsaid = saveMarks().some(function (mark) { return accepted.indexOf(mark) < 0; });
         openJobEnd("");
-        state.selectedGroupId = null;
-        state.selectedPhotoId = null;
-        ingestSessionState(fresh);
-        showBanner("Pasta aberta com sucesso.");
+        /* F33: something failed while this one was opening: she decides */
+        if (unsaid && job.session_id !== state.sessionId) {
+          switchAsk(function () { libArrive(fresh, library); });
+          return;
+        }
+        libArrive(fresh, library);
       } catch (err) {
         if (epoch === openJob.epoch) openJobEnd(err.message);
       }
       return;
     }
-    openJobEnd(job.erro || job.texto || "Não foi possível abrir a pasta.");
+    openJobEnd(job.erro || job.texto
+      || (openJob.library
+        ? "Não foi possível abrir o ensaio." : "Não foi possível abrir a pasta."));
   }
 
   async function openJobStop() {
@@ -6001,7 +6799,8 @@
   byId("btn-open-stop").addEventListener("click", function () {
     if (!openJob.id) return;
     openConfirmModal(
-      "Parar de abrir esta pasta?", "Nenhuma foto é alterada.", openJobStop, "Parar"
+      openJob.library ? "Parar de abrir este ensaio?" : "Parar de abrir esta pasta?",  /* F33 */
+      "Nenhuma foto é alterada.", openJobStop, "Parar"
     );
     byId("modal-option").checked = false;
     byId("modal-option-row").classList.add("hidden");
@@ -6013,13 +6812,19 @@
       const job = await requestServer("/api/open-jobs/atual", "GET");
       if (!job || !job.trabalho || OPEN_ACTIVE.indexOf(job.estado) < 0 || openJob.id) return;
       let name = "";
+      let library = null;  /* F33 */
+      let accepted = [];
       try {
         const kept = JSON.parse(readStored(OPEN_STORED) || "null");
-        if (kept && kept.trabalho === job.trabalho) name = kept.nome || "";
+        if (kept && kept.trabalho === job.trabalho) {
+          name = kept.nome || "";
+          library = kept.ensaio || null;
+          accepted = kept.aceito || [];
+        }
       } catch (_e) {
         /* nothing kept: the title goes without the name */
       }
-      openJobStart(job, name);
+      openJobStart(job, name, library, accepted);
     } catch (_e) {
       /* an older program without this route: nothing to pick up */
     }
@@ -6078,6 +6883,9 @@
     input.addEventListener("input", changed);
     /* Letting go of the control saves it on this photo, by itself. */
     input.addEventListener("change", function () { autosaveCommit(saveKey); });
+    ["pointerup", "pointercancel", "blur", "keyup"].forEach(function (name) {  /* F33 */
+      input.addEventListener(name, function () { autosaveRelease(saveKey); });
+    });
     /* Double click on the name brings only this control back to zero. */
     byId(row[0].replace("ctrl-", "lbl-")).addEventListener("dblclick", function (ev) {
       ev.preventDefault();
@@ -6418,6 +7226,7 @@
 
   function closeGroupModal() {
     modalAction = null;
+    libModalReset();  /* F33 */
     byId("modal-option-row").classList.add("hidden");
     byId("group-modal").classList.add("hidden");
     byId("modal-title").textContent = "Confirmar aplicação no grupo";
@@ -6862,8 +7671,10 @@
     const number = Number(value);
     if (!Number.isFinite(number)) return;
     crop.angle = Math.max(-CROP_MAX_DEG, Math.min(CROP_MAX_DEG, Math.round(number * 10) / 10)) + 0;
+    crop.angleMoving = !commit;  /* F33 */
     cropAfterChange();
     if (commit) cropCommit();
+    saveRender();  /* F33 */
   }
 
   function cropSetRatio(key) {
@@ -7045,6 +7856,7 @@
       kind: kind, start: crop.rect.slice(), angle: crop.angle, at: at,
       first: Math.atan2(at.y - centre.y, at.x - centre.x), centre: centre,
     };
+    saveRender();  /* F33 */
     if (typeof ev.preventDefault === "function") ev.preventDefault();
   }
 
@@ -7082,6 +7894,7 @@
     const g = crop.gesture;
     if (!g) return;
     crop.gesture = null;
+    saveRender();  /* F33 */
     if (!keep) {
       crop.rect = g.start;
       crop.angle = g.angle;
@@ -7161,7 +7974,12 @@
 
   /* Closes the tool; what she did is already kept. `refresh` shows the cropped photo again. */
   function cropClose(refresh) {
+    /* F33: a turn not let go is written before the tool goes */
+    const turning = crop.angleMoving;
+    crop.angleMoving = false;
     if (!crop.open) return;
+    if (turning) cropCommit();
+    if (turning) saveRender();
     if (crop.gesture) cropEnd(true);
     crop.open = false;
     crop.seq += 1;
@@ -7220,6 +8038,11 @@
   byId("crop-angle").addEventListener("input", function () { cropSetAngle(byId("crop-angle").value, false); });
   byId("crop-angle").addEventListener("change", function () { cropSetAngle(byId("crop-angle").value, true); });
   byId("crop-angle").addEventListener("dblclick", function () { cropSetAngle(0, true); });
+  ["pointerup", "pointercancel", "blur", "keyup"].forEach(function (name) {  /* F33 */
+    byId("crop-angle").addEventListener(name, function () {
+      if (crop.angleMoving) cropSetAngle(byId("crop-angle").value, true);
+    });
+  });
   byId("crop-angle-num").addEventListener("change", function () {
     cropSetAngle(byId("crop-angle-num").value, true);
   });
@@ -7841,7 +8664,9 @@
   function modalFocusables() {
     const list = [];
     if (!byId("modal-option-row").classList.contains("hidden")) list.push(byId("modal-option"));
-    list.push(byId("btn-modal-cancel"), byId("btn-modal-confirm"));
+    list.push(byId("btn-modal-cancel"));
+    if (libUi.alt) list.push(byId("btn-modal-alt"));  /* F33 */
+    list.push(byId("btn-modal-confirm"));
     return list;
   }
 
@@ -7941,6 +8766,7 @@
 
     if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === "z") {
       ev.preventDefault();
+      if (state.currentStep === 1) return;  /* F33: she would not see what changed */
       performUndo();
       return;
     }
@@ -8099,6 +8925,27 @@
   }
   /* PRESENCA-END */
 
+  /* F33: the list of ensaios; only an ensaio already open (page reloaded) is read */
+  async function libStart() {
+    const open = await libRefresh();
+    try {
+      if (open && !state.sessionId) {
+        const latest = await requestServer("/api/sessions/" + encodeURIComponent(open), "GET");
+        if (latest && latest.session_id && !state.sessionId) {
+          ingestSessionState(latest);
+          libRender();
+          await refreshExportStatus();
+          if (exportInFlight()) {
+            setStep(4);
+          }
+        }
+      }
+    } catch (err) {
+      showBanner(err.message);
+    }
+  }
+  byId("btn-library-reload").addEventListener("click", libStart);
+
   /* Resume most recent persisted session if available */
   (async function initResume() {
     if (!authKey) {
@@ -8106,17 +8953,6 @@
     }
     refreshQueue();
     openJobResume();  /* TELA-RAPIDA: a folder still opening shows its bar again */
-    try {
-      const latest = await requestServer("/api/sessions/latest", "GET");
-      if (latest && latest.session_id) {
-        ingestSessionState(latest);
-        await refreshExportStatus();
-        if (exportInFlight()) {
-          setStep(4);
-        }
-      }
-    } catch (_e) {
-      /* No previous session yet */
-    }
+    await libStart();  /* F33 */
   })();
 })();

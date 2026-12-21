@@ -13,8 +13,9 @@ import unicodedata
 from collections import OrderedDict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
+from contextlib import contextmanager
 from datetime import UTC, datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import numpy as np
 
@@ -33,7 +34,7 @@ from . import (
 )
 from .preview import validate_outside_source
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 LENS_NOTE = {
     "ligada": False,
     "texto": "Correção de lente desligada: não há perfil confiável para esta lente.",
@@ -579,6 +580,91 @@ def _step_v9_to_v10(conn):
 # F32-END
 
 
+# F33-BEGIN: the library of sessions, kept up to date by the database itself
+LIBRARY_SQL = """CREATE TABLE IF NOT EXISTS library (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+    last_used_at TEXT NOT NULL,
+    saved_at TEXT NOT NULL,
+    changes INTEGER NOT NULL DEFAULT 0,
+    step TEXT,
+    photo_id TEXT,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    incomplete INTEGER NOT NULL DEFAULT 0,
+    copy_at TEXT,
+    copy_name TEXT,
+    copy_dir TEXT,
+    copy_changes INTEGER
+)"""
+# last_used_at always has microseconds, so that the text order is the time order
+_USED_SQL = "COALESCE(strftime('%Y-%m-%dT%H:%M:%S', {0}) || '.000000+00:00', {0})"
+_MARK_SQL = (
+    "UPDATE library SET changes = changes + 1, "
+    "saved_at = strftime('%Y-%m-%dT%H:%M:%f+00:00','now') WHERE session_id = {0}"
+)
+# (table, event, WHEN clause or None): each one is a decision of hers being written
+_DECISIONS = (
+    ("recipe_revisions", "INSERT", None),
+    ("approvals", "INSERT", None),
+    ("approvals", "UPDATE", None),
+    ("approvals", "DELETE", None),
+    ("groups", "INSERT", None),
+    ("groups", "UPDATE", ("position", "camera_label", "reference_source_id")),
+    ("groups", "DELETE", None),
+    (
+        "sources",
+        "UPDATE OF group_id, is_exception, current_revision_id, rel_path",
+        ("group_id", "is_exception", "current_revision_id", "rel_path"),
+    ),
+    ("alert_dismissals", "INSERT", None),
+    ("alert_dismissals", "UPDATE", None),
+    ("alert_dismissals", "DELETE", None),
+    ("preset_applications", "INSERT", None),
+    ("preset_applications", "UPDATE", None),
+    ("preset_applications", "DELETE", None),
+    ("stacks", "UPDATE OF keep_all", ("keep_all",)),
+    ("stack_members", "UPDATE OF chosen", ("chosen",)),
+    ("sessions", "UPDATE OF source_dir", ("source_dir",)),
+)
+
+
+def _library_triggers():
+    yield (
+        "CREATE TRIGGER IF NOT EXISTS library_new_session AFTER INSERT ON sessions BEGIN "
+        "INSERT OR IGNORE INTO library (session_id, last_used_at, saved_at) "
+        f"VALUES (NEW.id, {_USED_SQL.format('NEW.created_at')}, NEW.created_at); END"
+    )
+    for table, event, columns in _DECISIONS:
+        row = "OLD" if event == "DELETE" else "NEW"
+        key = f"{row}.id" if table == "sessions" else f"{row}.session_id"
+        when = ""
+        if columns:
+            when = "WHEN " + " OR ".join(f"OLD.{c} IS NOT NEW.{c}" for c in columns) + " "
+        name = f"library_{table}_{event.split()[0].lower()}"
+        yield (
+            f"CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} ON {table} {when}"
+            f"BEGIN {_MARK_SQL.format(key)}; END"
+        )
+
+
+def _step_v10_to_v11(conn):
+    conn.execute(LIBRARY_SQL)
+    conn.execute("CREATE INDEX IF NOT EXISTS sources_by_session ON sources (session_id, rel_path)")
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(sources)")}
+    for column in ("check_size", "check_mtime_ns"):
+        if column not in columns:
+            conn.execute(f"ALTER TABLE sources ADD COLUMN {column} INTEGER")
+    conn.execute(
+        "INSERT OR IGNORE INTO library (session_id, last_used_at, saved_at) "
+        f"SELECT s.id, {_USED_SQL.format('s.created_at')}, COALESCE((SELECT MAX(r.created_at) "
+        "FROM recipe_revisions r WHERE r.session_id = s.id), s.created_at) FROM sessions s"
+    )
+    for statement in _library_triggers():
+        conn.execute(statement)
+
+
+# F33-END
+
+
 # Each step upgrades the schema from `key` to `key + 1`; add one step per new SCHEMA_VERSION.
 MIGRATIONS = {
     1: _step_v1_to_v2,
@@ -590,6 +676,7 @@ MIGRATIONS = {
     7: _step_v7_to_v8,
     8: _step_v8_to_v9,
     9: _step_v9_to_v10,
+    10: _step_v10_to_v11,  # F33
 }
 
 
@@ -627,44 +714,143 @@ def _migrate(conn, db_file):
         raise
 
 
+def _add_column(conn, table, column):
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} INTEGER")
+    except sqlite3.OperationalError as exc:  # F33: another opener added it just now
+        if "duplicate column" not in str(exc):
+            raise
+    conn.commit()
+
+
+# F33-BEGIN: did this thread commit a decision? (tells "not saved" from "saved, not shown")
+_COMMITS = threading.local()
+
+
+def decisions_committed():
+    return getattr(_COMMITS, "count", 0)
+
+
+class _Connection(sqlite3.Connection):
+    decided = False
+
+    def _finish(self, commit):
+        decided, self.decided = self.decided, False
+        result = commit()  # raises when nothing was committed
+        if decided:
+            _COMMITS.count = decisions_committed() + 1
+        return result
+
+    def commit(self):
+        return self._finish(super().commit)
+
+    def rollback(self):
+        self.decided = False
+        super().rollback()
+
+    def __exit__(self, kind, value, trace):
+        leave = super().__exit__
+        if kind is None:
+            return self._finish(lambda: leave(kind, value, trace))
+        self.decided = False
+        return leave(kind, value, trace)
+
+
+def _watch_decisions(conn):
+    """Temporary triggers of this connection only: nothing is added to the file."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'library'").fetchone():
+        return
+    conn.create_function("f33_decided", 0, lambda: setattr(conn, "decided", True))
+    events = ("UPDATE OF changes, hidden, step ON library", "INSERT ON presets",
+              "UPDATE ON presets", "DELETE ON presets")  # fmt: skip
+    for number, event in enumerate(events):
+        conn.execute(
+            f"CREATE TEMP TRIGGER f33_watch_{number} AFTER {event} BEGIN SELECT f33_decided(); END"
+        )
+
+
+# F33-END
+
+
+# F33-BEGIN: a new database is created whole or not at all
+UNFINISHED_TEXT = (
+    "O banco dos ensaios está incompleto e não pode ser aberto. Nada foi alterado. "
+    "Peça ajuda a quem cuida do programa."
+)
+
+
+class DatabaseUnfinished(DatabaseTooNew):
+    """No version but sessions inside: never touched (shown like the other refusals)."""
+
+
+def _create_database(conn):
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError:
+        raise ValueError("O banco da sessão está em uso por outra janela; tente de novo.") from None
+    try:
+        if conn.execute("PRAGMA user_version").fetchone()[0]:  # another opener was first
+            conn.rollback()
+            return
+        known = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'sessions'").fetchone()
+        if known and conn.execute("SELECT 1 FROM sessions LIMIT 1").fetchone():
+            raise DatabaseUnfinished(UNFINISHED_TEXT)
+        for statement in (
+            *SCHEMA_SQL.split(";"),
+            *EXPORT_SCHEMA_SQL,
+            *PRESET_SCHEMA_SQL,
+            *QUEUE_SCHEMA_SQL,
+            *GEOMETRY_SCHEMA_SQL,
+            *AUTO_ADJUST_SCHEMA_SQL,
+            *STACK_SCHEMA_SQL,
+            *DISMISSAL_SCHEMA_SQL,
+            *REVISION_INDEX_SQL,  # SESSAO-RAPIDA
+        ):
+            # a half-created file (no session in it) is completed; nothing is dropped
+            statement = re.sub(
+                r"^\s*CREATE (TABLE|INDEX) (?!IF NOT EXISTS)",
+                r"CREATE \1 IF NOT EXISTS ",
+                statement,
+            )
+            if statement.strip():
+                conn.execute(statement)
+        if SCHEMA_VERSION >= 10:
+            _step_v9_to_v10(conn)
+        if SCHEMA_VERSION >= 11:
+            _step_v10_to_v11(conn)
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+# F33-END
+
+
 def _open_db(db_path):
     db_file = Path(db_path).absolute()
     db_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    conn = sqlite3.connect(str(db_file), check_same_thread=False)
+    conn = sqlite3.connect(str(db_file), check_same_thread=False, factory=_Connection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
+            _create_database(conn)
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version > SCHEMA_VERSION:
             raise DatabaseTooNew(TOO_NEW_MESSAGE)
-        if version == 0:
-            conn.executescript(SCHEMA_SQL)
-            for statement in (
-                *EXPORT_SCHEMA_SQL,
-                *PRESET_SCHEMA_SQL,
-                *QUEUE_SCHEMA_SQL,
-                *GEOMETRY_SCHEMA_SQL,
-                *AUTO_ADJUST_SCHEMA_SQL,
-                *STACK_SCHEMA_SQL,
-                *DISMISSAL_SCHEMA_SQL,
-                *REVISION_INDEX_SQL,  # SESSAO-RAPIDA
-            ):
-                conn.execute(statement)
-            if SCHEMA_VERSION >= 10:
-                _step_v9_to_v10(conn)
-            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            conn.commit()
-        elif version < SCHEMA_VERSION:
+        if version < SCHEMA_VERSION:
             _migrate(conn, db_file)
         cols = {r[1] for r in conn.execute("PRAGMA table_info(sources)").fetchall()}
         if "iso" not in cols:
-            conn.execute("ALTER TABLE sources ADD COLUMN iso INTEGER")
-            conn.commit()
+            _add_column(conn, "sources", "iso")
         job_cols = {r[1] for r in conn.execute("PRAGMA table_info(export_jobs)").fetchall()}
         for column in ("batch_id", "batch_pos"):  # F13: groups the jobs of one pass
             if job_cols and column not in job_cols:
-                conn.execute(f"ALTER TABLE export_jobs ADD COLUMN {column} INTEGER")
-                conn.commit()
+                _add_column(conn, "export_jobs", column)
+        _watch_decisions(conn)  # F33
     except BaseException:
         conn.close()
         raise
@@ -785,6 +971,7 @@ class ReviewSession:
         self.session_id = session_id
         self._detector = alerts.YuNetFaceDetector() if detector is None else detector
         self._lock = threading.RLock()
+        self._unmarked = set()  # F33: changed photos whose mark could not be written yet
 
     def close(self):
         with self._lock:
@@ -795,6 +982,46 @@ class ReviewSession:
 
     def __exit__(self, exc_type, exc, tb):
         self.close()
+
+    # F33-BEGIN: what the library says about this session
+    def _library_row(self):
+        return self._conn.execute(
+            "SELECT * FROM library WHERE session_id = ?", (self.session_id,)
+        ).fetchone()
+
+    def _library_block(self):
+        row = self._library_row()
+        return {
+            "nome": _folder_names(self._session_row()["source_dir"])[0],
+            "salvo_em": row and row["saved_at"],
+            "etapa": row and row["step"],
+            "foto": row and row["photo_id"],
+        }
+
+    def saved_info(self):
+        """When the last decision was committed, and how many decisions were written."""
+        with self._lock:
+            row = self._library_row()
+        return {"salvo_em": row and row["saved_at"], "mudancas": row["changes"] if row else 0}
+
+    def photo_count(self):
+        with self._lock:
+            return self._conn.execute(
+                "SELECT COUNT(*) FROM sources WHERE session_id = ?", (self.session_id,)
+            ).fetchone()[0]
+
+    def touch(self, step=None, photo_id=None):
+        """Used now; with `step`, also where she stopped. Never counts as a decision."""
+        with self._lock:
+            before = self._write_mark()
+            with self._conn:
+                _write_place(self._conn, self.session_id, step, photo_id)
+            kept = self.__dict__.get("_kept_state")
+            if kept is not None and kept[0] == before:  # only the library block changed
+                block = self._library_block()
+                self._kept_state = (self._write_mark(), {**kept[1], "biblioteca": block})
+
+    # F33-END
 
     # F32-BEGIN
     def source_scope(self):
@@ -1169,6 +1396,9 @@ class ReviewSession:
         """The whole session for the screen. Kept until the next write; the folder check is
         done on every call. Every caller gets its own copy: the kept one is never handed out."""
         with self._lock:
+            self._flush_unmarked()
+            if self._conn.in_transaction:  # F33: what is not committed yet is never kept
+                return self._build_state()
             mark = self._write_mark()
             kept = self.__dict__.get("_kept_state")
             if kept is None or kept[0] != mark:
@@ -1261,7 +1491,7 @@ class ReviewSession:
             by_group_alerts = {g["id"]: 0 for g in grp_rows}
 
             for r in sorted_sources:
-                photo_alerts = json.loads(r["alerts_json"])
+                photo_alerts = self._row_alerts_now(r["id"], json.loads(r["alerts_json"]))
                 adaptacao = None
                 if r["adapt_medida"] is not None:
                     adaptacao = {
@@ -1367,6 +1597,7 @@ class ReviewSession:
                 "session_id": self.session_id,
                 "summary": summary,
                 "origem": self.source_status(),
+                "biblioteca": self._library_block(),  # F33
                 "active_seconds": active_seconds,
                 "groups": groups_out,
                 "photos": photos,
@@ -1598,6 +1829,10 @@ class ReviewSession:
                     "UPDATE sources SET rel_path = ? WHERE session_id = ? AND id = ?",
                     (rel_path, self.session_id, source_id),
                 )
+            self._conn.execute(  # F33: another folder: every photo is checked again
+                "UPDATE sources SET check_size = NULL, check_mtime_ns = NULL WHERE session_id = ?",
+                (self.session_id,),
+            )
 
     def apply_individual_controls(self, source_id, controls):
         tone.normalize_controls(controls)
@@ -2390,7 +2625,7 @@ class ReviewSession:
         dismissed_by = self._dismissed_map()
         out = []
         for r in rows:
-            found = self._row_alerts(r)
+            found = self._row_alerts_now(r["id"], self._row_alerts(r))
             pending, dismissed = _split_alerts(found, dismissed_by.get(r["id"], ()))
             readable = bool(r["readable"])
             approval = None
@@ -3693,14 +3928,19 @@ class ReviewSession:
                 raise RevisionConflict
         # Reuse the established writer with this exact plan, never recalculate a stale preview.
         prep = plan["request"]
-        return self.apply_selection_controls(
-            [r["id"] for r in prep["rows"]],
-            prep["controls"],
-            mode=prep["mode"],
-            reference_source_id=prep["ref_row"]["id"],
-            include_exceptions=prep["include"],
-            _all_plan=plan,
-        )
+        try:
+            return self.apply_selection_controls(
+                [r["id"] for r in prep["rows"]],
+                prep["controls"],
+                mode=prep["mode"],
+                reference_source_id=prep["ref_row"]["id"],
+                include_exceptions=prep["include"],
+                _all_plan=plan,
+            )
+        except sqlite3.Error:  # F33: nothing was written: "Tentar novamente" uses the same plan
+            with self._lock:
+                self.__dict__["_plans"][plan_token] = found
+            raise
 
     # F36-END
 
@@ -3825,26 +4065,106 @@ class ReviewSession:
         except (OSError, ValueError):
             return False
 
-    def verify_sources(self):
+    def verify_sources(self, *, progress=None, cancel=None):
+        """Mark as read failure the photos whose content changed.
+
+        F33: the files are read outside the lock; one already checked whose size and date did
+        not change is not read again (read failures always are). `cancel` stops between photos.
+        """
+        report = opening.reporter(progress)
         with self._lock:
             sess = self._session_row()
-            if not Path(sess["source_dir"]).is_dir():
-                return
             rows = self._conn.execute(
-                "SELECT id, rel_path, sha256, alerts_json FROM sources WHERE session_id = ? "
-                "AND readable = 1",
+                "SELECT id, rel_path, sha256, alerts_json, check_size, check_mtime_ns "
+                "FROM sources WHERE session_id = ? AND readable = 1 ORDER BY position, rel_path",
                 (self.session_id,),
             ).fetchall()
-            for row in rows:
-                if not self._source_unchanged(sess, row):
-                    names = list(
-                        dict.fromkeys(json.loads(row["alerts_json"]) + [alerts.ALERT_READ_FAILURE])
-                    )
-                    with self._conn:
-                        self._conn.execute(
-                            "UPDATE sources SET alerts_json = ? WHERE id = ?",
-                            (json.dumps(names), row["id"]),
-                        )
+        if not Path(sess["source_dir"]).is_dir():
+            return
+        total = len(rows)
+        report("conferindo", 0, total, None)
+        stamps, failed = [], []
+        try:
+            for done, row in enumerate(rows, 1):
+                opening.stop_if(cancel)
+                before = self._source_stamp(sess, row)
+                marked = alerts.ALERT_READ_FAILURE in json.loads(row["alerts_json"])
+                if marked or before is None or before != (row["check_size"], row["check_mtime_ns"]):
+                    if not self._source_unchanged(sess, row):
+                        failed.append(row["id"])
+                    elif before is not None and self._source_stamp(sess, row) == before:
+                        stamps.append((*before, self.session_id, row["id"]))
+                report("conferindo", done, total, PurePosixPath(row["rel_path"]).name)
+        finally:
+            self._record_checks(stamps, failed)
+
+    def _source_stamp(self, sess, row):
+        """(size, mtime_ns) of the photo, or None when it cannot be looked at safely."""
+        from .selection import validate_members
+
+        try:
+            root = Path(sess["source_dir"])
+            validate_members(root, [row["rel_path"]])
+            found = os.stat(root / row["rel_path"])
+        except (OSError, ValueError):
+            return None
+        return found.st_size, found.st_mtime_ns
+
+    def _record_checks(self, stamps, failed):
+        """Two tries; then the failures are kept in memory so the screen still shows them."""
+        if not stamps and not failed:
+            return
+        for _ in range(2):
+            try:
+                self._write_checks(stamps, failed)
+                return
+            except sqlite3.Error as exc:
+                applog.log_event("conferencia_nao_gravada", erro=type(exc).__name__)
+        with self._lock:
+            self._unmarked.update(failed)
+            self._kept_state = None
+
+    def _flush_unmarked(self):
+        """Try again, without waiting, to write the marks kept in memory."""
+        with self._lock:
+            if not self._unmarked or self._conn.in_transaction:
+                return
+            wait = self._conn.execute("PRAGMA busy_timeout").fetchone()[0]
+            self._conn.execute("PRAGMA busy_timeout = 0")
+            try:
+                self._write_checks([], list(self._unmarked))
+                self._unmarked.clear()
+            except sqlite3.Error:
+                pass  # still shown from memory
+            finally:
+                self._conn.execute(f"PRAGMA busy_timeout = {int(wait)}")
+
+    def _row_alerts_now(self, source_id, found):
+        if source_id not in self._unmarked or alerts.ALERT_READ_FAILURE in found:
+            return found
+        return [*found, alerts.ALERT_READ_FAILURE]
+
+    def _write_checks(self, stamps, failed):
+        with self._lock, self._conn:
+            self._conn.executemany(
+                "UPDATE sources SET check_size = ?, check_mtime_ns = ? "
+                "WHERE session_id = ? AND id = ?",
+                stamps,
+            )
+            for source_id in failed:
+                row = self._conn.execute(
+                    "SELECT alerts_json FROM sources WHERE id = ?", (source_id,)
+                ).fetchone()
+                if row is None:  # gone meanwhile: the other marks are still written
+                    continue
+                names = list(
+                    dict.fromkeys(json.loads(row["alerts_json"]) + [alerts.ALERT_READ_FAILURE])
+                )
+                self._conn.execute(
+                    "UPDATE sources SET alerts_json = ?, check_size = NULL, "
+                    "check_mtime_ns = NULL WHERE id = ?",
+                    (json.dumps(names), source_id),
+                )
 
     # F32-END
 
@@ -3875,21 +4195,23 @@ class ReviewSession:
                 self._refresh_group_sample(row["group_id"], int(sess["sample_seed"]))
         return bool(done)
 
-    def _retry_read(self, source_id=None, limit=None):
+    def _retry_read(self, source_id=None, limit=None, cancel=None):
         """(read again, still failing) over the read failures; files are read outside the lock."""
         with self._lock:
+            self._flush_unmarked()
             sess = self._session_row()
             rows = self._failed_rows(source_id)
         read = 0
         for row in rows if limit is None else rows[:limit]:
+            opening.stop_if(cancel)  # F33
             done = self._reread(sess, row) if row["readable"] else self._adopt_repaired(sess, row)
             read += 1 if done else 0
         return read, len(rows) - read
 
-    def _retry_on_open(self):
+    def _retry_on_open(self, cancel=None):
         """Opening the session: quietly read again a few failures, if the folder is there."""
         if self.source_status()["disponivel"]:
-            self._retry_read(limit=RETRY_ON_OPEN_MAX)
+            self._retry_read(limit=RETRY_ON_OPEN_MAX, cancel=cancel)
 
     @staticmethod
     def _retry_text(read, still):
@@ -5884,6 +6206,7 @@ def create_session(
             )
 
             conn.execute("UPDATE sessions SET source_mode = ? WHERE id = ?", (mode, session_id))
+            _write_place(conn, session_id)  # F33: a new session is the last one used
             frozen = (
                 members
                 if members is not None
@@ -6051,16 +6374,14 @@ def _smooth_group(pool, grp, members, first, thumbs, detector):
 # ABERTURA-END
 
 
-def load_session(db_path, session_id=None, *, detector=None):
+def load_session(db_path, session_id=None, *, detector=None, progress=None, cancel=None):
     db_file = Path(db_path).absolute()
     if not db_file.exists() or inventory.linked(db_file):
         raise ValueError("Banco de sessão inválido")
     conn = _open_db(db_file)
     try:
         if session_id is None:
-            row = conn.execute(
-                "SELECT id FROM sessions ORDER BY created_at DESC, rowid DESC LIMIT 1"
-            ).fetchone()
+            row = conn.execute(LATEST_SQL).fetchone()  # F33: last used, never an incomplete one
         else:
             row = conn.execute("SELECT id FROM sessions WHERE id = ?", (session_id,)).fetchone()
         if row is None:
@@ -6070,8 +6391,265 @@ def load_session(db_path, session_id=None, *, detector=None):
         conn.close()
         raise
     try:  # L05: photos that failed to read get another chance; never a reason not to open
-        opened.verify_sources()
-        opened._retry_on_open()
-    except Exception:  # noqa: BLE001, S110 - the session opens as it was
-        pass
+        opening.stop_if(cancel)
+        try:
+            opened.verify_sources(progress=progress, cancel=cancel)
+            opened._retry_on_open(cancel=cancel)
+        except OpenCancelled:
+            raise
+        except Exception:  # noqa: BLE001, S110 - the session opens as it was
+            pass
+        opening.stop_if(cancel)
+    except BaseException:  # F33: cancelled: nothing stays open
+        opened.close()
+        raise
     return opened
+
+
+# F33-BEGIN: the list of sessions, without opening any of them or reading a photo
+LATEST_SQL = (
+    "SELECT s.id FROM sessions s LEFT JOIN library l ON l.session_id = s.id "
+    "WHERE COALESCE(l.incomplete, 0) = 0 "
+    "ORDER BY COALESCE(l.last_used_at, s.created_at) DESC, s.created_at DESC, s.rowid DESC "
+    "LIMIT 1"
+)
+SESSION_NOT_FOUND_TEXT = "Não encontrei este ensaio."
+BAD_PLACE_TEXT = "Não consegui guardar onde você parou."
+SITUATION_DEADLINE = 2.0  # seconds, for the whole list: a disk that does not answer waits no more
+_PROBES = {}  # folder -> (thread, names asked, answer): one pending question per folder
+_PROBE_LOCK = threading.Lock()
+
+
+class SessionNotFound(ValueError):
+    pass
+
+
+def _now_exact():
+    return datetime.now(UTC).isoformat(timespec="microseconds")
+
+
+def _write_place(conn, session_id, step=None, photo_id=None):
+    """Mark the session as used now and, with `step`, where she stopped (inside a transaction)."""
+    if step is None:
+        conn.execute(
+            "UPDATE library SET last_used_at = ? WHERE session_id = ?", (_now_exact(), session_id)
+        )
+        return
+    if step not in STEPS or not (photo_id is None or isinstance(photo_id, str)):
+        raise ReviewRefused(BAD_PLACE_TEXT)
+    if photo_id is not None:
+        found = conn.execute(
+            "SELECT 1 FROM sources WHERE session_id = ? AND id = ?", (session_id, photo_id)
+        ).fetchone()
+        if found is None:
+            raise ReviewRefused(FOREIGN_IDS_TEXT)
+    conn.execute(
+        "UPDATE library SET last_used_at = ?, step = ?, photo_id = ? WHERE session_id = ?",
+        (_now_exact(), step, photo_id, session_id),
+    )
+
+
+@contextmanager
+def _library_db(db_path):
+    """A short connection of its own; None when there is no database (none is created)."""
+    db_file = Path(db_path).absolute()
+    if not db_file.exists():
+        yield None
+        return
+    if inventory.linked(db_file):
+        raise ValueError("Banco de sessão inválido")
+    conn = _open_db(db_file)
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def _known_session(conn, session_id):
+    found = (
+        conn is not None
+        and conn.execute(
+            "SELECT 1 FROM library WHERE session_id = ? AND incomplete = 0", (session_id,)
+        ).fetchone()
+    )
+    if not found:
+        raise SessionNotFound(SESSION_NOT_FOUND_TEXT)
+
+
+def check_session(db_path, session_id):
+    """SessionNotFound unless this session is in the list (an incomplete one is not)."""
+    with _library_db(db_path) as conn:
+        _known_session(conn, session_id)
+
+
+def latest_session_id(db_path):
+    with _library_db(db_path) as conn:
+        row = None if conn is None else conn.execute(LATEST_SQL).fetchone()
+    if row is None:
+        raise SessionNotFound(SESSION_NOT_FOUND_TEXT)
+    return row["id"]
+
+
+def set_library_hidden(db_path, session_id, hidden):
+    if not isinstance(hidden, bool):
+        raise ReviewRefused(BAD_REQUEST_TEXT)
+    with _library_db(db_path) as conn:
+        _known_session(conn, session_id)
+        with conn:
+            conn.execute(
+                "UPDATE library SET hidden = ? WHERE session_id = ?", (int(hidden), session_id)
+            )
+
+
+def set_library_place(db_path, session_id, step, photo_id):
+    """Where she stopped, for a session that is not open."""
+    if step is None:
+        raise ReviewRefused(BAD_PLACE_TEXT)
+    with _library_db(db_path) as conn:
+        _known_session(conn, session_id)
+        with conn:
+            _write_place(conn, session_id, step, photo_id)
+
+
+def _folder_names(source_dir):
+    """(name of the folder, name of the folder that holds it): never the whole path."""
+    network = str(source_dir).startswith(("\\\\", "//"))
+    folder = PureWindowsPath(source_dir) if network else Path(source_dir)
+    parent = folder.parent
+    if not network:
+        return folder.name or folder.drive, parent.name or parent.drive
+    share = folder.drive.rsplit("\\", 1)[-1]  # never the server
+    if not folder.name:
+        return share, ""
+    return folder.name, parent.name or share
+
+
+def _library_entries(conn, wanted=None):
+    """[(item without situation, folder, sample of file names)], last used first.
+
+    `wanted(folder, total)` picks the sessions before anything of theirs is read (no sample).
+    """
+    entries = []
+    rows = conn.execute(
+        "SELECT s.id, s.source_dir, s.source_mode, l.*, "
+        "(SELECT COUNT(*) FROM session_members m WHERE m.session_id = s.id) AS total "
+        "FROM library l JOIN sessions s ON s.id = l.session_id WHERE l.incomplete = 0 "
+        "ORDER BY l.last_used_at DESC, s.created_at DESC, s.rowid DESC"
+    ).fetchall()
+    for row in rows:
+        if wanted is not None and not wanted(row["source_dir"], row["total"]):
+            continue
+        name, place = _folder_names(row["source_dir"])
+        sample = (
+            []
+            if wanted is not None
+            else [
+                r[0]
+                for r in conn.execute(
+                    "SELECT rel_path FROM sources WHERE session_id = ? AND readable = 1 "
+                    "ORDER BY rel_path ASC LIMIT ?",
+                    (row["id"], ORIGIN_SAMPLE),
+                )
+            ]
+        )
+        item = {
+            "id": row["id"],
+            "nome": name,
+            "local": place,
+            "total": row["total"],
+            "modo": row["source_mode"],
+            "ultimo_uso": row["last_used_at"],
+            "salvo_em": row["saved_at"],
+            "etapa": row["step"],
+            "foto": row["photo_id"],
+            "oculto": bool(row["hidden"]),
+        }
+        entries.append((item, row["source_dir"], sample))
+    return entries
+
+
+def _folder_answer(folder, names):
+    """The names of the sample that are files, or None when the folder is not there."""
+    try:
+        if not os.path.isdir(folder):
+            return None
+        return frozenset(n for n in names if os.path.isfile(os.path.join(folder, n)))
+    except (OSError, ValueError):
+        return None
+
+
+def _probe(folder, names, answer):
+    try:
+        answer.append(_folder_answer(folder, names))
+    finally:
+        with _PROBE_LOCK:
+            pending = _PROBES.get(folder)
+            if pending is not None and pending[2] is answer:
+                del _PROBES[folder]
+
+
+def _situations(entries):
+    """disponivel / localizar / sem_resposta of each entry, in SITUATION_DEADLINE in all."""
+    wanted = {}
+    for _, folder, sample in entries:
+        wanted.setdefault(folder, set()).update(sample)
+    asked = {}
+    with _PROBE_LOCK:
+        for folder, names in wanted.items():
+            pending = _PROBES.get(folder)
+            if pending is None:
+                answer = []
+                thread = threading.Thread(
+                    target=_probe, args=(folder, frozenset(names), answer), daemon=True
+                )
+                pending = _PROBES[folder] = (thread, frozenset(names), answer)
+                thread.start()
+            asked[folder] = pending
+    deadline = time.monotonic() + SITUATION_DEADLINE
+    # hidden ones are waited for last: they never take the time of the ones on the screen
+    for item, folder, _ in sorted(entries, key=lambda e: e[0]["oculto"]):
+        asked[folder][0].join(max(0.0, deadline - time.monotonic()))
+    result = []
+    for item, folder, sample in entries:
+        _, names, answer = asked[folder]
+        if not answer or (answer[0] is not None and not set(sample) <= names):
+            situation = "sem_resposta"
+        elif answer[0] is not None and (not sample or answer[0].intersection(sample)):
+            situation = "disponivel"
+        else:
+            situation = "localizar"
+        result.append({**item, "situacao": situation})
+    return result
+
+
+def list_library(db_path):
+    """Every session, last used first; opens none, reads no photo, shows no path."""
+    with _library_db(db_path) as conn:
+        entries = [] if conn is None else _library_entries(conn)
+    return _situations(entries)  # the disks are asked with the database already closed
+
+
+def find_same_scope(db_path, root, members):
+    """The last used session of this very folder and this very set of photos, or None."""
+    wanted_root = os.path.normcase(str(Path(root).resolve()))
+    wanted = set(members)
+    with _library_db(db_path) as conn:
+        if conn is None:
+            return None
+
+        def same(folder, total):
+            return os.path.normcase(folder) == wanted_root and total == len(wanted)
+
+        for item, _, _ in _library_entries(conn, same):
+            names = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT rel_path FROM session_members WHERE session_id = ?", (item["id"],)
+                )
+            }
+            if names == wanted:  # the folder was just chosen: it is there
+                return {**item, "situacao": "disponivel"}
+    return None
+
+
+# F33-END

@@ -3822,7 +3822,14 @@ def test_autosave_route_short_answer_merge_conflict_and_errors(l05, tmp_path):
         {"controls": {"exposure_ev": 0.2}, "chave": "exposure_ev", "recipe_revision_id": rev,
          "resposta": "curta"},
     )  # fmt: skip
-    assert code == 200 and set(first) == {"gravou", "fundiu", "photo", "summary", "groups"}
+    assert code == 200 and set(first) == {
+        "gravou",
+        "fundiu",
+        "photo",
+        "summary",
+        "groups",
+        "salvo_em",
+    }
     assert first["gravou"] is True and first["fundiu"] is False
     assert first["photo"]["id"] == pid and first["photo"]["controls"]["exposure_ev"] == 0.2
     assert first["photo"]["is_exception"] is True and first["summary"]["can_undo"] is True
@@ -4108,7 +4115,7 @@ def test_retry_read_routes_bring_a_photo_back_without_a_new_revision(l05, tmp_pa
     assert body["texto"] == "1 foto voltou a ser lida." and "state" not in body
     assert body["photo"]["alerts"] == []
     assert body["photo"]["recipe_revision_id"] == before["recipe_revision_id"]
-    assert set(body) == {"lidas", "continuam", "texto", "photo", "summary", "groups"}
+    assert set(body) == {"lidas", "continuam", "texto", "photo", "summary", "groups", "salvo_em"}
 
     # the whole shoot: the repaired file comes in, with a thumbnail
     l05_photo(source / "QUEBRADA.jpg", "NIKON D7000", "2026:08:01 11:09:00", (150, 146, 140))

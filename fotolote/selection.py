@@ -134,7 +134,14 @@ class SelectionManager:
             ],
         }
 
-    def take(self, token, selected=None):
+    # F33-BEGIN
+    def peek(self, token, selected=None):
+        """What `take` would open, without using up the choice."""
+        return self.take(token, selected, keep=True)
+
+    # F33-END
+
+    def take(self, token, selected=None, *, keep=False):
         with self._lock:
             _, root, mode, ids = self._get(token)
             if selected is None:
@@ -154,7 +161,8 @@ class SelectionManager:
                 raise ValueError("As fotos mudaram desde a escolha. Confira a pasta novamente.")
             if len(names) < len(ids):
                 mode = "arquivos"
-            self._current = None
+            if not keep:
+                self._current = None
             return root, mode, names
 
     def cancel(self, token):

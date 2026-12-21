@@ -3395,3 +3395,237 @@ img.provisional {
 #all-examples { display: flex; gap: 12px; }
 #all-examples figure { margin: 0; }
 /* F36-END */
+
+/* F33-BEGIN: the ensaio on screen, whether it is saved, and "Seus ensaios" */
+.save-box {
+  display: grid;
+  grid-template-columns: minmax(0, auto) auto;
+  grid-template-areas: "name retry" "state retry";
+  align-items: center;
+  column-gap: 10px;
+  max-width: 340px;
+  line-height: 1.3;
+}
+
+.session-name {
+  grid-area: name;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+  font-size: 15px;
+}
+
+.save-state {
+  grid-area: state;
+  color: var(--text-muted);
+  font-size: 13.5px;
+  white-space: nowrap;
+}
+
+.save-state.save-failed {
+  color: #ffb4a2;
+  font-weight: 700;
+}
+
+.save-retry {
+  grid-area: retry;
+  min-height: 36px;
+  padding: 4px 12px;
+  font-size: 14px;
+}
+
+.switch-warning {
+  border-color: var(--warn);
+}
+
+/* With the list on screen step 1 does not scroll: the list scrolls inside itself. */
+.step-panel.start.has-library {
+  display: flex;
+  flex-direction: column;
+}
+
+.has-library .welcome-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 100%;
+  width: 100%;
+}
+
+.has-library .welcome-card > * {
+  flex: none;
+}
+
+.has-library .welcome-card > .library-panel {
+  flex: 0 1 auto;
+  min-height: 130px;
+  display: flex;
+  flex-direction: column;
+}
+
+.has-library .welcome-card > .summary-box {
+  order: -1;
+  margin: 0 0 10px;
+  padding: 0 0 10px;
+  border-top: 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.has-library .welcome-card > h1,
+.has-library .welcome-card > .lead {
+  order: -2;
+}
+
+.library-search-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.library-search-label {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.library-undo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-card);
+}
+
+.library-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 4px 0 0;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 0 1 auto;
+  color-scheme: dark;
+}
+
+.lib-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-card);
+}
+
+.lib-item.lib-hidden {
+  border-style: dashed;
+  background: transparent;
+}
+
+.lib-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.lib-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.lib-name {
+  overflow-wrap: anywhere;
+  font-size: 18px;
+}
+
+.lib-open {
+  white-space: nowrap;
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.lib-meta {
+  color: var(--text-muted);
+  font-size: 15px;
+}
+
+.lib-warn {
+  color: #ffb4a2;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.lib-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.lib-actions .btn-primary,
+.lib-actions .btn-secondary {
+  min-width: 130px;
+  font-size: 17px;
+}
+
+.lib-actions .lib-hide {
+  min-height: 36px;
+  border-color: transparent;
+  font-weight: 400;
+  font-size: 14px;
+  text-decoration: underline;
+}
+
+.library-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+}
+
+.library-back {
+  align-self: flex-start;
+  margin-bottom: 10px;
+}
+/* While she shows where the folder is, that panel is what matters: the card gets compact. */
+.workspace:has(#origin-notice:not(.hidden)) .has-library :is(.summary-grid, .library-search-row,
+  .lead, .care-details) {
+  display: none;
+}
+
+.library-error {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+}
+
+.library-error p {
+  margin: 0 0 8px;
+  color: #ffb4a2;
+  font-weight: 600;
+}
+
+/* With the relink panel open its button is the orange one. */
+.workspace:has(#origin-notice:not(.hidden)) .has-library #btn-go-step2 {
+  background: var(--bg-card);
+  color: var(--text-main);
+  border-color: var(--border-subtle);
+}
+
+/* F33-END */

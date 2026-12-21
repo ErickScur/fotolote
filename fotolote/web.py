@@ -1,6 +1,7 @@
 """Local loopback-only HTTP review server (`127.0.0.1`) with per-process token protection."""
 
 import argparse
+import errno
 import http.cookies
 import json
 import math
@@ -26,6 +27,7 @@ from . import (
     folderpicker,
     frozen,
     geometry,
+    opening,
     power,
     presets,
     preview,
@@ -100,6 +102,27 @@ L05_ROUTE = re.compile(
     r"(?:selection|all)/(?:preview-apply|apply)|"
     r"photos/([A-Za-z0-9_]+)/(thumb|autosave|retry-read))"
 )
+# F33-BEGIN: actions on a session whose failed write is told as "not saved"
+SAVE_ROUTE = re.compile(
+    r"/api/sessions/[A-Za-z0-9_]+/(?:"
+    r"photos/[A-Za-z0-9_]+/(?:controls|autosave|left-out|follow-group|approval|geometry|"
+    r"retry-read)|"
+    r"left-out|approve-ready|retry-read|(?:selection|all)/apply|undo|redo-automatic|"
+    r"relink/apply|groups/(?:merge|split|[A-Za-z0-9_]+/(?:apply|geometry/accept-safe))|"
+    r"stacks/[A-Za-z0-9_]+/(?:choose|keep-all)|"
+    r"presets(?:/(?:import|retirar)|/[A-Za-z0-9_]+/(?:duplicate|favorite|remove|apply|photo))?"
+    r")|/api/library/[A-Za-z0-9_]+/(?:hide|place)"
+)
+LIBRARY_ROUTE = re.compile(r"/api/library/([A-Za-z0-9_]+)/(open|hide|place)")
+SAVE_FAILED_TEXT = (
+    "Não foi possível salvar. Feche outras janelas do programa e clique em Tentar novamente."
+)
+ALREADY_SAVED_TEXT = "A mudança foi salva, mas não consegui atualizar a tela. Recarregue a página."
+SAVE_FULL_TEXT = (
+    "Não foi possível salvar: o disco deste computador está cheio. "
+    "Libere espaço e clique em Tentar novamente."
+)
+# F33-END
 THUMB_SITES = ("same-origin", "none")  # Sec-Fetch-Site values a thumbnail is served to
 THUMB_FAILED_TEXT = "Não consegui montar a miniatura desta foto."
 L05_THUMB_ROUTE = re.compile(r"/api/sessions/[A-Za-z0-9_]+/photos/[A-Za-z0-9_]+/thumb")
@@ -633,6 +656,7 @@ class ExportManager:
 
 # SERVIDOR-RAPIDO-BEGIN: opening a folder in the background (C4), newest draft wins (C5)
 OPEN_STAGES = ("procurando", "lendo", "separando", "editando")
+CHECK_STAGE = "conferindo"  # F33: continuing a session: the photos are checked
 OPEN_WEIGHTS = {"procurando": 0.02, "lendo": 0.55, "separando": 0.08, "editando": 0.35}
 OPEN_ENDED = ("concluido", "parado", "falhou")
 OPEN_BUSY_TEXT = "Já estou abrindo uma pasta. Aguarde terminar."
@@ -642,6 +666,7 @@ OPEN_STOPPED_TEXT = "Abertura cancelada. Nenhuma foto foi alterada."
 OPEN_FAILED_TEXT = (
     "Não consegui abrir esta pasta. Confira se as fotos continuam lá e tente de novo."
 )
+CHECK_FAILED_TEXT = "Não consegui abrir este ensaio. Tente de novo."  # F33
 OPEN_ESTIMATE_SECONDS = 15  # no time left is shown before this much time...
 OPEN_ESTIMATE_PHOTOS = 10  # ...and this many photos read
 OPEN_JOIN_SECONDS = 5.0
@@ -663,12 +688,11 @@ def _count(value):
 class OpenJob:
     """State of one folder opening; changed only under the manager's lock."""
 
-    def __init__(self, job_id, started):
+    def __init__(self, job_id, started, stage="procurando"):
         self.id = job_id
         self.started = started
         self.ended = None
-        self.state = "procurando"
-        self.stage = "procurando"
+        self.state = self.stage = stage
         self.done = self.total = self.read = self.photos = 0
         self.name = None
         self.session_id = None
@@ -678,13 +702,18 @@ class OpenJob:
 
     def progress(self, stage, done, total, name):
         done, total = _count(done), _count(total)
-        if stage not in OPEN_WEIGHTS or done is None or total is None or self.state in OPEN_ENDED:
+        if (
+            (stage not in OPEN_WEIGHTS and stage != CHECK_STAGE)
+            or done is None
+            or total is None
+            or self.state in OPEN_ENDED
+        ):
             return
         self.stage, self.done, self.total = stage, done, total
         self.name = None
         if isinstance(name, str):  # the file name only, never its folder
             self.name = re.split(r"[\\/]", name)[-1] or None
-        if stage == "lendo":
+        if stage in ("lendo", CHECK_STAGE):
             self.read = max(self.read, done)
         elif stage != "procurando":
             self.read = max(self.read, total)  # past reading, every photo was read
@@ -699,6 +728,8 @@ class OpenJob:
     def fraction(self):
         if self.state == "concluido":
             return 1.0
+        if self.stage == CHECK_STAGE:  # F33
+            return round(min(1.0, self.done / self.total), 4) if self.total else 0.0
         index = OPEN_STAGES.index(self.stage)
         part = min(1.0, self.done / self.total) if self.total else 0.0
         before = sum(OPEN_WEIGHTS[stage] for stage in OPEN_STAGES[:index])
@@ -713,6 +744,10 @@ class OpenJob:
             return "Separando por luz parecida…"
         if self.state == "editando":
             return f"Editando: {self.done} de {self.total}"
+        if self.state == CHECK_STAGE:  # F33
+            if not self.total:
+                return "Conferindo as fotos do ensaio…"
+            return f"Conferindo as fotos: {self.done} de {self.total}"
         if self.state == "concluido":
             if self.photos == 1:
                 return "Pronto! 1 foto aberta."
@@ -730,7 +765,7 @@ class OpenJob:
         if self.state == "concluido":
             left = 0
         elif (
-            self.state in OPEN_STAGES
+            self.state in (*OPEN_STAGES, CHECK_STAGE)
             and elapsed >= OPEN_ESTIMATE_SECONDS
             and self.read >= OPEN_ESTIMATE_PHOTOS
             and 0 < fraction < 1
@@ -767,22 +802,75 @@ class OpenJobManager:
         """Quick checks here (ValueError/OSError become a 400); the slow part in a thread."""
         src_path = self.server.check_source(source_dir)
         with self._lock:
-            if self._closing:
-                raise OpenBusy(OPEN_CLOSING_TEXT)
-            if self._current is not None and self._current.state not in OPEN_ENDED:
-                raise OpenBusy(OPEN_BUSY_TEXT)
-            job = OpenJob("a_" + secrets.token_hex(8), self.clock())
-            for old in list(self._jobs)[: max(0, len(self._jobs) - OPEN_KEEP_JOBS + 1)]:
+            self._refuse_busy()
+            job = self._new_job()
+            return self._launch(job, self._work, (job, src_path, members, mode))
+
+    # F33-BEGIN: "Continuar": one opening at a time, the same bar and the same cancel
+    def _refuse_busy(self):
+        if self._closing:
+            raise OpenBusy(OPEN_CLOSING_TEXT)
+        if self._current is not None and self._current.state not in OPEN_ENDED:
+            raise OpenBusy(OPEN_BUSY_TEXT)
+
+    def _new_job(self, stage="procurando"):
+        job = OpenJob("a_" + secrets.token_hex(8), self.clock(), stage)
+        for old in list(self._jobs)[: max(0, len(self._jobs) - OPEN_KEEP_JOBS + 1)]:
+            if self._jobs[old] is not self._current:
                 del self._jobs[old]
-            self._jobs[job.id] = self._current = job
-            job.thread = threading.Thread(
-                target=self._work,
-                args=(job, src_path, members, mode),
-                name=f"fotolote-abrir-{job.id}",
-            )
-            job.thread.daemon = True  # a stuck decoder never keeps the program from closing
-            job.thread.start()
-            return job.view(self.clock())
+        self._jobs[job.id] = job
+        return job
+
+    def _launch(self, job, target, args):
+        self._current = job
+        job.thread = threading.Thread(target=target, args=args, name=f"fotolote-abrir-{job.id}")
+        job.thread.daemon = True  # a stuck decoder never keeps the program from closing
+        job.thread.start()
+        return job.view(self.clock())
+
+    def start_library(self, session_id):
+        """(HTTP status, job view): 200 when the session is already open, 202 otherwise."""
+        rev = self.server.loaded_session(session_id)
+        if rev is not None:
+            photos = rev.photo_count()
+            self.server.make_current(rev)
+            with self._lock:
+                job = self._new_job(CHECK_STAGE)
+                job.done = job.total = photos
+                job.finish("concluido", self.clock(), session_id=session_id, photos=photos)
+                return 200, job.view(self.clock())
+        session.check_session(self.server.db_path, session_id)
+        with self._lock:
+            self._refuse_busy()
+            job = self._new_job(CHECK_STAGE)
+            return 202, self._launch(job, self._check, (job, session_id))
+
+    def _check(self, job, session_id):
+        def progress(stage, done, total, name):
+            with self._lock:
+                job.progress(stage, done, total, name)
+
+        try:
+            rev = self.server.get_session(session_id, progress=progress, cancel=job.cancel)
+            photos = rev.photo_count()
+            with self._lock:
+                opening.stop_if(job.cancel)  # cancelled at the very end: not the open one
+                self.server.set_current(rev)
+            self.server.make_current(rev)
+        except session.OpenCancelled:
+            with self._lock:
+                job.finish("parado", self.clock())
+            return
+        except Exception as exc:  # noqa: BLE001 - never expose paths or tracebacks
+            applog.log_event("abertura_falhou", erro=type(exc).__name__)
+            text = str(exc) if isinstance(exc, session.DatabaseTooNew) else CHECK_FAILED_TEXT
+            with self._lock:
+                job.finish("falhou", self.clock(), error=text)
+            return
+        with self._lock:
+            job.finish("concluido", self.clock(), session_id=session_id, photos=photos)
+
+    # F33-END
 
     def _work(self, job, src_path, members=None, mode="pasta"):
         def progress(stage, done, total, name):
@@ -917,6 +1005,7 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         self._lock = threading.RLock()
         self._sessions = {}
         self._latest_session_id = None
+        self._load_locks = {}  # F33: one load per session at a time
         # SERVIDOR-RAPIDO-BEGIN
         self._closed = False
         self.open_jobs = OpenJobManager(self)
@@ -945,18 +1034,58 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         """Never print stack traces or local file paths to stderr on client/request errors."""
         return
 
-    def get_session(self, session_id=None):
+    # F33-BEGIN: a session is read from disk without holding the server lock
+    def loaded_session(self, session_id):
         with self._lock:
-            target_id = session_id or self._latest_session_id
-            if target_id and target_id in self._sessions:
-                return self._sessions[target_id]
-            loaded = session.load_session(self.db_path, session_id, detector=self.detector)
-            if loaded.session_id in self._sessions:
-                loaded.close()
-                return self._sessions[loaded.session_id]
-            self._sessions[loaded.session_id] = loaded
-            self._latest_session_id = loaded.session_id
-            return loaded
+            return self._sessions.get(session_id)
+
+    def set_current(self, rev):
+        with self._lock:
+            self._latest_session_id = rev.session_id
+
+    def make_current(self, rev):
+        """The session she is working on; also the most recently used one of the list."""
+        self.set_current(rev)
+        try:
+            rev.touch()
+        except sqlite3.Error as exc:  # opening never fails because of the date of last use
+            applog.log_event("ultimo_uso_falhou", erro=type(exc).__name__)
+
+    def current_session_id(self):
+        with self._lock:
+            latest = self._latest_session_id
+            return latest if latest in self._sessions else None
+
+    def get_session(self, session_id=None, *, progress=None, cancel=None):
+        """Reading a session never changes which one is open, except with no id at all."""
+        with self._lock:
+            target = session_id or self._latest_session_id
+            if target and target in self._sessions:
+                return self._sessions[target]
+        if session_id is None:
+            target = session.latest_session_id(self.db_path)
+        with self._lock:
+            turn = self._load_locks.setdefault(target, threading.Lock())
+        while not turn.acquire(timeout=0.1):
+            opening.stop_if(cancel)
+        try:
+            rev = self.loaded_session(target)
+            if rev is None:
+                rev = session.load_session(
+                    self.db_path, target, detector=self.detector, progress=progress, cancel=cancel
+                )
+                if not self.register_session(rev, current=False):
+                    rev.close()
+                    raise ValueError(OPEN_CLOSING_TEXT)
+        finally:
+            turn.release()
+        if session_id is None:
+            with self._lock:
+                if self._latest_session_id not in self._sessions:
+                    self._latest_session_id = rev.session_id
+        return rev
+
+    # F33-END
 
     # SERVIDOR-RAPIDO-BEGIN: the slow part of opening never holds the server lock
     def check_source(self, source_dir):
@@ -966,13 +1095,14 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         preview.validate_outside_source(self.db_path, src_path)
         return src_path
 
-    def register_session(self, created):
-        """Make a freshly opened session the current one; False once the server is closed."""
+    def register_session(self, created, *, current=True):
+        """Keep an opened session (`current`: it is the one open); False once closed."""
         with self._lock:
             if self._closed:
                 return False
             self._sessions[created.session_id] = created
-            self._latest_session_id = created.session_id
+            if current:
+                self._latest_session_id = created.session_id
             return True
 
     def open_new_session(self, source_dir, *, members=None, mode="pasta"):
@@ -1209,6 +1339,14 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 else:
                     self._send_bytes(200, "image/jpeg", thumb)
                 return
+            if path == "/api/library":  # F33
+                try:
+                    items = session.list_library(self.server.db_path)
+                except session.DatabaseTooNew as refused:
+                    self._send_json(400, {"erro": str(refused)})
+                    return
+                self._send_json(200, {"aberta": self.server.current_session_id(), "ensaios": items})
+                return
             if path == "/api/sessions/latest":
                 try:
                     rev = self.server.get_session(None)
@@ -1320,6 +1458,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"erro": "Não foi possível carregar os dados solicitados."})
 
     def _handle_api_post(self, path, payload):
+        self._committed_before = session.decisions_committed()  # F33
         try:
             # F32-BEGIN
             if path == "/api/selection":
@@ -1353,6 +1492,19 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"cancelado": True})
                 return
             if path == "/api/selection/open":
+                # F33-BEGIN: the same folder and photos: offer to continue instead
+                fresh = payload.get("novo", False)
+                if type(fresh) is not bool:
+                    raise session.ReviewRefused(session.BAD_REQUEST_TEXT)
+                if not fresh:
+                    root, _, members = self.server.selections.peek(
+                        payload.get("token"), payload.get("ids")
+                    )
+                    item = session.find_same_scope(self.server.db_path, root, members)
+                    if item is not None:
+                        self._send_json(200, {"ja_existe": item})
+                        return
+                # F33-END
                 root, mode, members = self.server.selections.take(
                     payload.get("token"), payload.get("ids")
                 )
@@ -1382,6 +1534,11 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/pick-folder":
                 self._handle_pick_folder()
+                return
+
+            m_library = LIBRARY_ROUTE.fullmatch(path)
+            if m_library:  # F33
+                self._handle_library_post(*m_library.groups(), payload)
                 return
 
             if self._handle_update("POST", path, payload):  # F27
@@ -1623,8 +1780,62 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             self._send_json(code, {"erro": str(refused)})
         except session.OriginMissing as refused:  # L05: the photo folder is out of reach
             self._send_json(400, {"erro": str(refused)})
-        except HANDLED_API_ERRORS:
-            self._send_json(400, {"erro": "Não foi possível concluir a operação solicitada."})
+        except session.DatabaseTooNew as refused:  # F33
+            self._send_json(400, {"erro": str(refused)})
+        except HANDLED_API_ERRORS as failure:
+            if not self._save_failure(path, failure):
+                self._send_json(400, {"erro": "Não foi possível concluir a operação solicitada."})
+
+    # F33-BEGIN
+    def _save_failure(self, path, failure):
+        """503 "not saved" when an action on a session could not be written; False otherwise."""
+        full = getattr(failure, "errno", None) == errno.ENOSPC or (
+            getattr(failure, "sqlite_errorname", "") == "SQLITE_FULL"
+        )
+        if self.command != "POST" or not SAVE_ROUTE.fullmatch(path):
+            return False
+        disk = isinstance(failure, (sqlite3.Error, OSError))
+        if disk and session.decisions_committed() > self._committed_before:
+            # only the answer failed: "try again" would do it twice (two undos)
+            applog.log_event("resposta_falhou_apos_gravar", erro=type(failure).__name__)
+            self._send_json(500, {"erro": ALREADY_SAVED_TEXT, "ja_salvo": True})
+            return True
+        if not (isinstance(failure, sqlite3.Error) or full):
+            return False
+        applog.log_event("gravacao_falhou", erro=type(failure).__name__)
+        text = SAVE_FULL_TEXT if full else SAVE_FAILED_TEXT
+        self._send_json(503, {"erro": text, "nao_salvo": True})
+        return True
+
+    def _handle_library_post(self, sid, action, payload):
+        db_path = self.server.db_path
+        try:
+            if action == "open":
+                try:
+                    status, view = self.server.open_jobs.start_library(sid)
+                except OpenBusy as busy:
+                    self._send_json(409, {"erro": str(busy)})
+                    return
+                self._send_json(status, view)
+            elif action == "hide":
+                session.set_library_hidden(db_path, sid, payload.get("oculto"))
+                self._send_json(200, {"ensaios": session.list_library(db_path)})
+            else:
+                step, photo = payload.get("etapa"), payload.get("foto")
+                rev = self.server.loaded_session(sid)
+                if rev is None:
+                    session.set_library_place(db_path, sid, step, photo)
+                elif step is None:
+                    raise session.ReviewRefused(session.BAD_PLACE_TEXT)
+                else:
+                    rev.touch(step, photo)
+                self._send_json(200, {})
+        except session.SessionNotFound as missing:
+            self._send_json(404, {"erro": str(missing)})
+        except (session.ReviewRefused, session.DatabaseTooNew) as refused:
+            self._send_json(400, {"erro": str(refused)})
+
+    # F33-END
 
     # ----------------------------------------------------- F07: straighten and crop
 
@@ -1693,8 +1904,9 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             self._send_json(409, {"erro": "A foto mudou. Recarregue a página."})
         except ValueError as refused:  # plain messages written for the screen
             self._send_json(400, {"erro": str(refused)})
-        except (FileNotFoundError, OSError, sqlite3.Error):
-            self._send_json(400, {"erro": "Não foi possível concluir a operação solicitada."})
+        except (FileNotFoundError, OSError, sqlite3.Error) as failure:
+            if not self._save_failure(path, failure):  # F33
+                self._send_json(400, {"erro": "Não foi possível concluir a operação solicitada."})
         return True
 
     # ---------------------------------------------------- F11: stacks of look-alikes
@@ -1729,8 +1941,9 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"erro": str(missing)})
         except ValueError as refused:  # plain messages written for the screen
             self._send_json(400, {"erro": str(refused)})
-        except (*UNEXPECTED, OSError, sqlite3.Error):
-            self._send_json(400, {"erro": "Não foi possível concluir a operação solicitada."})
+        except (*UNEXPECTED, OSError, sqlite3.Error) as failure:
+            if not self._save_failure(path, failure):  # F33
+                self._send_json(400, {"erro": "Não foi possível concluir a operação solicitada."})
         return True
 
     # ------------------------------------------- L05: F24 alerts + F25 whole shoot (routes)
@@ -1864,8 +2077,9 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         try:
             try:
                 rev = self.server.get_session(sid)
-            except HANDLED_API_ERRORS:
-                self._send_json(404, {"erro": "Ensaio não encontrado."})
+            except HANDLED_API_ERRORS as failure:
+                if not self._save_failure(path, failure):  # F33
+                    self._send_json(404, {"erro": "Ensaio não encontrado."})
                 return True
             if part == "thumb":
                 self._l05_thumb(rev, pid, query)
@@ -1913,15 +2127,19 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                     )
                 else:  # retry-read is the only other per-photo command
                     result = rev.retry_read(pid)
-                self._send_json(200, self._l05_reply(result, pid, short))
+                reply = self._l05_reply(result, pid, short)
+                if short:  # F33: the screen shows "Salvo ... às HH:MM" from the database
+                    reply["salvo_em"] = rev.saved_info()["salvo_em"]
+                self._send_json(200, reply)
         except session.RevisionConflict:
             self._send_json(409, {"erro": "A foto mudou. Recarregue a página."})
         except (session.PhotoNotFound, session.GroupNotFound) as missing:
             self._send_json(404, {"erro": str(missing)})
         except session.ReviewRefused as refused:  # plain sentences written for the screen
             self._send_json(400, {"erro": str(refused)})
-        except (ValueError, *UNEXPECTED, OSError, sqlite3.Error):
-            self._send_json(400, {"erro": "Não foi possível concluir a operação solicitada."})
+        except (ValueError, *UNEXPECTED, OSError, sqlite3.Error) as failure:
+            if not self._save_failure(path, failure):  # F33
+                self._send_json(400, {"erro": "Não foi possível concluir a operação solicitada."})
         return True
 
     # ---------------------------------------------------- F20: relink, previews, decisions
@@ -1960,8 +2178,9 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 self._cache_route(path)
         except archive.RelinkRefused as refused:
             self._send_json(400, {"erro": str(refused)})
-        except (ValueError, *UNEXPECTED, OSError, sqlite3.Error):
-            self._send_json(400, {"erro": ARCHIVE_GENERIC_TEXT})
+        except (ValueError, *UNEXPECTED, OSError, sqlite3.Error) as failure:
+            if not self._save_failure(path, failure):  # F33
+                self._send_json(400, {"erro": ARCHIVE_GENERIC_TEXT})
         return True
 
     def _relink_route(self, method, sid, action, payload):

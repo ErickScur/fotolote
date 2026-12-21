@@ -50,7 +50,7 @@ O responsável confirmou que o MVP está aprovado e em uso pela fotógrafa. O re
 | [F30](features/F30.md) | Detalhe manual, nitidez e redução de ruído | F10, F22, F28 | Proposta |
 | [F31](features/F31.md) | Grupos de luz menos fragmentados | F03, F21, F22, F25 | Proposta |
 | [F32](features/F32.md) | Abrir pasta ou escolher fotos com prévia | F28 | Em validação |
-| [F33](features/F33.md) | Biblioteca local e salvamento automático | F20, F32 | Proposta |
+| [F33](features/F33.md) | Biblioteca local e salvamento automático | F20, F32 | Em validação |
 | [F34](features/F34.md) | Cópia dos ajustes, recuperação e espaço em disco | F20, F33 | Proposta |
 | [F35](features/F35.md) | Retirar avisos fotográficos da edição | F24, F26, F28 | Em validação |
 | [F36](features/F36.md) | Aplicar ajustes ou modelo ao ensaio inteiro | F10, F21, F25, F28, F32 | Em validação |

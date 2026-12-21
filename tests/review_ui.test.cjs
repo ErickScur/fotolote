@@ -42,6 +42,8 @@ function harness(opts = {}) {
     groupApi = null,
     extraApi = opts.extra || null,
     stacksApi = null;
+  /* F33: the list of ensaios; by default one session is open and the list is empty. */
+  let libraryApi = opts.library || null;
   const stacksCalls = [],
     observers = [],
     filterBtns = [];
@@ -263,7 +265,7 @@ function harness(opts = {}) {
       },
     },
     setTimeout: (fn, ms) => {
-      if (ms !== 1000 && ms !== 2000 && ms !== 1500 && ms !== 6000) return setTimeout(fn, ms);
+      if (ms !== 1000 && ms !== 2000 && ms !== 1500 && ms !== 6000 && !(opts.place && ms === 1200)) return setTimeout(fn, ms);
       const timer = { fn, fake: true, banner: ms === 6000 };
       timers.push(timer);
       return timer;
@@ -318,6 +320,10 @@ function harness(opts = {}) {
         const body = opts && opts.body ? JSON.parse(opts.body) : undefined;
         const out = await extraApi(path, method, body);
         if (out) return { ok: out.status < 400, status: out.status, json: async () => out.body };
+      }
+      if (path === "/api/library") {
+        const out = libraryApi ? await libraryApi() : { status: 200, body: { aberta: "s", ensaios: [] } };
+        return { ok: out.status < 400, status: out.status, json: async () => out.body };
       }
       if (path === "/api/selection") {
         return {ok: true, status: 200, json: async () => ({token: "choice", total: 1, offset: 0, itens: []})};
@@ -418,6 +424,7 @@ function harness(opts = {}) {
     geoCalls,
     bodies,
     presetCalls,
+    library: (fn) => (libraryApi = fn),
     queueCalls,
     careCalls,
     care: (fn) => (careApi = fn),
@@ -8395,3 +8402,913 @@ test("F36: preview reads current slider after save and stale confirmation offers
   assert.match(h.el("status-banner").textContent, /nova prévia/i);
 });
 // F36-END
+
+/* F33-BEGIN: "Seus ensaios" and the saved state */
+const ISO = (daysAgo, hour = 14, minute = 32) => {
+  const d = new Date();
+  d.setDate(d.getDate() - daysAgo);
+  d.setHours(hour, minute, 0, 0);
+  return d.toISOString().replace("Z", "123+00:00");
+};
+const clock = (iso) => {
+  const d = new Date(iso);
+  return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+};
+const ensaio = (id, over = {}) => ({
+  id, nome: "Ensaio " + id, local: "Clientes", total: 14, modo: "pasta", ultimo_uso: ISO(0),
+  salvo_em: ISO(0), etapa: null, foto: null, oculto: false, situacao: "disponivel", ...over,
+});
+const texts = (node) => [node.textContent || "", ...(node.children || []).map(texts)].join(" ");
+const findAll = (node, match, out = []) => {
+  if (match(node)) out.push(node);
+  (node.children || []).forEach((c) => findAll(c, match, out));
+  return out;
+};
+const rows = (h) => h.el("library-list").children;
+const button = (node, text) =>
+  findAll(node, (n) => n.tagName === "BUTTON" && n.textContent === text)[0];
+/* A fake program with a list of ensaios and their sessions. */
+function libServer(h, { items = [ensaio("a")], aberta = null, open, sessions = {}, over } = {}) {
+  const log = [];
+  const state = { items: items.map((i) => ({ ...i })), aberta };
+  const sessionOf = (id) => {
+    const item = state.items.find((i) => i.id === id) || ensaio(id);
+    return {
+      ...h.data,
+      session_id: id,
+      summary: { read_failures: 0 },
+      biblioteca: { nome: item.nome, salvo_em: item.salvo_em, etapa: item.etapa, foto: item.foto },
+      ...(sessions[id] || {}),
+    };
+  };
+  h.library(async () => ({ status: 200, body: { aberta: state.aberta, ensaios: state.items.map((i) => ({ ...i })) } }));
+  h.extra(async (path, method, body) => {
+    log.push({ path, method, body });
+    if (over) {
+      const out = await over(path, method, body);
+      if (out) return out;
+    }
+    let m = path.match(/^\/api\/library\/([^/]+)\/(open|hide|place)$/);
+    if (m && m[2] === "hide") {
+      state.items.find((i) => i.id === m[1]).oculto = body.oculto;
+      return { status: 200, body: { ensaios: state.items.map((i) => ({ ...i })) } };
+    }
+    if (m && m[2] === "place") return { status: 200, body: {} };
+    if (m) return open ? open(m[1]) : { status: 200, body: openState("concluido", { session_id: m[1] }) };
+    m = path.match(/^\/api\/sessions\/([^/]+)$/);
+    if (m && method === "GET") return { status: 200, body: sessionOf(m[1]) };
+    return undefined;
+  });
+  return { log, state, sessionOf, of: (re) => log.filter((c) => re.test(c.path)) };
+}
+/* The fake program must exist before the page starts: it is given through opts. */
+function booted(server = {}, opts = {}) {
+  let srv = null;
+  const lazy = {};
+  const h = harness({
+    ...opts,
+    library: async () => ({
+      status: 200,
+      body: { aberta: server.aberta || null, ensaios: (server.items || [ensaio("a")]).map((i) => ({ ...i })) },
+    }),
+    extra: async (path, method, body) => (lazy.fn ? lazy.fn(path, method, body) : null),
+  });
+  const real = h.extra;
+  h.extra = (fn) => (lazy.fn = fn);
+  srv = libServer(h, server);
+  h.extra = real;
+  if (opts.library) h.library(opts.library);
+  return { h, srv };
+}
+const libReady = async (server, opts) => {
+  const made = booted(server, opts);
+  await settle();
+  await settle();
+  return made;
+};
+
+test("F33: a fresh start shows Seus ensaios and never reads the last ensaio", async () => {
+  const { h } = await libReady();
+  assert.equal(h.fetchLog.some((c) => c.path === "/api/sessions/latest"), false);
+  assert.equal(h.fetchLog.some((c) => /^\/api\/sessions\//.test(c.path)), false);
+  assert.equal(hasClass(h, "library-panel"), false);
+  assert.equal(hasClass(h, "folder-form"), true);
+  assert.equal(h.el("start-title").textContent, "Seus ensaios");
+  assert.equal(rows(h).length, 1);
+});
+
+test("F33: without any ensaio the start screen is the one of before", async () => {
+  const { h } = await libReady({ items: [] });
+  assert.equal(hasClass(h, "library-panel"), true);
+  assert.equal(hasClass(h, "folder-form"), false);
+  assert.match(h.el("start-title").textContent, /Escolha a pasta/);
+});
+
+test("F33: reloading with an ensaio open goes on with it", async () => {
+  const { h, srv } = await libReady({ aberta: "a" });
+  assert.equal(srv.of(/^\/api\/sessions\/a$/).length, 1);
+  assert.equal(h.el("session-name").textContent, "Ensaio a");
+  assert.equal(h.fetchLog.some((c) => c.path === "/api/sessions/latest"), false);
+  assert.match(texts(h.el("library-list")), /Aberto agora/);
+});
+
+test("F33: each ensaio says place, photos, last use in words and only real problems", async () => {
+  const old = new Date(2020, 11, 18, 9, 5).toISOString();
+  const { h } = await libReady({
+    items: [
+      ensaio("a"),
+      ensaio("b", { ultimo_uso: ISO(1), total: 1 }),
+      ensaio("c", { ultimo_uso: old, situacao: "localizar" }),
+      ensaio("d", { situacao: "sem_resposta" }),
+    ],
+  });
+  const [a, b, c, d] = rows(h).map(texts);
+  assert.match(a, /em Clientes/);
+  assert.match(a, /14 fotos/);
+  assert.match(a, new RegExp("Usado hoje às " + clock(ISO(0))));
+  assert.doesNotMatch(a, /localizad|não respondeu/);
+  assert.match(b, /1 foto(?!s)/);
+  assert.match(b, /Usado ontem/);
+  assert.match(c, /18\/12\/2020/);
+  assert.match(c, /A pasta precisa ser localizada/);
+  assert.match(d, /O disco não respondeu/);
+  assert.match(button(rows(h)[0], "Continuar").className, /btn-primary/);
+  assert.match(button(rows(h)[2], "Localizar pasta").className, /btn-primary/);
+  assert.match(button(rows(h)[2], "Continuar").className, /btn-secondary/);
+});
+
+test("F33: the search shows only with more than 5 and ignores accents and capitals", async () => {
+  const few = await libReady({ items: [1, 2, 3, 4, 5].map((n) => ensaio("e" + n)) });
+  assert.equal(hasClass(few.h, "library-search-row"), true);
+  const items = [1, 2, 3, 4, 5].map((n) => ensaio("e" + n));
+  items.push(ensaio("g", { nome: "Gestação João" }));
+  const { h } = await libReady({ items });
+  assert.equal(hasClass(h, "library-search-row"), false);
+  h.el("library-search").value = "GESTACAO joao";
+  await h.el("library-search").emit("input");
+  assert.equal(rows(h).length, 1);
+  assert.match(texts(rows(h)[0]), /Gestação João/);
+  h.el("library-search").value = "nada";
+  await h.el("library-search").emit("input");
+  assert.equal(rows(h).length, 0);
+  assert.equal(hasClass(h, "library-empty"), false);
+});
+
+test("F33: Ocultar dos recentes can be undone, shown again and never deletes", async () => {
+  const { h, srv } = await libReady({ items: [ensaio("a"), ensaio("b")] });
+  await button(rows(h)[0], "Ocultar dos recentes").emit("click");
+  await settle();
+  assert.deepEqual(srv.of(/library\/a\/hide$/)[0].body, { oculto: true });
+  assert.equal(rows(h).length, 1);
+  assert.equal(hasClass(h, "library-undo"), false);
+  assert.match(h.el("library-undo-text").textContent, /Ensaio a.*nada foi apagado/i);
+  await h.el("btn-library-undo").emit("click");
+  await settle();
+  assert.deepEqual(srv.of(/library\/a\/hide$/)[1].body, { oculto: false });
+  assert.equal(rows(h).length, 2);
+  await button(rows(h)[0], "Ocultar dos recentes").emit("click");
+  await settle();
+  assert.equal(h.el("btn-library-hidden").textContent, "Mostrar ocultos (1)");
+  await h.el("btn-library-hidden").emit("click");
+  await button(rows(h).find((r) => /Ensaio a/.test(texts(r))), "Voltar a mostrar").emit("click");
+  await settle();
+  assert.equal(srv.of(/library\/a\/hide$/).at(-1).body.oculto, false);
+});
+
+test("F33: Abrir outro brings the folder form and there is a way back", async () => {
+  const { h } = await libReady();
+  await h.el("btn-library-new").emit("click");
+  assert.equal(hasClass(h, "folder-form"), false);
+  assert.equal(hasClass(h, "library-panel"), true);
+  assert.equal(hasClass(h, "btn-library-back"), false);
+  await h.el("btn-library-back").emit("click");
+  assert.equal(hasClass(h, "library-panel"), false);
+  assert.equal(hasClass(h, "folder-form"), true);
+});
+
+test("F33: Continuar shows the bar of the ensaio and goes back to the saved photo", async () => {
+  let polls = 0;
+  const { h, srv } = await libReady({
+    items: [ensaio("a", { etapa: "2", foto: "p2" })],
+    open: () => ({ status: 202, body: openState("conferindo", { texto: "Conferindo as fotos: 1 de 2" }) }),
+    over: async (path) => {
+      if (path === "/api/open-jobs/t1") {
+        polls += 1;
+        return { status: 200, body: openState("concluido", { session_id: "a" }) };
+      }
+      return null;
+    },
+    sessions: { a: { summary: { read_failures: 3 } } },
+  });
+  await button(rows(h)[0], "Continuar").emit("click");
+  await settle();
+  assert.equal(h.el("open-progress-title").textContent, "Abrindo o ensaio Ensaio a");
+  assert.equal(hasClass(h, "open-progress"), false);
+  assert.equal(hasClass(h, "library-panel"), true, "the list waits behind the bar");
+  await sleep(POLL_WAIT);
+  await settle();
+  assert.equal(polls, 1);
+  assert.equal(srv.of(/library\/a\/open$/).length, 1);
+  assert.equal(hasClass(h, "step-2"), false);
+  assert.equal(h.el("viewer-filename") && stripCurrent(h)[0], "p2");
+  assert.match(h.el("status-banner").textContent, /Ensaio aberto\. 3 fotos não puderam ser lidas/);
+});
+
+test("F33: an already open answer, the old step 3 and no saved place land on step 2", async () => {
+  for (const [etapa, step] of [["3", "step-2"], [null, "step-2"], ["4", "step-4"]]) {
+    const { h } = await libReady({ items: [ensaio("a", { etapa, foto: null })] });
+    await button(rows(h)[0], "Continuar").emit("click");
+    await settle();
+    await settle();
+    assert.equal(hasClass(h, step), false, "etapa " + etapa);
+  }
+});
+
+test("F33: Localizar pasta opens the ensaio and shows the relink panel", async () => {
+  const { h } = await libReady({ items: [ensaio("a", { situacao: "localizar" })] });
+  await button(rows(h)[0], "Localizar pasta").emit("click");
+  await settle();
+  await settle();
+  assert.equal(hasClass(h, "origin-notice"), false);
+  assert.equal(hasClass(h, "step-1"), false);
+});
+
+test("F33: a second Continuar while one is opening is ignored", async () => {
+  const { h, srv } = await libReady({
+    items: [ensaio("a"), ensaio("b")],
+    open: () => ({ status: 202, body: openState("conferindo") }),
+  });
+  const second = button(rows(h)[1], "Continuar");
+  await button(rows(h)[0], "Continuar").emit("click");
+  await settle();
+  await second.emit("click");
+  await settle();
+  assert.equal(srv.of(/\/open$/).length, 1);
+});
+
+test("F33: a late answer of the old ensaio ends before the new one takes the screen", async () => {
+  const gate = deferred();
+  const made = await libReady({
+    aberta: "s",
+    items: [ensaio("s"), ensaio("b")],
+    over: async (path) => (/groups\/split$/.test(path) ? gate.promise : null),
+  });
+  const { h, srv } = made;
+  await goBench(h);
+  const split = h.el("btn-split-group").emit("click");
+  await settle();
+  const going = button(rows(h).find((r) => /Ensaio b/.test(texts(r))), "Continuar").emit("click");
+  await settle();
+  assert.equal(srv.of(/\/open$/).length, 0, "it waits for the action on its way");
+  gate.resolve({ status: 200, body: srv.sessionOf("s") });
+  await split;
+  await going;
+  await settle();
+  assert.equal(srv.of(/library\/b\/open$/).length, 1);
+  assert.equal(h.el("session-name").textContent, "Ensaio b");
+});
+
+test("F33: a stale list answer never replaces a newer one", async () => {
+  const { h, srv } = await libReady({ items: [ensaio("a"), ensaio("b")] });
+  const slow = deferred();
+  let n = 0;
+  h.library(async () => {
+    n += 1;
+    if (n === 1) return slow.promise;
+    return { status: 200, body: { aberta: null, ensaios: [ensaio("novo")] } };
+  });
+  const one = h.el("btn-library-back").emit("click");
+  const two = h.el("btn-library-back").emit("click");
+  await settle();
+  slow.resolve({ status: 200, body: { aberta: null, ensaios: [ensaio("velho")] } });
+  await Promise.all([one, two]);
+  await settle();
+  assert.match(texts(h.el("library-list")), /Ensaio novo/);
+  assert.doesNotMatch(texts(h.el("library-list")), /Ensaio velho/);
+});
+
+/* ---- saved state ---- */
+const AT = (h) => h.el("save-state").textContent;
+const openBench = async (server = {}, opts) => {
+  const made = await libReady({ aberta: "s", items: [ensaio("s")], ...server }, opts);
+  await goBench(made.h);
+  return made;
+};
+const move = async (h, value = "1.5") => {
+  h.el("ctrl-exposure").value = value;
+  await h.el("ctrl-exposure").emit("input");
+  await h.el("ctrl-exposure").emit("change");
+  await settle();
+};
+const saved = (h, iso) => ({
+  status: 200,
+  body: { photo: h.data.photos[0], summary: {}, groups: h.data.groups, salvo_em: iso },
+});
+
+test("F33: the saved time comes from the server and Salvo waits for the answer", async () => {
+  const gate = deferred();
+  const later = ISO(0, 15, 47);
+  let h;
+  const made = await openBench({
+    over: async (path) => (/autosave$/.test(path) ? gate.promise : null),
+  });
+  h = made.h;
+  assert.equal(AT(h), "Salvo neste computador às " + clock(ISO(0)));
+  assert.equal(h.el("session-name").textContent, "Ensaio s");
+  await move(h);
+  assert.equal(AT(h), "Salvando…");
+  gate.resolve(saved(h, later));
+  await settle();
+  await settle();
+  assert.equal(AT(h), "Salvo neste computador às " + clock(later));
+  assert.equal(hasClass(h, "btn-save-retry"), true);
+});
+
+test("F33: a control moved and not released is never called saved", async () => {
+  const { h } = await openBench();
+  h.el("ctrl-exposure").value = "1";
+  await h.el("ctrl-exposure").emit("input");
+  assert.doesNotMatch(AT(h), /Salvo/);
+});
+
+test("F33: a failed adjustment says so, keeps the value and Tentar novamente sends it again", async () => {
+  let fail = true;
+  const later = ISO(0, 16, 1);
+  const made = await openBench({
+    over: async (path) =>
+      /autosave$/.test(path)
+        ? fail
+          ? { status: 503, body: { erro: "Não foi possível salvar. Tente.", nao_salvo: true } }
+          : saved(made.h, later)
+        : null,
+  });
+  const { h, srv } = made;
+  await move(h);
+  assert.equal(AT(h), "Não foi possível salvar");
+  assert.equal(hasClass(h, "btn-save-retry"), false);
+  assert.equal(h.el("ctrl-exposure").value, "1.5");
+  fail = false;
+  await h.el("btn-save-retry").emit("click");
+  await settle();
+  await settle();
+  assert.equal(srv.of(/autosave$/).length, 2);
+  assert.deepEqual(srv.of(/autosave$/)[1].body.controls, { exposure_ev: 1.5 });
+  assert.equal(AT(h), "Salvo neste computador às " + clock(later));
+});
+
+const splitServer = (answers) => {
+  const made = { split: 0 };
+  made.over = async (path) => {
+    if (!/groups\/split$/.test(path)) return null;
+    const next = answers[Math.min(made.split, answers.length - 1)];
+    made.split += 1;
+    return typeof next === "function" ? next() : next;
+  };
+  return made;
+};
+const NOT_SAVED = { status: 503, body: { erro: "Não foi possível salvar.", nao_salvo: true } };
+
+test("F33: a group action that could not be saved is repeated once by Tentar novamente", async () => {
+  const later = ISO(0, 16, 30);
+  const s = splitServer([NOT_SAVED, { status: 200, body: {} }]);
+  const made = await openBench({ over: (p) => s.over(p) });
+  const { h } = made;
+  await h.el("btn-split-group").emit("click");
+  await settle();
+  assert.equal(AT(h), "Não foi possível salvar");
+  assert.doesNotMatch(h.el("autosave-status").textContent, /guardad(o|os) ✓|Ajustes guardados/);
+  made.srv.state.items[0].salvo_em = later;
+  await h.el("btn-save-retry").emit("click");
+  await settle();
+  await settle();
+  assert.equal(s.split, 2);
+  assert.match(AT(h), /^Salvo neste computador/);
+  assert.equal(hasClass(h, "btn-save-retry"), true);
+});
+
+test("F33: after a lost answer the program is asked first; what it wrote is not sent twice", async () => {
+  const later = ISO(0, 16, 40);
+  const s = splitServer([() => { throw new TypeError("Failed to fetch"); }, { status: 200, body: {} }]);
+  const made = await openBench({ over: (p) => s.over(p) });
+  const { h, srv } = made;
+  await h.el("btn-split-group").emit("click");
+  await settle();
+  assert.equal(AT(h), "Não foi possível salvar");
+  srv.state.items[0].salvo_em = later;
+  await h.el("btn-save-retry").emit("click");
+  await settle();
+  await settle();
+  assert.equal(s.split, 1, "the server had written it");
+  assert.match(h.el("status-banner").textContent, /Confira/);
+  assert.match(AT(h), /^Salvo neste computador/);
+});
+
+test("F33: after a lost answer with nothing written the request goes once more", async () => {
+  const s = splitServer([() => { throw new TypeError("Failed to fetch"); }, { status: 200, body: {} }]);
+  const made = await openBench({ over: (p) => s.over(p) });
+  await made.h.el("btn-split-group").emit("click");
+  await settle();
+  await made.h.el("btn-save-retry").emit("click");
+  await settle();
+  await settle();
+  assert.equal(s.split, 2);
+});
+
+test("F33: a failed action is not replayed over newer changes", async () => {
+  const s = splitServer([NOT_SAVED]);
+  const made = await openBench({
+    over: async (path) => (/autosave$/.test(path) ? saved(made.h, ISO(0, 17, 0)) : s.over(path)),
+  });
+  const { h } = made;
+  await h.el("btn-split-group").emit("click");
+  await settle();
+  await move(h);
+  assert.equal(AT(h), "Não foi possível salvar", "the newer save does not hide the failure");
+  await h.el("btn-save-retry").emit("click");
+  await settle();
+  await settle();
+  assert.equal(s.split, 1);
+  assert.match(h.el("status-banner").textContent, /faça de novo/);
+});
+
+test("F33: a refusal by rule is not a saving failure", async () => {
+  const s = splitServer([{ status: 400, body: { erro: "Este grupo não pode ser dividido." } }]);
+  const made = await openBench({ over: (p) => s.over(p) });
+  await made.h.el("btn-split-group").emit("click");
+  await settle();
+  assert.match(AT(made.h), /^Salvo/);
+  assert.equal(hasClass(made.h, "btn-save-retry"), true);
+});
+
+test("F33: with an adjustment not saved another ensaio is not opened without her saying", async () => {
+  const made = await openBench({
+    items: [ensaio("s"), ensaio("b")],
+    over: async (path) => (/autosave$/.test(path) ? NOT_SAVED : null),
+  });
+  const { h, srv } = made;
+  await move(h);
+  made.h.el("step-1").classList.remove("hidden");
+  const target = rows(h).find((r) => /Ensaio b/.test(texts(r)));
+  await button(target, "Continuar").emit("click");
+  await settle();
+  await settle();
+  assert.equal(srv.of(/\/open$/).length, 0);
+  assert.equal(hasClass(h, "switch-warning"), false);
+  assert.match(h.el("switch-text").textContent, /1 foto.*(perde|salv)/i);
+  const before = srv.of(/autosave$/).length;
+  await h.el("btn-switch-retry").emit("click");
+  await settle();
+  await settle();
+  assert.ok(srv.of(/autosave$/).length > before);
+  assert.equal(srv.of(/\/open$/).length, 0);
+  assert.equal(hasClass(h, "switch-warning"), false);
+  await h.el("btn-switch-force").emit("click");
+  await settle();
+  await settle();
+  assert.equal(srv.of(/library\/b\/open$/).length, 1);
+  assert.equal(h.el("session-name").textContent, "Ensaio b");
+  assert.match(AT(h), /^Salvo/);
+  assert.equal(hasClass(h, "switch-warning"), true);
+});
+
+test("F33: opening another folder also waits for the saving", async () => {
+  const made = await openBench({
+    over: async (path) => (/autosave$/.test(path) ? NOT_SAVED : null),
+  });
+  const { h, srv } = made;
+  await move(h);
+  await startOpening(h);
+  await settle();
+  assert.equal(srv.of(/selection\/open$|^\/api\/sessions$/).length, 0);
+  assert.equal(hasClass(h, "switch-warning"), false);
+});
+
+const askServer = (answer) => ({
+  items: [ensaio("a")],
+  over: async (path, method, body) =>
+    path === "/api/sessions" && method === "POST" ? answer(body) : null,
+});
+test("F33: the same folder asks and Continuar este ensaio is the default", async () => {
+  const bodies = [];
+  const { h, srv } = await libReady(askServer((body) => {
+    bodies.push(body);
+    return { status: 200, body: { ja_existe: ensaio("a", { nome: "Casamento Ana" }) } };
+  }));
+  await startOpening(h);
+  assert.equal(hasClass(h, "group-modal"), false);
+  assert.match(h.el("modal-reach-text").textContent, /Casamento Ana.*hoje às/s);
+  assert.equal(h.el("btn-modal-confirm").textContent, "Continuar este ensaio");
+  assert.equal(h.el("btn-modal-alt").textContent, "Começar um ensaio novo");
+  assert.equal(h.focusLog.at(-1), "btn-modal-confirm");
+  await h.el("btn-modal-confirm").emit("click");
+  await settle();
+  await settle();
+  assert.equal(srv.of(/library\/a\/open$/).length, 1);
+  assert.equal(bodies.length, 1);
+});
+
+test("F33: Começar um ensaio novo repeats with novo and the same ids; Esc opens nothing", async () => {
+  const bodies = [];
+  const { h, srv } = await libReady(askServer((body) => {
+    bodies.push(body);
+    return body.novo
+      ? { status: 202, body: openState("lendo") }
+      : { status: 200, body: { ja_existe: ensaio("a") } };
+  }));
+  await startOpening(h);
+  await h.key("Escape");
+  assert.equal(hasClass(h, "group-modal"), true);
+  assert.equal(srv.of(/\/open$/).length, 0);
+  assert.equal(hasClass(h, "selection-panel"), false, "the choice stays on the screen");
+  await h.el("selection-all").emit("click");
+  await settle();
+  await h.el("btn-modal-alt").emit("click");
+  await settle();
+  assert.equal(bodies.at(-1).novo, true);
+  assert.equal(bodies.at(-1).token, "choice");
+  assert.equal(hasClass(h, "open-progress"), false);
+  assert.equal(h.el("btn-modal-alt").classList.contains("hidden"), true);
+});
+
+test("F33: closing says when another change was not saved", async () => {
+  const s = splitServer([NOT_SAVED]);
+  const made = await openBench({ over: (p) => s.over(p) });
+  await made.h.el("btn-split-group").emit("click");
+  await settle();
+  await made.h.el("btn-close-app").emit("click");
+  assert.match(made.h.el("close-confirm-text").textContent, /não foi salva.*perder/i);
+});
+
+test("F33: closing waits for the action on its way", async () => {
+  const gate = deferred();
+  const made = await openBench({
+    over: async (path) => (/groups\/split$/.test(path) ? gate.promise : null),
+  });
+  const { h } = made;
+  const posts = [];
+  h.misc(async (path) => (posts.push(path), ok({})));
+  const clicked = h.el("btn-split-group").emit("click");
+  await settle();
+  await h.el("btn-close-app").emit("click");
+  const closing = h.el("btn-close-yes").emit("click");
+  await settle();
+  assert.deepEqual(posts, []);
+  gate.resolve(NOT_SAVED);
+  await clicked;
+  await closing;
+  await settle();
+  await settle();
+  assert.deepEqual(posts, [], "she was not told yet: nothing closes");
+  assert.match(h.el("close-confirm-text").textContent, /não foi salva/i);
+});
+
+test("F33: the place is sent after a pause, once, and again on leaving the page", async () => {
+  const made = await openBench({}, { place: true });
+  const { h, srv } = made;
+  await h.tick();
+  const sent = () => srv.of(/library\/s\/place$/);
+  assert.deepEqual(sent().at(-1).body, { etapa: "2", foto: "p1" });
+  const n = sent().length;
+  await h.el("btn-view-photo").emit("click");
+  await h.tick();
+  assert.equal(sent().length, n, "nothing changed, nothing sent");
+  await stripGo(h, "p2");
+  h.listeners.pagehide.forEach((f) => f());
+  await settle();
+  assert.deepEqual(sent().at(-1).body, { etapa: "2", foto: "p2" });
+  assert.equal(h.fetchLog.filter((c) => /place$/.test(c.path)).at(-1).keepalive, true);
+});
+
+test("F33: a place that cannot be kept is silent", async () => {
+  const made = await openBench(
+    { over: async (p) => (/place$/.test(p) ? NOT_SAVED : null) },
+    { place: true },
+  );
+  await made.h.tick();
+  assert.match(AT(made.h), /^Salvo/);
+  assert.doesNotMatch(made.h.el("status-banner").textContent || "", /salvar/i);
+});
+
+test("F33: the saved state is announced politely and Continuar is a real button", () => {
+  assert.match(PAGE, /id="save-state"[^>]*role="status"[^>]*aria-live="polite"/);
+  assert.match(PAGE, /id="btn-save-retry"[^>]*>Tentar novamente</);
+  assert.match(PAGE, /id="library-search"/);
+});
+const SAVED_NOT_SHOWN = {
+  status: 500,
+  body: { erro: "A mudança foi salva, mas não consegui atualizar a tela. Recarregue a página.", ja_salvo: true },
+};
+
+test("F33: saved but not shown: the ensaio is read again, nothing is offered or repeated", async () => {
+  const s = splitServer([SAVED_NOT_SHOWN]);
+  const made = await openBench({ over: (p) => s.over(p) });
+  const { h, srv } = made;
+  const reads = srv.of(/^\/api\/sessions\/s$/).length;
+  await h.el("btn-split-group").emit("click");
+  await settle();
+  assert.equal(s.split, 1);
+  assert.equal(srv.of(/^\/api\/sessions\/s$/).length, reads + 1);
+  assert.match(AT(h), /^Salvo/);
+  assert.equal(hasClass(h, "btn-save-retry"), true);
+  assert.equal(h.el("status-banner").textContent, "A mudança foi salva.");
+});
+
+test("F33: saved but not shown and the reading fails: the program's words are shown", async () => {
+  let broken = false;
+  const made = await openBench({
+    over: async (path, method) => {
+      if (/groups\/split$/.test(path)) {
+        broken = true;
+        return SAVED_NOT_SHOWN;
+      }
+      return broken && path === "/api/sessions/s" && method === "GET"
+        ? { status: 500, body: { erro: "?" } }
+        : null;
+    },
+  });
+  await made.h.el("btn-split-group").emit("click");
+  await settle();
+  assert.match(made.h.el("status-banner").textContent, /foi salva.*Recarregue a página/);
+  assert.equal(hasClass(made.h, "btn-save-retry"), true);
+});
+
+test("F33: an adjustment saved but not shown is not kept as failed nor sent again", async () => {
+  const made = await openBench({ over: async (p) => (/autosave$/.test(p) ? SAVED_NOT_SHOWN : null) });
+  const { h, srv } = made;
+  await move(h);
+  await settle();
+  assert.equal(srv.of(/autosave$/).length, 1);
+  assert.match(AT(h), /^Salvo/);
+  assert.equal(hasClass(h, "btn-save-retry"), true);
+});
+
+test("F33: without the name of the place (network folder) the line leaves it out", async () => {
+  const { h } = await libReady({ items: [ensaio("a", { local: "" })] });
+  assert.doesNotMatch(texts(rows(h)[0]), /\bem\b/);
+  assert.match(texts(rows(h)[0]), /14 fotos/);
+});
+/* F33 repair cycle */
+const until = async () => {
+  await sleep(10);
+  await settle();
+};
+const warned = (h) => !hasClass(h, "switch-warning");
+const twoEnsaios = (over) => ({ aberta: "s", items: [ensaio("s"), ensaio("b")], over });
+const goB = (h) =>
+  button(rows(h).find((r) => /Ensaio b/.test(texts(r))), "Continuar").emit("click");
+
+test("F33-R1: Tentar novamente does not switch when it had to leave a change behind", async () => {
+  const s = splitServer([NOT_SAVED]);
+  const made = await openBench(
+    twoEnsaios(async (path) => (/autosave$/.test(path) ? saved(made.h, ISO(0, 17, 0)) : s.over(path))),
+  );
+  const { h, srv } = made;
+  await h.el("btn-split-group").emit("click");
+  await settle();
+  await move(h);
+  await goB(h);
+  await settle();
+  await h.el("btn-switch-retry").emit("click");
+  await settle();
+  await settle();
+  assert.equal(srv.of(/\/open$/).length, 0);
+  assert.equal(warned(h), true);
+  assert.match(h.el("switch-text").textContent, /faça de novo/i);
+  assert.equal(hasClass(h, "btn-switch-retry"), true);
+  assert.match(h.el("status-banner").textContent, /faça de novo/);
+  await h.el("btn-switch-force").emit("click");
+  await settle();
+  await settle();
+  assert.equal(srv.of(/library\/b\/open$/).length, 1);
+});
+
+test("F33-R1: an adjustment the retry finds changed elsewhere does not switch either", async () => {
+  let n = 0;
+  const made = await openBench(
+    twoEnsaios(async (path) => {
+      if (!/autosave$/.test(path)) return null;
+      n += 1;
+      return n < 3 ? NOT_SAVED : { status: 409, body: { erro: "A foto mudou." } };
+    }),
+  );
+  const { h, srv } = made;
+  await move(h);
+  await goB(h);
+  await settle();
+  assert.equal(warned(h), true);
+  await h.el("btn-switch-retry").emit("click");
+  await settle();
+  await settle();
+  assert.equal(srv.of(/\/open$/).length, 0);
+  assert.equal(warned(h), true);
+});
+
+for (const [name, event] of [["release", "pointerup"], ["cancel", "pointercancel"],
+  ["leaving", "blur"], ["key release", "keyup"]]) {
+  test("F33-R2: the turn control let go without change (" + name + ") is not Salvando", async () => {
+    const { h } = await openBench();
+    h.el("crop-angle").value = "0";
+    await h.el("crop-angle").emit("input");
+    assert.equal(AT(h), "Salvando…");
+    await h.el("crop-angle").emit(event);
+    await until();
+    assert.match(AT(h), /^Salvo/);
+  });
+}
+
+test("F33-R2: closing the crop tool or changing ensaio drops the moving turn", async () => {
+  const { h } = await cropBench();
+  await cropOpen(h);
+  h.el("crop-angle").value = "0";
+  await h.el("crop-angle").emit("input");
+  await cropKey(h, "r");
+  assert.doesNotMatch(AT(h), /Salvando/);
+  const made = await openBench(twoEnsaios());
+  made.h.el("crop-angle").value = "0";
+  await made.h.el("crop-angle").emit("input");
+  await goB(made.h);
+  await settle();
+  await settle();
+  assert.equal(made.h.el("session-name").textContent, "Ensaio b");
+  assert.doesNotMatch(AT(made.h), /Salvando/);
+});
+
+for (const [name, event] of [["release", "pointerup"], ["cancel", "pointercancel"],
+  ["leaving", "blur"]]) {
+  test("F33-R3: a control back at its value and let go (" + name + ") is Salvo, no post", async () => {
+    const { h, srv } = await openBench();
+    for (const value of ["1", "0"]) {
+      h.el("ctrl-exposure").value = value;
+      await h.el("ctrl-exposure").emit("input");
+    }
+    await h.el("ctrl-exposure").emit(event);
+    await until();
+    assert.match(AT(h), /^Salvo/);
+    assert.equal(srv.of(/autosave$/).length, 0);
+  });
+  test("F33-R3: a real adjustment with no change event (" + name + ") is saved", async () => {
+    const made = await openBench({
+      over: async (p) => (/autosave$/.test(p) ? saved(made.h, ISO(0, 17, 5)) : null),
+    });
+    const { h, srv } = made;
+    h.el("ctrl-exposure").value = "1.5";
+    await h.el("ctrl-exposure").emit("input");
+    await h.el("ctrl-exposure").emit(event);
+    await until();
+    assert.deepEqual(srv.of(/autosave$/).map((c) => c.body.controls), [{ exposure_ev: 1.5 }]);
+    assert.match(AT(h), /^Salvo/);
+  });
+}
+
+test("F33-R3: release followed by change saves once", async () => {
+  const made = await openBench({
+    over: async (p) => (/autosave$/.test(p) ? saved(made.h, ISO(0, 17, 6)) : null),
+  });
+  const { h, srv } = made;
+  h.el("ctrl-exposure").value = "1.5";
+  await h.el("ctrl-exposure").emit("input");
+  await h.el("ctrl-exposure").emit("pointerup");
+  await h.el("ctrl-exposure").emit("change");
+  await until();
+  assert.equal(srv.of(/autosave$/).length, 1);
+});
+
+test("F33-R4: a list that cannot be read at start is said, with a way to try again", async () => {
+  let broken = true;
+  const { h, srv } = await libReady({ aberta: "a" }, {
+    library: async () =>
+      broken
+        ? { status: 500, body: { erro: "Não consegui ler os ensaios." } }
+        : { status: 200, body: { aberta: "a", ensaios: [ensaio("a")] } },
+  });
+  assert.equal(hasClass(h, "library-error"), false);
+  assert.match(h.el("library-error-text").textContent, /Não consegui ler os ensaios\..*guardados/);
+  broken = false;
+  await h.el("btn-library-reload").emit("click");
+  await settle();
+  await settle();
+  assert.equal(hasClass(h, "library-error"), true);
+  assert.equal(rows(h).length, 1);
+  assert.equal(srv.of(/^\/api\/sessions\/a$/).length, 1);
+});
+
+test("F33-R5: Abrir mesmo assim for a new folder is not asked again at the end", async () => {
+  const made = await openBench(
+    twoEnsaios(async (path, method) => {
+      if (/autosave$/.test(path)) return NOT_SAVED;
+      if (path === "/api/sessions" && method === "POST")
+        return { status: 202, body: openState("lendo") };
+      if (path === "/api/open-jobs/t1")
+        return { status: 200, body: openState("concluido", { session_id: "b" }) };
+      return null;
+    }),
+  );
+  const { h } = made;
+  await move(h);
+  await startOpening(h);
+  await h.el("btn-switch-force").emit("click");
+  await settle();
+  assert.match(h.storage.get("fotolote.abrindo"), /aceito/);
+  await sleep(POLL_WAIT);
+  await settle();
+  await settle();
+  assert.equal(warned(h), false);
+  assert.equal(h.el("session-name").textContent, "Ensaio b");
+});
+
+test("F33-R6: on step 1 Ctrl+Z does nothing and Desfazer is off", async () => {
+  const made = await openBench({ sessions: { s: { summary: { can_undo: true } } } });
+  const { h, srv } = made;
+  h.step.attrs["data-step"] = "1";
+  await h.step.emit("click");
+  await settle();
+  assert.equal(h.el("btn-undo").disabled, true);
+  for (const f of h.listeners.keydown)
+    f({ key: "z", code: "", ctrlKey: true, target: { tagName: "BODY" }, preventDefault() {} });
+  await settle();
+  assert.equal(srv.of(/\/undo$/).length, 0);
+  h.step.attrs["data-step"] = "2";
+  await h.step.emit("click");
+  await settle();
+  assert.equal(h.el("btn-undo").disabled, false);
+});
+
+test("F33-R7: the warning updates and leaves when nothing is left unsaved", async () => {
+  let fail = true;
+  const made = await openBench(
+    twoEnsaios(async (p) =>
+      /autosave$/.test(p) ? (fail ? NOT_SAVED : saved(made.h, ISO(0, 17, 9))) : null,
+    ),
+  );
+  const { h } = made;
+  await move(h);
+  await goB(h);
+  await settle();
+  assert.equal(warned(h), true);
+  fail = false;
+  await move(h, "1.7");
+  await settle();
+  assert.equal(warned(h), false);
+});
+
+test("F33-R8: dragging the crop frame is not Salvo", async () => {
+  const { h } = await cropBench();
+  await cropOpen(h);
+  h.el("save-state").textContent = "Salvo";
+  await h.el("crop-stage").emit("pointerdown", {
+    clientX: cAt(h, 0, 0)[0], clientY: cAt(h, 0, 0)[1], pointerId: 1, button: 0,
+  });
+  assert.equal(AT(h), "Salvando…");
+});
+
+test("F33-R9: arriving keeps the saved step and never sends the step of the other one", async () => {
+  const { h, srv } = await libReady(
+    {
+      aberta: "a",
+      items: [ensaio("a"), ensaio("b", { etapa: "4", foto: "p2" })],
+      open: () => ({ status: 202, body: openState("conferindo") }),
+      over: async (path) =>
+        path === "/api/open-jobs/t1"
+          ? { status: 200, body: openState("concluido", { session_id: "b" }) }
+          : null,
+    },
+    { place: true },
+  );
+  await goB(h);
+  await settle();
+  await goBench(h);
+  await sleep(POLL_WAIT);
+  await settle();
+  await settle();
+  await h.tick();
+  assert.equal(hasClass(h, "step-4"), false);
+  assert.deepEqual(srv.of(/library\/b\/place$/).map((c) => c.body.etapa).filter((e) => e !== "4"), []);
+});
+
+test("F33-R10: after Usar esta pasta the list is read again; one orange button on step 1", async () => {
+  const made = await libReady({ aberta: "a", items: [ensaio("a", { situacao: "localizar" })] });
+  const { h } = made;
+  assert.doesNotMatch(button(rows(h)[0], "Continuar").className, /btn-primary/);
+  assert.doesNotMatch(button(rows(h)[0], "Localizar pasta").className, /btn-primary/);
+  assert.doesNotMatch(h.el("btn-library-new").className || "", /btn-primary/);
+  assert.match(h.el("btn-library-new").className, /btn-secondary/);
+  h.care(async (path, method) => ({
+    status: 200,
+    body: /apply$/.test(path)
+      ? { texto: "Pronto.", state: null }
+      : { estado: "pronta", resultado: { encontradas: 2 } },
+  }));
+  h.library(async () => ({
+    status: 200,
+    body: { aberta: "a", ensaios: [ensaio("a", { nome: "Nome novo" })] },
+  }));
+  h.el("relink-input").value = "/novo";
+  await h.el("btn-relink-search").emit("click");
+  await settle();
+  await h.el("btn-relink-apply").emit("click");
+  await settle();
+  await settle();
+  assert.match(texts(h.el("library-list")), /Nome novo/);
+  assert.doesNotMatch(texts(h.el("library-list")), /precisa ser localizada/);
+});
+/* F33-END */
