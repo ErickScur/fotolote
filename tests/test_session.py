@@ -110,7 +110,7 @@ def test_create_session_refuses_db_inside_source_and_preserves_originals(tmp_pat
     try:
         with closing(sqlite3.connect(db_path)) as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-        assert version == session.SCHEMA_VERSION == 8
+        assert version == session.SCHEMA_VERSION == 9
 
         state = rev.get_state()
         assert state["summary"]["total_photos"] == 13
@@ -536,7 +536,7 @@ def test_new_database_has_v4_schema_with_export_and_preset_tables(tmp_path):
         "queue_state",
     } <= table_names(db)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 8
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 9
     assert not list(db.parent.glob("*.v1*"))  # fresh databases need no backup
 
 
@@ -557,7 +557,7 @@ def test_v1_database_is_backed_up_then_migrated_keeping_sessions_intact(tmp_path
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
     assert "export_jobs" not in table_names(backup)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 8
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 9
     assert {"export_jobs", "export_items", "presets", "preset_applications"} <= table_names(db)
     assert {t: dump(db, t) for t in before} == before
 
@@ -605,12 +605,12 @@ def test_future_versions_are_still_refused_and_left_untouched(tmp_path):
     db = tmp_path / "estado" / "futuro.sqlite"
     db.parent.mkdir()
     with closing(sqlite3.connect(db)) as conn:
-        conn.execute("PRAGMA user_version = 9")
+        conn.execute("PRAGMA user_version = 10")
         conn.commit()
     with pytest.raises(ValueError):
         session.load_session(db)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
     assert not list(db.parent.glob("*.bak"))
 
 
@@ -638,7 +638,7 @@ def test_failed_backup_or_integrity_check_leaves_original_database_untouched(tmp
     with session.load_session(db, "s_old", detector=FakeFaceDetector()):
         pass
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 8
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 9
 
 
 def test_m1_concurrent_opens_of_a_v1_database_migrate_once_with_a_single_backup(tmp_path):
@@ -665,7 +665,7 @@ def test_m1_concurrent_opens_of_a_v1_database_migrate_once_with_a_single_backup(
     assert errors == []
     assert len([p for p in db.parent.iterdir() if ".v1" in p.name]) == 1
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 8
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 9
 
 
 def test_m1_locked_database_gives_portuguese_error_and_no_orphan_backup(tmp_path):
@@ -880,7 +880,7 @@ def test_v2_database_migrates_to_v3_with_backup_and_keeps_the_session(tmp_path):
     with closing(sqlite3.connect(backup)) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 8
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 9
     assert {"presets", "preset_applications"} <= table_names(db)
     assert {t: dump(db, t) for t in before} == before
 
@@ -914,7 +914,7 @@ def test_v3_database_migrates_to_v4_with_backup_and_keeps_everything(tmp_path):
     with closing(sqlite3.connect(backup)) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 8
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 9
         cols = {r[1] for r in conn.execute("PRAGMA table_info(queue_entries)")}
         state_cols = {r[1] for r in conn.execute("PRAGMA table_info(queue_state)")}
     assert cols >= {
@@ -1114,6 +1114,7 @@ def test_preview_reports_what_apply_will_change_and_writes_nothing(tmp_path):
 
 def test_ensaio_apply_reads_each_file_once_and_builds_state_once(tmp_path, monkeypatch):
     rev, _ = open_demo(tmp_path)
+    session._THUMBS.clear()  # SESSAO-RAPIDA: nothing kept yet, so every file is read once
     reads, states = [], []
     real_thumb, real_state = session.features.linear_thumbnail, rev.get_state
     monkeypatch.setattr(
@@ -1271,9 +1272,9 @@ def test_export_and_import_through_the_session(tmp_path):
 
 def test_old_undo_entries_without_preset_records_still_restore(tmp_path):
     rev, _ = open_demo(tmp_path)
-    pid = photo_id(rev, "D750_000.jpg")
     before = controls_by_id(rev)
-    rev.apply_individual_controls(pid, {"shadows": 0.8})
+    # SESSAO-RAPIDA: an individual adjustment now keeps one photo; a group step keeps them all
+    rev.apply_group_controls(group_of(rev, "D750_000.jpg"), {"shadows": 0.8})
     entry = rev._conn.execute("SELECT id, snapshot_json FROM undo_entries").fetchone()
     snap = json.loads(entry["snapshot_json"])
     assert "preset_applications" in snap
@@ -2033,11 +2034,12 @@ def test_one_file_read_per_photo_and_one_detection(tmp_path, monkeypatch):
     monkeypatch.setattr(session.features, "linear_thumbnail", counting)
     detector.calls = 0
     rev.apply_group_controls(gid, REF_CONTROLS, mode="adaptar", reference_source_id=ref_id)
-    assert sorted(reads) == sorted(set(reads)) and len(reads) == 5
+    # SESSAO-RAPIDA: at most one read per photo (none for those already kept in memory)
+    assert sorted(reads) == sorted(set(reads)) and len(reads) <= 5
     assert detector.calls == 5
     reads.clear()
     rev.preview_group_apply(gid, REF_CONTROLS, mode="adaptar", reference_source_id=ref_id)
-    assert len(reads) == 5
+    assert reads == []  # SESSAO-RAPIDA: kept in memory, the files are not read again
 
 
 def test_subject_measure_is_face_with_detector_and_centre_without(tmp_path):
@@ -2087,6 +2089,7 @@ def test_unreadable_target_photo_is_skipped_without_failing_the_batch(tmp_path, 
     victim = next(i for i in state["groups"][0]["member_ids"] if i != ref_id)
     victim_path = next(p["rel_path"] for p in state["photos"] if p["id"] == victim)
     real = features.linear_thumbnail
+    session._THUMBS.clear()  # SESSAO-RAPIDA: not kept in memory, so the file is read
 
     def flaky(path, kind, size=256):
         if str(path).endswith(victim_path):
@@ -2115,7 +2118,7 @@ def test_v5_database_migrates_to_v6_with_the_adaptation_table(tmp_path):
         assert all(p["adaptacao"] is None for p in rev.get_state()["photos"])
     assert "auto_adjustments" in table_names(db)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 8
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 9
     assert (db.parent / "v5.sqlite.v5.bak").exists()
 
 
@@ -2307,7 +2310,7 @@ def chosen_ids(body):
 
 def test_stack_schema_is_v7_and_new_databases_have_the_tables(tmp_path):
     rev, _ = open_stack_session(tmp_path)
-    assert session.SCHEMA_VERSION == 8
+    assert session.SCHEMA_VERSION == 9
     assert {"stacks", "stack_members", "stack_state"} <= table_names(rev.db_path)
     body = rev.get_stacks()
     assert body["pilhas"] == [] and body["construida"] is False
@@ -2332,7 +2335,7 @@ def test_v6_database_migrates_to_v7_keeping_data(tmp_path):
     migrated = session.load_session(db, sid, detector=FakeFaceDetector())
     assert {"stacks", "stack_members", "stack_state"} <= table_names(db)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
     assert stripped(migrated.get_state()) == before
     assert list(db.parent.glob("*.bak*")) or list(db.parent.glob("*.v6*"))
 
@@ -3057,10 +3060,10 @@ def approved_names(rev):
 
 def test_schema_is_v8_with_the_dismissal_table(tmp_path):
     rev, _ = open_l05(tmp_path, flat=False)
-    assert session.SCHEMA_VERSION == 8
+    assert session.SCHEMA_VERSION == 9
     assert "alert_dismissals" in table_names(rev.db_path)
     with closing(sqlite3.connect(rev.db_path)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
         cols = [r[1] for r in conn.execute("PRAGMA table_info(alert_dismissals)")]
     assert cols == ["source_id", "session_id", "alert", "revision_id", "created_at"]
 
@@ -3091,7 +3094,7 @@ def test_v7_database_migrates_to_v8_with_a_checked_copy_and_loses_nothing(tmp_pa
         for table, rows in dumped.items():
             assert conn.execute(f"SELECT * FROM {table} ORDER BY 1, 2").fetchall() == rows
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
         for table, rows in dumped.items():
             assert conn.execute(f"SELECT * FROM {table} ORDER BY 1, 2").fetchall() == rows
         assert conn.execute("SELECT COUNT(*) FROM alert_dismissals").fetchone()[0] == 0
@@ -4178,6 +4181,7 @@ def test_f22_redo_twice_writes_nothing_the_second_time(tmp_path, monkeypatch):
 
 def test_f22_redo_skips_a_whole_touched_group_and_unreadable_photos(tmp_path, monkeypatch):
     rev, _source = open_old_scene(tmp_path, monkeypatch, count_photos=3)
+    session._THUMBS.clear()  # SESSAO-RAPIDA: not kept in memory, so the files are read
     real = features.linear_thumbnail
     reads = []
 
@@ -4228,6 +4232,7 @@ def test_f22_redo_keeps_exceptions_dismissals_and_plural_unreadable(tmp_path, mo
         "VALUES (?, ?, 'Rosto escuro', 1, '2026-12-20T00:00:00')",
         (pid_of(rev, "E_04.jpg"), rev.session_id),
     )
+    session._THUMBS.clear()  # SESSAO-RAPIDA: not kept in memory, so the files are read
     monkeypatch.setattr(
         features, "linear_thumbnail", lambda *a, **k: (_ for _ in ()).throw(OSError("x"))
     )
@@ -4327,7 +4332,10 @@ def test_photo_whose_file_vanished_becomes_a_read_failure_that_blocks_approval(t
 
 
 def test_thumbnail_memory_keeps_only_the_last_few_photos(tmp_path, monkeypatch):
-    rev, _ = open_l05(tmp_path)
+    # SESSAO-RAPIDA: the memory is now the program's thumbnail store, bounded in bytes; the
+    # session reads every photo when it opens, so saving reads nothing until it is dropped
+    rev, _ = open_l05(tmp_path, flat=False)
+    session._THUMBS.clear()  # as if the photos had not been read yet
     reads = []
     real = session.features.linear_thumbnail
     monkeypatch.setattr(
@@ -4339,11 +4347,15 @@ def test_thumbnail_memory_keeps_only_the_last_few_photos(tmp_path, monkeypatch):
     for value in (0.1, 0.2, 0.3):  # three saves of the same photo: one read
         rev.autosave_controls(l05_id(rev, "A_00.jpg"), {"exposure_ev": value}, key="e")
     assert reads == ["A_00.jpg"]
+    one = session._THUMBS.used
+    monkeypatch.setattr(session._THUMBS, "limit", one * 6)  # room for six photos
     for name in names[1:]:
         rev.autosave_controls(l05_id(rev, name), {"exposure_ev": 0.1})
-    assert len(rev.__dict__["_l05_thumbs"]) == session.THUMB_MEMORY
+    assert session._THUMBS.used == one * 6
     rev.autosave_controls(l05_id(rev, "A_00.jpg"), {"exposure_ev": 0.5})  # dropped: read again
     assert reads.count("A_00.jpg") == 2
+    rev.autosave_controls(l05_id(rev, "B_03.jpg"), {"exposure_ev": 0.5})  # still kept
+    assert reads.count("B_03.jpg") == 1
 
 
 def test_alert_name_from_another_version_is_shown_and_never_breaks(tmp_path):
@@ -4411,11 +4423,17 @@ def test_f22_repair_redo_reads_outside_the_lock_and_keeps_what_changed_meanwhile
     manual, approved = pid_of(rev, "E_03.jpg"), pid_of(rev, "E_04.jpg")
     real = features.linear_thumbnail
     free, reads = [], []
+    # SESSAO-RAPIDA: the photos are read side by side in worker threads, so the other request
+    # is told apart by its thread name; nothing is kept in memory yet, as on the first time
+    session._THUMBS.clear()
+    gate = threading.Lock()
 
     def slow_read(path, kind, *args, **kwargs):
-        if threading.current_thread() is not threading.main_thread():
+        if threading.current_thread().name == "outra":
             return real(path, kind, *args, **kwargs)  # the other request reads on its own
-        first = not reads
+        with gate:
+            first = not reads
+            reads.append(Path(path).name)
 
         def other_request():
             got = rev._lock.acquire(timeout=2)
@@ -4426,10 +4444,9 @@ def test_f22_repair_redo_reads_outside_the_lock_and_keeps_what_changed_meanwhile
                 rev.apply_individual_controls(manual, {**tone.neutral(), "exposure_ev": -0.2})
                 rev.set_approval(approved, "approved")
 
-        worker = threading.Thread(target=other_request, daemon=True)
+        worker = threading.Thread(target=other_request, daemon=True, name="outra")
         worker.start()
         worker.join(timeout=10)
-        reads.append(Path(path).name)
         return real(path, kind, *args, **kwargs)
 
     monkeypatch.setattr(features, "linear_thumbnail", slow_read)
@@ -4454,15 +4471,19 @@ def test_f22_repair_redo_drops_a_photo_whose_revision_changed_while_reading(tmp_
     target = pid_of(rev, "E_01.jpg")
     real = features.linear_thumbnail
     done = []
+    session._THUMBS.clear()  # SESSAO-RAPIDA: not kept in memory, so the files are read
+    gate = threading.Lock()  # SESSAO-RAPIDA: the photos are read by several threads
 
     def read_and_redo(path, kind, *args, **kwargs):
-        if not done:  # another automatic revision lands on the photo while this run reads
-            done.append(True)
-            with rev._lock, rev._conn:
-                rev_id = rev._insert_revision(target, tone.fixed(), session.REDO_AUTHOR)
-                rev._conn.execute(
-                    "UPDATE sources SET current_revision_id = ? WHERE id = ?", (rev_id, target)
-                )
+        with gate:
+            if not done:  # another automatic revision lands on the photo while this run reads
+                done.append(True)
+                with rev._lock, rev._conn:
+                    rev_id = rev._insert_revision(target, tone.fixed(), session.REDO_AUTHOR)
+                    rev._conn.execute(
+                        "UPDATE sources SET current_revision_id = ? WHERE id = ?",
+                        (rev_id, target),
+                    )
         return real(path, kind, *args, **kwargs)
 
     monkeypatch.setattr(features, "linear_thumbnail", read_and_redo)
@@ -4622,7 +4643,7 @@ def test_v7_step_accepts_a_dismissal_table_that_is_already_there(tmp_path):
     again = session.load_session(db, sid, detector=MarkedFace())
     assert state_photo(again, "A_04.jpg")["avisos_dispensados"] == ["Branco sem detalhe"]
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
 
 
 # ---------------------------------------------------------------- M2: undo limits by kind
@@ -5225,6 +5246,11 @@ def test_adapt_keeps_only_the_reference_thumbnail_while_it_works(tmp_path, monke
 
     tracked.refs = []
     monkeypatch.setattr(session.ReviewSession, "_read_for_adapt", tracked)
+    # SESSAO-RAPIDA: the store keeps thumbnails on purpose (bounded in bytes) and up to WORKERS
+    # photos are measured at once; with neither, nothing else may stay alive
+    monkeypatch.setattr(session, "WORKERS", 1)
+    monkeypatch.setattr(session._THUMBS, "limit", 0)
+    session._THUMBS.clear()
     rev.preview_selection_apply(ids, {"exposure_ev": 0.2}, mode="adaptar", reference_source_id=ref)
     assert max(alive) <= 2  # the reference and at most the photo just measured
 
@@ -5234,13 +5260,16 @@ def test_f22_repair_redo_ignores_a_photo_that_left_the_session_while_reading(tmp
     gone = pid_of(rev, "E_02.jpg")
     real = features.linear_thumbnail
     done = []
+    session._THUMBS.clear()  # SESSAO-RAPIDA: not kept in memory, so the files are read
+    gate = threading.Lock()  # SESSAO-RAPIDA: the photos are read by several threads
 
     def read_and_drop(path, kind, *args, **kwargs):
-        if not done:
-            done.append(True)
-            with rev._lock, rev._conn:
-                rev._drop_decisions_of(gone)
-                rev._conn.execute("DELETE FROM sources WHERE id = ?", (gone,))
+        with gate:
+            if not done:
+                done.append(True)
+                with rev._lock, rev._conn:
+                    rev._drop_decisions_of(gone)
+                    rev._conn.execute("DELETE FROM sources WHERE id = ?", (gone,))
         return real(path, kind, *args, **kwargs)
 
     monkeypatch.setattr(features, "linear_thumbnail", read_and_drop)
@@ -5458,3 +5487,281 @@ def test_no_text_the_user_can_see_still_sends_her_to_approve():
     text = " ".join(t for t, _ in queue.PENDENCY.values())
     assert "Aprove" not in text and "passo 3" not in text
     assert "Voltar a gravar" in queue.PENDENCY[queue.REASON_NO_PHOTOS][0]
+
+
+# SESSAO-RAPIDA-BEGIN: thumbnails kept in memory, work outside the lock, state and index
+
+import os
+
+
+def counting_reads(monkeypatch):
+    """Count every thumbnail read from disk: (file name, size)."""
+    reads = []
+    real = session.features.linear_thumbnail
+
+    def counted(path, kind, *args, **kwargs):
+        reads.append((Path(path).name, args[0] if args else kwargs.get("size", 256)))
+        return real(path, kind, *args, **kwargs)
+
+    monkeypatch.setattr(session.features, "linear_thumbnail", counted)
+    return reads
+
+
+BLOWN = np.ones((40, 60, 3), np.float32)  # all white: its alert shows which thumbnail was used
+
+
+def test_remembered_thumbnails_are_used_instead_of_reading_the_file(tmp_path, monkeypatch):
+    rev, _ = open_l05(tmp_path)
+    b0 = l05_id(rev, "B_00.jpg")
+    broken = l05_id(rev, "QUEBRADA.jpg")
+    assert rev.remember_thumbnails({b0: BLOWN, "nao-existe": BLOWN, broken: BLOWN}) == 1
+    reads = counting_reads(monkeypatch)
+    group = state_photo(rev, "B_00.jpg")["group_id"]
+    rev.apply_group_controls(group, {**L05_NEUTRAL, "shadows": 0.1})
+    assert reads == []  # the other B photos were kept when the session read them
+    assert "Branco sem detalhe" in state_photo(rev, "B_00.jpg")["alerts"]
+    assert "Branco sem detalhe" not in state_photo(rev, "B_01.jpg")["alerts"]
+
+
+def test_a_remembered_thumbnail_is_not_used_when_the_file_or_its_hash_changed(
+    tmp_path, monkeypatch
+):
+    rev, source = open_l05(tmp_path)
+    b0, b1 = l05_id(rev, "B_00.jpg"), l05_id(rev, "B_01.jpg")
+    rev.remember_thumbnails({b0: BLOWN, b1: BLOWN})
+    reads = counting_reads(monkeypatch)
+    rev._conn.execute("UPDATE sources SET sha256 = 'outro' WHERE id = ?", (b0,))
+    rev._conn.commit()
+    info = (source / "B_01.jpg").stat()
+    os.utime(source / "B_01.jpg", ns=(info.st_atime_ns, info.st_mtime_ns + 5_000_000_000))
+    rev.apply_group_controls(state_photo(rev, "B_00.jpg")["group_id"], dict(L05_NEUTRAL))
+    assert sorted(reads) == [("B_00.jpg", 256), ("B_01.jpg", 256)]
+    assert "Branco sem detalhe" not in state_photo(rev, "B_00.jpg")["alerts"]
+    assert "Branco sem detalhe" not in state_photo(rev, "B_01.jpg")["alerts"]
+
+
+def test_a_remembered_thumbnail_never_hides_a_file_that_is_gone(tmp_path):
+    rev, source = open_l05(tmp_path)
+    b0 = l05_id(rev, "B_00.jpg")
+    rev.remember_thumbnails({b0: BLOWN})
+    (source / "B_00.jpg").unlink()
+    out = rev.apply_group_controls(
+        state_photo(rev, "B_01.jpg")["group_id"], {**L05_NEUTRAL, "shadows": 0.1}
+    )
+    assert out["sem_leitura"] == 1 and b0 not in out["target_source_ids"]
+
+
+def test_the_thumbnail_store_drops_the_least_recently_used_beyond_its_ceiling(monkeypatch):
+    store = session._ThumbStore(BLOWN.nbytes * 2)
+    for name in ("a", "b"):
+        assert store.put(name, ("p", 1, 1), BLOWN) is not None
+    assert store.get("a", ("p", 1, 1)) is not None  # "b" is now the oldest
+    store.put("c", ("p", 1, 1), BLOWN)
+    assert store.get("b", ("p", 1, 1)) is None and store.get("a", ("p", 1, 1)) is not None
+    assert store.used == BLOWN.nbytes * 2
+    assert store.get("a", ("p", 1, 2)) is None  # another size or date: not the same file
+    kept = store.get("c", ("p", 1, 1))
+    with pytest.raises(ValueError):
+        kept[0, 0, 0] = 0.5  # shared between threads: nobody may write into it
+    assert store.put("d", ("p", 1, 1), np.ones((400, 600, 3), np.float32)) is None
+    store.clear()
+    assert store.used == 0 and store.get("a", ("p", 1, 1)) is None
+
+
+def test_the_state_is_built_once_until_something_is_written(tmp_path, monkeypatch):
+    rev, _ = open_l05(tmp_path)
+    builds = []
+    real = rev._build_state
+    monkeypatch.setattr(rev, "_build_state", lambda: builds.append(1) or real())
+    first = rev.get_state()
+    assert rev.get_state() == first and len(builds) == 1
+    rev.set_approval(l05_id(rev, "A_00.jpg"), "approved")
+    assert rev.get_state() != first and len(builds) == 2
+
+
+def test_the_kept_state_always_equals_a_fresh_one_after_every_kind_of_write(tmp_path):
+    rev, source = open_l05(tmp_path)
+    a0, a1, b0 = (l05_id(rev, n) for n in ("A_00.jpg", "A_01.jpg", "B_00.jpg"))
+    group = state_photo(rev, "A_00.jpg")["group_id"]
+    other = session.load_session(rev.db_path, rev.session_id, detector=MarkedFace())
+
+    def same():
+        assert rev.get_state() == rev._build_state()
+
+    steps = [
+        lambda: rev.autosave_controls(a0, {"exposure_ev": 0.3}),
+        lambda: rev.set_approval(a1, "approved"),
+        lambda: rev.set_left_out(b0, True),
+        lambda: rev.apply_group_controls(group, {**L05_NEUTRAL, "shadows": 0.1}),
+        lambda: rev.apply_preset("palco", 1.0, "grupo", group_id=group),
+        lambda: rev.set_geometry(a1, rotate_deg=1.0),
+        lambda: rev.dismiss_alert(l05_id(rev, "A_04.jpg"), "Branco sem detalhe"),
+        lambda: rev.record_active_time("2", 3.0),
+        rev.undo,
+        lambda: (
+            rev._conn.execute("UPDATE sources SET in_sample = 1 - in_sample WHERE id = ?", (a0,)),
+            rev._conn.commit(),
+        ),
+        lambda: other.set_approval(a0, "approved"),  # another connection to the same file
+        lambda: (source / "A_05.jpg").unlink(),  # the folder check is never kept
+    ]
+    same()
+    for step in steps:
+        rev.get_state()  # kept before the write
+        step()
+        same()
+    other.close()
+
+
+# REPARO-ESTADO-BEGIN
+def test_changing_a_returned_state_never_changes_the_next_one(tmp_path):
+    """The kept state is never handed out itself: a caller that edits its copy harms nobody."""
+    rev, _ = open_l05(tmp_path)
+    first = rev.get_state()
+    total = first["summary"]["total_photos"]
+    first["summary"]["total_photos"] = -1
+    first["photos"][0]["readable"] = "estragado"
+    first["photos"].append({"id": "intrusa"})
+    first["novo"] = 1
+    again = rev.get_state()
+    assert again["summary"]["total_photos"] == total
+    assert again["photos"][0]["readable"] != "estragado"
+    assert all(p["id"] != "intrusa" for p in again["photos"])
+    assert "novo" not in again
+    assert again == rev._build_state()
+
+
+# REPARO-ESTADO-END
+
+
+def last_undo_scope(rev):
+    row = rev._conn.execute("SELECT snapshot_json FROM undo_entries ORDER BY id DESC").fetchone()
+    return json.loads(row[0]).get("scope")
+
+
+def test_geometry_and_individual_adjustments_undo_one_photo_exactly(tmp_path):
+    rev, _ = open_scene(tmp_path)
+    gid, ref_id = gref(rev)
+    rev.apply_group_controls(gid, REF_CONTROLS, mode="adaptar", reference_source_id=ref_id)
+    adapted, modeled = [i for i in rev.get_state()["groups"][0]["member_ids"] if i != ref_id][:2]
+    rev.apply_preset_to_photo("palco", modeled)
+    assert state_of(rev, adapted)["adaptacao"] and state_of(rev, modeled)["modelo"] == "palco"
+    for photo in (adapted, modeled):
+        rev.set_approval(photo, "approved")
+        steps = [
+            lambda p=photo: rev.set_geometry(p, rotate_deg=1.5),
+            lambda p=photo: rev.set_geometry(p, crop=[0.1, 0.1, 0.9, 0.9]),
+            lambda p=photo: rev.apply_individual_controls(p, {"geometry": {"rotate_deg": -2.0}}),
+            lambda p=photo: rev.apply_individual_controls(p, {"exposure_ev": 0.3}),
+            lambda p=photo: rev.set_geometry(p, limpar=True),
+        ]
+        for step in steps:
+            before = rev.get_state()
+            step()
+            assert last_undo_scope(rev) == "photo"  # one photo, never the whole session
+            assert rev.get_state() != before
+            assert rev.undo() == before
+            step()  # done again, so the next step starts from it
+
+
+def test_a_model_on_all_photos_measures_outside_the_lock_and_sees_what_changed_meanwhile(
+    tmp_path, monkeypatch
+):
+    rev, source = open_l05(tmp_path)
+    a1, b0 = l05_id(rev, "A_01.jpg"), l05_id(rev, "B_00.jpg")
+    group_b = state_photo(rev, "B_00.jpg")["group_id"]
+    real = rev._early_alerts
+    answered, base = [], {}
+
+    def early(source_dir, jobs):
+        found = real(source_dir, jobs)  # measured; now the person keeps working
+        answered.append(within(5, lambda: rev.autosave_controls(a1, {"shadows": 0.4}))[0])
+        rev.apply_group_controls(group_b, {**L05_NEUTRAL, "shadows": 0.6})
+        base["b0"] = state_photo(rev, "B_00.jpg")["controls"]
+        return found
+
+    monkeypatch.setattr(rev, "_early_alerts", early)
+    out = rev.apply_preset("palco", 1.0, "ensaio")
+    assert answered == [True]  # the lock was free while the photos were measured
+    kept = state_photo(rev, "A_01.jpg")  # adjusted by hand meanwhile: an exception, kept
+    assert kept["controls"]["shadows"] == 0.4 and kept["modelo"] is None
+    assert out["fotos_afetadas"] == 9 and out["excecoes_preservadas"] == 1
+    model = rev._model("palco")
+    expected = presets.resolve(tone.normalize_controls(base["b0"]), model, 1.0, photo_iso(rev, b0))
+    photo = state_photo(rev, "B_00.jpg")  # the model went on top of what it had by then
+    assert photo["controls"] == expected and photo["modelo"] == "palco"
+    fresh = rev._evaluate_photo_alerts(source, "B_00.jpg", "jpeg", expected)
+    assert photo["alerts"] == fresh["alerts"]
+
+
+def photo_iso(rev, source_id):
+    return rev._conn.execute("SELECT iso FROM sources WHERE id = ?", (source_id,)).fetchone()[0]
+
+
+def revision_index_used(db):
+    with closing(sqlite3.connect(db)) as conn:
+        plan = conn.execute(
+            "EXPLAIN QUERY PLAN SELECT COALESCE(MAX(revision_number), 0) "
+            "FROM recipe_revisions WHERE source_id = ?",
+            ("x",),
+        ).fetchall()
+    return any("recipe_revisions_by_source" in str(tuple(row)) for row in plan)
+
+
+def test_v9_finds_the_last_revision_of_a_photo_by_index(tmp_path):
+    rev, _ = open_l05(tmp_path, flat=False)
+    assert session.SCHEMA_VERSION == 9 and revision_index_used(rev.db_path)
+    rev.close()
+
+
+def test_v8_database_migrates_to_v9_with_the_revision_index_and_a_backup(tmp_path):
+    rev, _ = open_l05(tmp_path)
+    db, sid = rev.db_path, rev.session_id
+    before = rev.get_state()
+    rev.close()
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("DROP INDEX recipe_revisions_by_source")
+        conn.execute("PRAGMA user_version = 8")
+        conn.commit()
+    assert not revision_index_used(db)
+    again = session.load_session(db, sid, detector=MarkedFace())
+    assert again.get_state()["photos"] == before["photos"]
+    again.close()
+    assert revision_index_used(db)
+    assert [p.name for p in db.parent.iterdir() if ".v8" in p.name] == [db.name + ".v8.bak"]
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+
+
+# SESSAO-RAPIDA-END
+
+
+# PILHAS-LEITURA-BEGIN
+def test_a_finished_search_is_never_reported_with_the_old_empty_list():
+    """The search may end between the two reads of the answer: the state and the stacks must
+    come from the same moment, never "ready" with the stacks of before."""
+    manager = session.StackManager()
+    run = session._StackRun(8)
+    manager._runs["s"] = run
+
+    class Rev:
+        session_id = "s"
+        built = False
+
+        def get_stacks(self):
+            out = {
+                "construida": self.built,
+                "texto": "t",
+                "criterios": {},
+                "pilhas": ["uma"] if self.built else [],
+            }
+            if not self.built:  # the search ends right after this read
+                self.built = True
+                run.state = "pronta"
+            return out
+
+    body = manager.body(Rev())
+    assert not (body["estado"] == "pronta" and body["pilhas"] == [])
+
+
+# PILHAS-LEITURA-END

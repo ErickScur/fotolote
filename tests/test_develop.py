@@ -622,7 +622,8 @@ def test_reduce_pre_shrinks_large_decodes_in_integer_steps(tmp_path, monkeypatch
     original = Image.Image.reduce
 
     def spy(self, factor, *args, **kwargs):
-        calls.append(factor)
+        if self.mode != "F":  # E1-IMAGEM: the linear (float) bands are reduced by Pillow too
+            calls.append(factor)
         return original(self, factor, *args, **kwargs)
 
     monkeypatch.setattr(Image.Image, "reduce", spy)
@@ -638,3 +639,63 @@ def test_reduce_pre_shrinks_large_decodes_in_integer_steps(tmp_path, monkeypatch
     calls.clear()
     load_linear(big, "jpeg", 400)
     assert calls == []
+
+
+# E1-IMAGEM-BEGIN
+def _noisy_jpeg(path, width, height, orientation=None):
+    rng = np.random.default_rng(9)
+    base = np.linspace(30, 220, width)[None, :, None] + rng.normal(0, 20, (height, width, 3))
+    exif = Image.Exif()
+    exif[271], exif[272] = "NIKON", "Z 6"
+    if orientation:
+        exif[274] = orientation
+    exif.get_ifd(34665).update({34855: 400, 40961: 1})
+    pixels = np.clip(base, 0, 255).astype(np.uint8)
+    Image.fromarray(pixels).save(path, "JPEG", exif=exif, quality=90)
+    return pixels
+
+
+def test_e1_load_linear_decodes_a_wide_photo_at_the_scale_it_needs(tmp_path, monkeypatch):
+    sizes, real = [], JpegImageFile.draft
+
+    def spy(self, mode, size, *args, **kwargs):
+        result = real(self, mode, size, *args, **kwargs)
+        sizes.append(self.size)
+        return result
+
+    monkeypatch.setattr(JpegImageFile, "draft", spy)
+    path = tmp_path / "wide.jpg"
+    pixels = _noisy_jpeg(path, 1200, 800)
+    linear = load_linear(path, "jpeg", 150)
+    assert sizes == [(300, 200)]  # the square box stopped at 600x400
+    assert linear.shape == (100, 150, 3) and linear.dtype == np.float32
+    reference = features.decode(pixels.astype(np.float32) / 255).mean(axis=(0, 1))
+    assert np.abs(linear.mean(axis=(0, 1)) - reference).max() < 0.01
+
+
+def test_e1_full_size_load_is_exactly_the_decoded_photo(tmp_path):
+    path = tmp_path / "full.jpg"
+    _noisy_jpeg(path, 96, 64, orientation=6)
+    with Image.open(path) as image:
+        upright = np.asarray(image.convert("RGB").transpose(Image.Transpose.ROTATE_270))
+    expected = features.decode(upright.astype(np.float32) / 255).astype(np.float32)
+    got = load_linear(path, "jpeg", 96)
+    assert got.dtype == np.float32 and np.array_equal(got, expected)
+
+
+def test_e1_big_pictures_are_encoded_in_bands_with_the_very_same_bytes(monkeypatch):
+    linear = np.random.default_rng(4).random((301, 97, 3), dtype=np.float32) * 1.2 - 0.1
+    x = np.clip(linear, 0, 1)
+    srgb = np.where(x <= 0.0031308, 12.92 * x, 1.055 * x ** (1 / 2.4) - 0.055)
+    expected = np.rint(srgb * 255).astype(np.uint8)
+    assert np.array_equal(np.asarray(encode(linear)), expected)  # small: one band
+    monkeypatch.setattr(develop, "ENCODE_MIN_PIXELS", 1)
+    monkeypatch.setattr(develop, "ENCODE_ROWS", 16)
+    bands = []
+    real = develop._encode_band
+    monkeypatch.setattr(develop, "_encode_band", lambda a, o: (bands.append(1), real(a, o)))
+    assert np.array_equal(np.asarray(encode(linear)), expected)
+    assert len(bands) == 19
+
+
+# E1-IMAGEM-END

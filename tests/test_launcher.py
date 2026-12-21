@@ -439,3 +439,31 @@ def test_launch_scripts_exist_and_are_portable():
     assert "Fotolote.lnk" in ps1 and "WScript.Shell" in ps1 and "Abrir Fotolote.bat" in ps1
     for content in (bat, text, ps1):
         assert "/Users/" not in content and "C:\\Users" not in content
+
+
+# JANELA-ENTREGUE-BEGIN
+def test_after_an_edge_handoff_the_program_ends_when_the_page_goes_quiet(tmp_path):
+    """Edge handed the window to another of its processes: the program cannot see it close,
+    so it leaves once the page stops giving signs of life (never left running for good)."""
+    home = tmp_path / "local"
+    edge = FakeEdge()
+    edge.done.set()
+    opened = Recorder()
+    thread, result = run_main_in_thread(
+        [],
+        env={"LOCALAPPDATA": str(home), "ProgramFiles": "C:/PF"},
+        platform="win32",
+        popen=lambda cmd: (opened(cmd[1]), edge)[1],
+        edge_exists=lambda p: True,
+        edge_min_seconds=60,
+        handoff_idle_seconds=0.4,
+        idle_poll=0.05,
+        logging_setup=noop_logging,
+    )
+    assert opened.event.wait(15)
+    thread.join(15)
+    assert not thread.is_alive() and result["code"] == 0
+    assert not (home / "Fotolote" / "fotolote.lock").exists()
+
+
+# JANELA-ENTREGUE-END

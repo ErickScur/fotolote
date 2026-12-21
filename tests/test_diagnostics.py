@@ -4,6 +4,7 @@ import getpass
 import hashlib
 import json
 import logging
+import re
 import zipfile
 from contextlib import closing
 from datetime import datetime
@@ -93,12 +94,18 @@ def test_package_has_three_members_and_no_private_bytes(world):
     assert sorted(data) == ["LEIA.txt", "registro.txt", "resumo.json"]
     needles = [str(world["tmp"]), "Maria", "Casamento", "DSC_55", "Zé", "SERIAL-9"]
     login = getpass.getuser()
-    if len(login) >= 4:
-        needles.append(login)
+    # The login is looked for as a word of its own: a login such as "user" also lives inside
+    # field names of the summary ("user_version"), which say nothing about the person.
+    login_word = re.compile(
+        rb"(?<![A-Za-z0-9_])" + re.escape(login.encode("utf-8")) + rb"(?![A-Za-z0-9_])"
+    )
+    assert login_word.search(b"C:\\Users\\" + login.encode("utf-8") + b"\\AppData")
     for name, blob in data.items():
         assert not blob.startswith(b"\xff\xd8\xff") and b"\xff\xd8\xff" not in blob, name
         for needle in needles:
             assert needle.encode("utf-8") not in blob, (name, needle)
+        if len(login) >= 4:
+            assert not login_word.search(blob), (name, "login")
         assert b"SQLite format" not in blob
     assert package.name.startswith("fotolote-diagnostico-") and package.suffix == ".zip"
 

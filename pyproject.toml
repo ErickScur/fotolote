@@ -1,6 +1,6 @@
 [project]
 name = "edicao-fotos"
-version = "0.1.2"
+version = "0.1.3"
 requires-python = ">=3.11"
 dependencies = [
     "pillow>=11.3",

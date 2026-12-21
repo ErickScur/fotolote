@@ -54,6 +54,7 @@
     const nextUrl = URL.createObjectURL(blob);
     slotUrls[slot] = nextUrl;
     imgEl.src = nextUrl;
+    imgEl.classList.remove("provisional");  /* TELA-RAPIDA */
     if (previousUrl) {
       URL.revokeObjectURL(previousUrl);
     }
@@ -64,8 +65,74 @@
       byId(pair[1]).removeAttribute("src");
       if (slotUrls[pair[0]]) URL.revokeObjectURL(slotUrls[pair[0]]);
       slotUrls[pair[0]] = null;
+      slotPhoto[pair[0]] = null;  /* TELA-RAPIDA */
+      byId(pair[1]).classList.remove("provisional");
     });
   }
+
+  /* TELA-RAPIDA-BEGIN: the bench never goes blank. Each slot knows which photo it shows; a
+     picture is decoded aside and only then takes the place of the one on show. */
+  const slotPhoto = { before: null, after: null, review: null };
+  const SLOT_IMG = { before: "img-before", after: "img-after", review: "img-review" };
+  const VIEWER_LOADING_MS = 250;
+  const viewerWait = { timer: null, on: false };
+  /* The folder being opened in the background (see the opening panel further down). */
+  const openJob = { id: null, name: "", timer: null, misses: 0, epoch: 0 };
+
+  function placeSlotUrl(slot, imgEl, url, photoId) {
+    const previousUrl = slotUrls[slot];
+    slotUrls[slot] = url;
+    imgEl.src = url;
+    imgEl.classList.remove("provisional");
+    slotPhoto[slot] = photoId || null;
+    if (previousUrl && previousUrl !== url) URL.revokeObjectURL(previousUrl);
+  }
+
+  /* The small picture the strip already has, while the screen picture is on its way. */
+  function stripThumbUrl(photo) {
+    if (!photo) return null;
+    const exact = strip.thumbs.get(photo.id + "|" + photo.recipe_revision_id);
+    if (exact) return exact;
+    let any = null;
+    strip.thumbs.forEach(function (url, key) {
+      if (!any && key.indexOf(photo.id + "|") === 0) any = url;
+    });
+    return any;
+  }
+
+  function showProvisional(slot, photo) {
+    const imgEl = byId(SLOT_IMG[slot]);
+    const url = slot === "before" ? null : stripThumbUrl(photo);
+    if (slotUrls[slot]) URL.revokeObjectURL(slotUrls[slot]);
+    slotUrls[slot] = null;
+    slotPhoto[slot] = null;
+    if (url) {
+      imgEl.src = url;
+      imgEl.classList.add("provisional");
+    } else {
+      imgEl.removeAttribute("src");
+      imgEl.classList.remove("provisional");
+    }
+  }
+
+  /* "Carregando a foto…" only when the wait is long enough to be noticed. */
+  function viewerBusy(on) {
+    byId("step2-stage").setAttribute("aria-busy", on ? "true" : "false");
+    /* Already waiting: the note keeps its own clock. */
+    if (on && viewerWait.on) return;
+    viewerWait.on = on;
+    if (viewerWait.timer) clearTimeout(viewerWait.timer);
+    viewerWait.timer = null;
+    const note = byId("viewer-loading");
+    note.classList.add("hidden");
+    if (!on) return;
+    viewerWait.timer = setTimeout(function () {
+      viewerWait.timer = null;
+      note.textContent = "Carregando a foto…";
+      note.classList.remove("hidden");
+    }, VIEWER_LOADING_MS);
+  }
+  /* TELA-RAPIDA-END */
 
   function decisionBlockedMessage() {
     const alertHold = alertsHoldMessage();
@@ -89,14 +156,32 @@
     byId("btn-leave-out").disabled = blocked;
   }
 
-  async function decodeImage(slot, id, blob, seq) {
+  async function decodeImage(slot, id, blob, seq, photoId) {
     if (seq !== viewerRequestSeq) return false;
     if (!blob) throw new Error("Prévia indisponível");
     const el = byId(id);
-    setSlotImage(slot, el, blob);
+    /* TELA-RAPIDA: decoded aside first, so the picture on show stays until this one is ready. */
+    const url = URL.createObjectURL(blob);
+    const probe = document.createElement("img");
+    probe.src = url;
+    try {
+      if (typeof probe.decode === "function") await probe.decode();
+    } catch (err) {
+      URL.revokeObjectURL(url);
+      throw err;
+    }
+    if (seq !== viewerRequestSeq) {
+      URL.revokeObjectURL(url);
+      return false;
+    }
+    placeSlotUrl(slot, el, url, photoId || state.selectedPhotoId);
     viewerDetailDrop(slot);
-    await el.decode();
-    return seq === viewerRequestSeq;
+    /* Every side now shows this photo: nothing left to wait for. */
+    const sides = state.currentStep === 2 ? ["before", "after"] : ["review"];
+    if (sides.every(function (s) { return slotPhoto[s] === state.selectedPhotoId; })) {
+      viewerBusy(false);
+    }
+    return true;
   }
 
   /* VIEWER-ZOOM-BEGIN: the top line. A message of information leaves by itself, an error stays
@@ -193,7 +278,7 @@
     }
   }
 
-  async function fetchImageBlob(sourceId, variant, revId, signal, size) {
+  async function fetchImageBlob(sourceId, variant, revId, signal, size, low) {
     const path = "/api/sessions/" + encodeURIComponent(state.sessionId)
       + "/preview/" + encodeURIComponent(sourceId)
       + "?variant=" + encodeURIComponent(variant)
@@ -201,6 +286,7 @@
       + (size ? "&size=" + encodeURIComponent(size) : "");
     const opts = { headers: { "X-Fotolote-Token": authKey } };
     if (signal) opts.signal = signal;
+    if (low) opts.priority = "low";  /* TELA-RAPIDA: a picture asked ahead never overtakes */
     const resp = await fetch(path, opts);
     if (!resp.ok) {
       return null;
@@ -208,21 +294,130 @@
     return resp.blob();
   }
 
-  async function fetchDraftImageBlob(sourceId, draftControls) {
+  /* TELA-RAPIDA-BEGIN: the draft can be called off, and a draft replaced by a newer one (409)
+     says so instead of failing. */
+  const DRAFT_REPLACED = { replaced: true };
+
+  /* REPARO-RASCUNHO: only a slider draft (`lastCounts`) may be dropped for a newer one; the
+     crop picture and the preview of an alert fix are always drawn. */
+  async function requestDraftBlob(sourceId, draftControls, signal, lastCounts) {
     const path = "/api/sessions/" + encodeURIComponent(state.sessionId)
       + "/preview/" + encodeURIComponent(sourceId);
-    const resp = await fetch(path, {
+    const body = { controls: draftControls };
+    if (lastCounts) body.ultimo_vale = true;
+    const opts = {
       method: "POST",
       headers: {
         "X-Fotolote-Token": authKey,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ controls: draftControls }),
-    });
+      body: JSON.stringify(body),
+    };
+    if (signal) opts.signal = signal;
+    const resp = await fetch(path, opts);
+    if (resp.status === 409) return DRAFT_REPLACED;
     if (!resp.ok) {
       return null;
     }
     return resp.blob();
+  }
+
+  /* Pictures already seen stay in the page: the adjusted one by photo, revision and controls,
+     the original by photo (it never changes). A picture asked ahead is shared, never asked
+     twice. */
+  const PREVIEW_CACHE_LIMIT = 12;
+  const previewCache = { sessionId: null, blobs: new Map(), ahead: new Map() };
+
+  function previewKey(photo, variant) {
+    if (variant === "before") return photo.id + "|before";
+    return [
+      photo.id, photo.recipe_revision_id || 0, variant,
+      JSON.stringify(photo.controls || {}), JSON.stringify(photo.geometria || null),
+    ].join("|");
+  }
+
+  function previewCacheFor() {
+    if (previewCache.sessionId !== state.sessionId) {
+      previewCache.sessionId = state.sessionId;
+      previewCache.blobs = new Map();
+      previewCache.ahead = new Map();
+    }
+    return previewCache;
+  }
+
+  function previewCachePut(key, blob) {
+    const c = previewCacheFor();
+    c.blobs.delete(key);
+    c.blobs.set(key, blob);
+    while (c.blobs.size > PREVIEW_CACHE_LIMIT) c.blobs.delete(c.blobs.keys().next().value);
+  }
+
+  function previewCacheHit(key) {
+    const c = previewCacheFor();
+    const blob = c.blobs.get(key);
+    if (!blob) return null;
+    c.blobs.delete(key);
+    c.blobs.set(key, blob);
+    return blob;
+  }
+
+  async function previewBlob(photo, variant, signal) {
+    const key = previewKey(photo, variant);
+    const hit = previewCacheHit(key);
+    if (hit) return hit;
+    const c = previewCacheFor();
+    const ahead = c.ahead.get(key);
+    if (ahead) {
+      const got = await ahead;
+      if (got) return got;
+    }
+    const sid = state.sessionId;
+    const blob = await fetchImageBlob(photo.id, variant, photo.recipe_revision_id, signal);
+    if (blob && sid === state.sessionId) previewCachePut(key, blob);
+    return blob;
+  }
+
+  /* Quietly asks for a picture she will likely want next. */
+  function previewAhead(photo, variant) {
+    if (!photo || !photo.readable || !state.sessionId) return;
+    const key = previewKey(photo, variant);
+    const c = previewCacheFor();
+    if (c.blobs.has(key) || c.ahead.has(key)) return;
+    const sid = state.sessionId;
+    const job = fetchImageBlob(photo.id, variant, photo.recipe_revision_id, undefined, null, true)
+      .then(function (blob) {
+        if (blob && sid === state.sessionId) previewCachePut(key, blob);
+        return blob;
+      })
+      .catch(function () { return null; })
+      .then(function (blob) {
+        if (previewCache.ahead.get(key) === job) previewCache.ahead.delete(key);
+        return blob;
+      });
+    c.ahead.set(key, job);
+  }
+
+  /* The next and the previous photo of the line she is walking through. */
+  function previewAheadNeighbours(photo) {
+    if (!photo || viewerHeld) return;
+    const seq = stepPhotoSequence();
+    const at = seq.indexOf(photo.id);
+    if (at < 0) return;
+    const map = photosMap();
+    [seq[at + 1], seq[at - 1]].forEach(function (id, i) {
+      const other = id ? map[id] : null;
+      if (!other) return;
+      /* Without the small strip pictures the strip already asks for the adjusted one. */
+      if (strip.smallThumbs) previewAhead(other, "after");
+      /* The bench of step 2 shows the original too: the next photo gets it ahead. */
+      if (i === 0 && state.currentStep === 2) previewAhead(other, "before");
+    });
+  }
+  /* TELA-RAPIDA-END */
+
+  async function fetchDraftImageBlob(sourceId, draftControls, signal) {
+    const out = await requestDraftBlob(sourceId, draftControls, signal);
+    return out === DRAFT_REPLACED ? null : out;
   }
 
   function formatDuration(totalSeconds) {
@@ -232,13 +427,25 @@
     return String(mins).padStart(2, "0") + ":" + String(rem).padStart(2, "0");
   }
 
+  /* TELA-RAPIDA: built once per list of photos (a new state, or one photo replaced in it). */
+  const photosMemo = { list: null, size: -1, map: {} };
+
+  function photosMemoDrop() {
+    photosMemo.list = null;
+  }
+
   function photosMap() {
+    const list = state.data && state.data.photos ? state.data.photos : null;
+    if (list && photosMemo.list === list && photosMemo.size === list.length) return photosMemo.map;
     const map = {};
-    if (state.data && state.data.photos) {
-      state.data.photos.forEach(function (p) {
+    if (list) {
+      list.forEach(function (p) {
         map[p.id] = p;
       });
     }
+    photosMemo.list = list;
+    photosMemo.size = list ? list.length : -1;
+    photosMemo.map = map;
     return map;
   }
 
@@ -352,48 +559,97 @@
     draftDirty = false;
     proposalReady = false;
     const reqSeq = ++viewerRequestSeq;
+    draftRun.lastSeq = reqSeq;  /* TELA-RAPIDA */
     updateDecisionButtons();
     showBanner(draftDirty ? decisionBlockedMessage() : "");
     if (draftDebounceTimer) clearTimeout(draftDebounceTimer);
     const photo = currentPhoto();
     const controls = draftControls();
-    draftDebounceTimer = setTimeout(async function () {
+    draftDebounceTimer = setTimeout(function () {
       draftDebounceTimer = null;
       if (!photo || !photo.readable || !state.sessionId || state.currentStep !== 2 || reqSeq !== viewerRequestSeq) {
         draftSettled();
         return;
       }
-      draftLoading += 1;
-      try {
-        const blob = await fetchDraftImageBlob(photo.id, controls);
-        if (await decodeImage("after", "img-after", blob, reqSeq)) {
-          applyTransformToImages();
-          proposalReady = true;
-          updateDecisionButtons();
-          if (!slotUrls.before) {
-            /* She moved a control before the original arrived: nothing else will ask for it. */
-            const saved = photosMap()[photo.id] || photo;
-            const before = await fetchImageBlob(photo.id, "before", saved.recipe_revision_id);
-            if (before && reqSeq === viewerRequestSeq) {
-              setSlotImage("before", byId("img-before"), before);
-              applyTransformToImages();
-            }
-          }
-        }
-      } catch (_err) {
-        if (reqSeq === viewerRequestSeq) {
-          clearImages();
-          showBanner(originUnavailable()
-            ? "Sem a pasta das fotos não dá para mostrar a foto com o ajuste. "
-              + "Mostre onde a pasta está agora."
-            : "Falha ao carregar a prévia. Mexa de novo no controle ou abra a foto outra vez.");
-        }
-      } finally {
-        draftLoading -= 1;
-        draftSettled();
-      }
+      /* TELA-RAPIDA: one draft on its way at a time; what waits is only the last position. */
+      draftRun.next = { photo: photo, controls: controls, reqSeq: reqSeq, nav: draftRun.nav };
+      if (!draftRun.busy) draftPump();
+      else draftSettled();
     }, 110);
   }
+
+  /* TELA-RAPIDA-BEGIN: drafts go one by one; a new photo or step calls off the one on its way. */
+  const draftRun = { busy: false, next: null, ctrl: null, nav: 0, lastSeq: 0 };
+
+  function draftCallOff() {
+    draftRun.nav += 1;
+    draftRun.next = null;
+    if (draftRun.ctrl) draftRun.ctrl.abort();
+    draftRun.ctrl = null;
+  }
+
+  async function draftPump() {
+    while (draftRun.next) {
+      const job = draftRun.next;
+      draftRun.next = null;
+      if (job.nav !== draftRun.nav) continue;
+      draftRun.busy = true;
+      draftLoading += 1;
+      try {
+        await draftRender(job);
+      } finally {
+        draftLoading -= 1;
+        draftRun.busy = false;
+      }
+    }
+    draftSettled();
+  }
+
+  async function draftRender(job) {
+    const photo = job.photo;
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    draftRun.ctrl = ctrl;
+    try {
+      const blob = await requestDraftBlob(
+        photo.id, job.controls, ctrl ? ctrl.signal : undefined, true
+      );
+      if (blob === DRAFT_REPLACED || job.nav !== draftRun.nav) return;
+      const latest = job.reqSeq === viewerRequestSeq;
+      if (!latest && (!blob || state.selectedPhotoId !== photo.id
+          || viewerRequestSeq !== draftRun.lastSeq)) return;
+      /* A position she already passed still shows while the last one is on its way. */
+      const seq = latest ? job.reqSeq : viewerRequestSeq;
+      if (await decodeImage("after", "img-after", blob, seq, photo.id)) {
+        applyTransformToImages();
+        if (!latest) return;
+        viewerBusy(false);
+        proposalReady = true;
+        updateDecisionButtons();
+        if (slotPhoto.before !== photo.id) {
+          /* She moved a control before the original arrived: nothing else will ask for it. */
+          const saved = photosMap()[photo.id] || photo;
+          const before = await previewBlob(saved, "before");
+          if (before && job.reqSeq === viewerRequestSeq) {
+            setSlotImage("before", byId("img-before"), before);
+            slotPhoto.before = photo.id;
+            applyTransformToImages();
+          }
+        }
+      }
+    } catch (_err) {
+      if (job.reqSeq === viewerRequestSeq && job.nav === draftRun.nav) {
+        viewerBusy(false);
+        clearImages();
+        showBanner(originUnavailable()
+          ? "Sem a pasta das fotos não dá para mostrar a foto com o ajuste. "
+            + "Mostre onde a pasta está agora."
+          : "Falha ao carregar a prévia. Mexa de novo no controle ou abra a foto outra vez.");
+      }
+    } finally {
+      if (draftRun.ctrl === ctrl) draftRun.ctrl = null;
+    }
+  }
+  /* TELA-RAPIDA-END */
 
   /* The viewer places every photo itself (see VIEWER-ZOOM): kept as the one name callers use. */
   function applyTransformToImages() {
@@ -429,10 +685,12 @@
     cropClose(false);
     if (draftDebounceTimer) clearTimeout(draftDebounceTimer);
     draftDebounceTimer = null;
+    draftCallOff();  /* TELA-RAPIDA */
     draftSettled();
     draftDirty = false;
     proposalReady = false;
     ++viewerRequestSeq;
+    viewerBusy(false);  /* TELA-RAPIDA: the screen it waited for is gone */
     /* Photos marked in one step would stay marked, out of sight, in the list of another. */
     if (stepNum !== state.currentStep && sel.ids.size > 1) sel.ids = new Set();
     state.currentStep = stepNum;
@@ -536,21 +794,34 @@
     viewerAbort = typeof AbortController === "function" ? new AbortController() : null;
     const signal = viewerAbort ? viewerAbort.signal : undefined;
     proposalReady = false;
-    clearImages();
+    draftCallOff();  /* TELA-RAPIDA: a draft of the picture left behind is no longer wanted */
     viewerDetailReset();
     updateDecisionButtons();
-    if (stacksMode()) return;
+    if (stacksMode()) {
+      clearImages();
+      viewerBusy(false);
+      return;
+    }
     const photo = visibleStepPhoto();
     const unreadableBox = byId("step3-unreadable-msg");
     viewerPhotoChanged(photo ? photo.id : null);
     const reviewImg = byId("img-review");
     if (!photo || !state.sessionId || !photo.readable) {
+      clearImages();
+      viewerBusy(false);
       unreadableBox.classList.toggle("hidden", !photo || photo.readable);
       reviewImg.classList.add("hidden");
       return;
     }
     unreadableBox.classList.add("hidden");
     reviewImg.classList.remove("hidden");
+    /* TELA-RAPIDA: the picture on show stays while it is this photo; another photo shows at
+       once the small picture of the strip, marked, until its own picture is decoded. */
+    const slots = state.currentStep === 2 ? ["before", "after"] : ["review"];
+    slots.forEach(function (slot) {
+      if (slotPhoto[slot] !== photo.id) showProvisional(slot, photo);
+    });
+    viewerBusy(true);
     if (held) {
       /* She is holding the arrow: the strip moves at once, the big picture waits a moment. */
       await new Promise(function (resolve) { setTimeout(resolve, VIEW_HOLD_MS); });
@@ -559,26 +830,29 @@
     try {
       if (state.currentStep === 2) {
         const results = await Promise.all([
-          fetchImageBlob(photo.id, "before", photo.recipe_revision_id, signal),
-          fetchImageBlob(photo.id, "after", photo.recipe_revision_id, signal),
+          previewBlob(photo, "before", signal),
+          previewBlob(photo, "after", signal),
         ]);
         const decoded = await Promise.all([
-          decodeImage("before", "img-before", results[0], reqSeq),
-          decodeImage("after", "img-after", results[1], reqSeq),
+          decodeImage("before", "img-before", results[0], reqSeq, photo.id),
+          decodeImage("after", "img-after", results[1], reqSeq, photo.id),
         ]);
         if (reqSeq !== viewerRequestSeq) return;
         proposalReady = decoded.every(Boolean) && !draftDirty;
       } else if (state.currentStep === 3) {
         const variant = state.showBeforeOnly ? "before" : "after";
-        const blob = await fetchImageBlob(photo.id, variant, photo.recipe_revision_id, signal);
-        const decoded = await decodeImage("review", "img-review", blob, reqSeq);
+        const blob = await previewBlob(photo, variant, signal);
+        const decoded = await decodeImage("review", "img-review", blob, reqSeq, photo.id);
         if (reqSeq !== viewerRequestSeq) return;
         proposalReady = decoded && variant === "after" && !draftDirty;
       }
+      viewerBusy(false);
       applyTransformToImages();
+      previewAheadNeighbours(photo);  /* TELA-RAPIDA */
     } catch (_err) {
       if (reqSeq !== viewerRequestSeq) return;
       proposalReady = false;
+      viewerBusy(false);
       clearImages();
       showBanner("Falha ao carregar a prévia. Tente abrir a foto novamente.");
     }
@@ -607,7 +881,8 @@
       return;
     }
     const s = state.data.summary;
-    byId("session-summary-box").classList.remove("hidden");
+    /* TELA-RAPIDA: while another folder opens, the panel of the opening takes this place. */
+    byId("session-summary-box").classList.toggle("hidden", Boolean(openJob.id));
     byId("sum-readable").textContent = String(s.readable_photos);
     byId("sum-groups").textContent = String(s.groups_count);
     byId("sum-failures").textContent = String(s.read_failures);
@@ -838,6 +1113,7 @@
       setApplyMode("adaptar");
     }
     state.data = newState;
+    photosMemoDrop();  /* TELA-RAPIDA: the same object may come back with other photos in it */
     state.sessionId = newState.session_id;
     if (exportUi.sessionId !== newState.session_id) {
       resetExportForSession(newState.session_id);
@@ -1407,7 +1683,31 @@
     }
     line.textContent = words;
     line.classList.toggle("autosave-failed", failed && auto.phase !== "saving");
+    autosaveSavedMark();  /* TELA-RAPIDA */
   }
+
+  /* TELA-RAPIDA-BEGIN: "Ajustes guardados ✓" shows for a moment and goes back to the quiet line. */
+  const AUTOSAVE_SAVED_MS = 3000;
+  let autosaveSavedTimer = null;
+
+  function autosaveSavedMark() {
+    const line = byId("autosave-status");
+    const saved = auto.phase === "saved" && !auto.failed.size;
+    line.classList.toggle("autosave-saved", saved);
+    if (autosaveSavedTimer) clearTimeout(autosaveSavedTimer);
+    autosaveSavedTimer = null;
+    if (!saved) return;
+    autosaveSavedTimer = setTimeout(function () {
+      autosaveSavedTimer = null;
+      if (auto.phase !== "saved") return;
+      auto.phase = "idle";
+      renderAutosaveStatus();
+    }, AUTOSAVE_SAVED_MS);
+    if (autosaveSavedTimer && typeof autosaveSavedTimer.unref === "function") {
+      autosaveSavedTimer.unref();
+    }
+  }
+  /* TELA-RAPIDA-END */
 
   function autosaveReset() {
     ++auto.epoch;
@@ -1476,6 +1776,7 @@
     const at = state.data.photos.findIndex(function (p) { return p.id === photoId; });
     if (at < 0) return;
     state.data.photos[at] = res.photo;
+    photosMemoDrop();  /* TELA-RAPIDA */
     if (res.summary) state.data.summary = res.summary;
     if (Array.isArray(res.groups)) state.data.groups = res.groups;
     updateUndoButton();
@@ -1958,11 +2259,13 @@
     const sent = Object.assign({}, body);
     if (byId("modal-option").checked) sent.incluir_excecoes = true;
     ovSetBusy(true);
+    ovWorking((sent.source_ids || []).length);  /* TELA-RAPIDA */
     try {
       const res = await requestServer(ovBase() + "/selection/apply", "POST", sent);
       ovShowResult(ovMovedText(res, res.texto || "Fotos ajustadas."));
       if (res.state) ingestSessionState(res.state);
     } catch (err) {
+      ovWorkingFailed();
       showBanner(err.message);
     } finally {
       ovSetBusy(false);
@@ -2032,6 +2335,7 @@
     const map = photosMap();
     const allOut = picked.every(function (id) { return map[id] && map[id].left_out; });
     ovSetBusy(true);
+    ovWorking(picked.length);  /* TELA-RAPIDA */
     try {
       const res = await requestServer(
         ovBase() + "/left-out", "POST", { source_ids: picked, fora: !allOut }
@@ -2046,11 +2350,26 @@
         !n
       );
     } catch (err) {
+      ovWorkingFailed();
       showBanner(err.message);
     } finally {
       ovSetBusy(false);
     }
   }
+
+  /* TELA-RAPIDA-BEGIN: an action on many photos says how many while the program works. */
+  function ovWorking(count) {
+    if (count < 2) return;
+    ov.keepResult = true;
+    byId("bulk-result-text").textContent = "Aplicando a " + formatCount(count) + " fotos…";
+    byId("btn-bulk-undo").classList.add("hidden");
+    byId("bulk-result").classList.remove("hidden");
+  }
+
+  function ovWorkingFailed() {
+    if (/^Aplicando a /.test(byId("bulk-result-text").textContent)) ovHideResult();
+  }
+  /* TELA-RAPIDA-END */
 
   /* ---- redo the first automatic edit on the photos she has not touched (F22) ---- */
   const OV_REDO_TEXT = "Refazer a edição automática das fotos que eu não mexi";
@@ -6200,8 +6519,16 @@
     const openBtn = byId("btn-open-folder");
     openBtn.disabled = true;
     showBanner("Lendo as fotos da pasta e organizando os grupos de luz...");
+    let working = false;
     try {
       const created = await requestServer("/api/sessions", "POST", { source_dir: folder });
+      if (created && created.trabalho && !created.session_id) {
+        /* TELA-RAPIDA: the program opens the folder in the background and tells how it goes. */
+        working = true;
+        showBanner("");
+        openJobStart(created, folderNameOf(folder));
+        return;
+      }
       state.selectedGroupId = null;
       state.selectedPhotoId = null;
       ingestSessionState(created);
@@ -6209,9 +6536,214 @@
     } catch (err) {
       showBanner(err.message);
     } finally {
-      openBtn.disabled = false;
+      if (!working) openBtn.disabled = false;
     }
   });
+
+  /* TELA-RAPIDA-BEGIN: opening a folder with a bar, the time left, the photo being read and a
+     way to stop. The page asks the program how it goes every 0,7 s (every 3 s after three
+     questions in a row without an answer) and picks it up again after a reload. */
+  const OPEN_POLL_MS = 700;
+  const OPEN_POLL_SLOW_MS = 3000;
+  const OPEN_POLL_TRIES = 3;
+  const OPEN_STORED = "fotolote.abrindo";
+  const OPEN_ACTIVE = ["procurando", "lendo", "separando", "editando", "parando"];
+  byId("open-progress").classList.add("hidden");
+
+  function folderNameOf(folder) {
+    const parts = String(folder || "").split(/[\\/]+/).filter(Boolean);
+    const last = parts.length ? parts[parts.length - 1] : "";
+    return /^[A-Za-z]:$/.test(last) ? "" : last;
+  }
+
+  function openTimeLeft(seconds) {
+    if (seconds === null || seconds === undefined || !isFinite(Number(seconds))) {
+      return "Calculando o tempo…";
+    }
+    const secs = Math.max(0, Number(seconds));
+    if (secs < 60) {
+      const five = Math.max(5, Math.ceil(secs / 5) * 5);
+      return five >= 60 ? "Falta cerca de 1 minuto" : "Falta cerca de " + five + " segundos";
+    }
+    const mins = Math.max(1, Math.round(secs / 60));
+    return mins === 1 ? "Falta cerca de 1 minuto" : "Falta cerca de " + mins + " minutos";
+  }
+
+  function openPanelShow(on) {
+    byId("open-progress").classList.toggle("hidden", !on);
+    byId("folder-form").classList.toggle("hidden", on);
+    if (on) {
+      byId("session-summary-box").classList.add("hidden");
+    } else if (state.data && state.sessionId) {
+      byId("session-summary-box").classList.remove("hidden");
+    }
+  }
+
+  function openJobRender(job) {
+    byId("open-progress-title").textContent = openJob.name
+      ? "Abrindo a pasta " + openJob.name : "Abrindo a pasta";
+    byId("open-progress-text").textContent = job.texto || "";
+    const part = Math.min(1, Math.max(0, Number(job.fracao) || 0));
+    const percent = Math.round(part * 100);
+    byId("open-progress-fill").style.width = percent + "%";
+    byId("open-progress-bar").setAttribute("aria-valuenow", String(percent));
+    const stopping = job.estado === "parando";
+    byId("open-progress-eta").textContent = stopping ? "" : openTimeLeft(job.segundos_restantes);
+    byId("open-progress-photo").textContent = job.foto_atual && !stopping
+      ? "Foto atual: " + job.foto_atual : "";
+    byId("btn-open-stop").disabled = stopping;
+  }
+
+  function openJobStart(job, name) {
+    openJob.epoch += 1;
+    openJob.id = job.trabalho;
+    openJob.name = name || "";
+    openJob.misses = 0;
+    writeStored(OPEN_STORED, JSON.stringify({ trabalho: job.trabalho, nome: openJob.name }));
+    byId("btn-open-folder").disabled = true;
+    openPanelShow(true);
+    openJobRender(job);
+    openJobNext(OPEN_POLL_MS);
+  }
+
+  function openJobNext(ms) {
+    if (openJob.timer) clearTimeout(openJob.timer);
+    const epoch = openJob.epoch;
+    openJob.timer = setTimeout(function () {
+      openJob.timer = null;
+      if (epoch === openJob.epoch) openJobPoll();
+    }, ms);
+    /* (outside a browser, a pending question never keeps the process alive) */
+    if (openJob.timer && typeof openJob.timer.unref === "function") openJob.timer.unref();
+  }
+
+  function openJobEnd(message) {
+    openJob.epoch += 1;
+    if (openJob.timer) clearTimeout(openJob.timer);
+    openJob.timer = null;
+    openJob.id = null;
+    writeStored(OPEN_STORED, "");
+    byId("btn-open-folder").disabled = false;
+    openPanelShow(false);
+    if (message) showBanner(message);
+  }
+
+  async function openJobPoll() {
+    const epoch = openJob.epoch;
+    let job;
+    try {
+      job = await requestServer("/api/open-jobs/" + encodeURIComponent(openJob.id), "GET");
+    } catch (err) {
+      if (epoch !== openJob.epoch) return;
+      if (err.status === 404) {
+        openJobEnd("O programa não encontrou mais esta abertura. Abra a pasta de novo.");
+        return;
+      }
+      openJob.misses += 1;
+      if (openJob.misses >= OPEN_POLL_TRIES) {
+        byId("open-progress-eta").textContent =
+          "O programa está demorando para responder. Continuo esperando.";
+      }
+      openJobNext(openJob.misses >= OPEN_POLL_TRIES ? OPEN_POLL_SLOW_MS : OPEN_POLL_MS);
+      return;
+    }
+    if (epoch !== openJob.epoch) return;
+    openJob.misses = 0;
+    openJobFollow(job);
+  }
+
+  async function openJobFollow(job) {
+    if (!job || !job.estado) return;
+    if (OPEN_ACTIVE.indexOf(job.estado) >= 0) {
+      openJobRender(job);
+      openJobNext(OPEN_POLL_MS);
+      return;
+    }
+    if (job.estado === "concluido" && job.session_id) {
+      openJobRender(job);
+      const epoch = openJob.epoch;
+      try {
+        const fresh = await requestServer(
+          "/api/sessions/" + encodeURIComponent(job.session_id), "GET"
+        );
+        if (epoch !== openJob.epoch) return;
+        /* REPARO-ABERTURA: she may be editing another session meanwhile; what she moved and
+           did not let go of is saved on its own photo, and the saves on their way end, before
+           the screen changes session (the change drops what is still waiting). */
+        autosaveFlush();
+        await autosaveIdle();
+        if (epoch !== openJob.epoch) return;
+        openJobEnd("");
+        state.selectedGroupId = null;
+        state.selectedPhotoId = null;
+        ingestSessionState(fresh);
+        showBanner("Pasta aberta com sucesso.");
+      } catch (err) {
+        if (epoch === openJob.epoch) openJobEnd(err.message);
+      }
+      return;
+    }
+    openJobEnd(job.erro || job.texto || "Não foi possível abrir a pasta.");
+  }
+
+  async function openJobStop() {
+    if (!openJob.id) return;
+    const epoch = openJob.epoch;
+    byId("btn-open-stop").disabled = true;
+    try {
+      const job = await requestServer(
+        "/api/open-jobs/" + encodeURIComponent(openJob.id) + "/cancel", "POST", {}
+      );
+      if (epoch !== openJob.epoch) return;
+      if (job && job.estado) openJobRender(job);
+      if (job && job.estado && OPEN_ACTIVE.indexOf(job.estado) < 0) openJobFollow(job);
+    } catch (err) {
+      if (epoch !== openJob.epoch) return;
+      byId("btn-open-stop").disabled = false;
+      showBanner(err.message);
+    }
+  }
+
+  byId("btn-open-stop").addEventListener("click", function () {
+    if (!openJob.id) return;
+    openConfirmModal(
+      "Parar de abrir esta pasta?", "Nenhuma foto é alterada.", openJobStop, "Parar"
+    );
+    byId("modal-option").checked = false;
+    byId("modal-option-row").classList.add("hidden");
+  });
+
+  /* After a reload: a folder still being opened shows its bar again. */
+  async function openJobResume() {
+    try {
+      const job = await requestServer("/api/open-jobs/atual", "GET");
+      if (!job || !job.trabalho || OPEN_ACTIVE.indexOf(job.estado) < 0 || openJob.id) return;
+      let name = "";
+      try {
+        const kept = JSON.parse(readStored(OPEN_STORED) || "null");
+        if (kept && kept.trabalho === job.trabalho) name = kept.nome || "";
+      } catch (_e) {
+        /* nothing kept: the title goes without the name */
+      }
+      openJobStart(job, name);
+    } catch (_e) {
+      /* an older program without this route: nothing to pick up */
+    }
+  }
+
+  /* The example of a folder in the way this computer writes it. */
+  function onWindows() {
+    const nav = typeof navigator === "object" && navigator ? navigator : null;
+    const said = nav ? String(nav.platform || "") + " " + String(nav.userAgent || "") : "";
+    return /Win/i.test(said);
+  }
+
+  if (onWindows()) {
+    const example = "Exemplo: C:\\Fotos\\Evento";
+    byId("folder-input").placeholder = example;
+    byId("relink-input").placeholder = example;
+  }
+  /* TELA-RAPIDA-END */
 
   byId("btn-go-step2").addEventListener("click", function () {
     ov.view = "grade";
@@ -6570,15 +7102,18 @@
     if (id === null && chosen === null) return;
     presets.busy = true;
     presets.removing = id === null;
+    presetsWorking(true);  /* TELA-RAPIDA */
     try {
       const res = id === null
         ? await requestServer(presetUrl("/retirar"), "POST", { source_id: photo.id })
         : await requestServer(
           presetUrl("/" + encodeURIComponent(id) + "/photo"), "POST", { source_id: photo.id }
         );
+      presetsWorking(false);
       ingestSessionState(res.state);
       renderPresetList();
     } catch (err) {
+      presetsWorking(false);
       renderPresetList();
       setPresetsStatus(err.message);
     } finally {
@@ -6586,6 +7121,16 @@
       presets.removing = false;
     }
   }
+
+  /* TELA-RAPIDA-BEGIN: while a model is applied the list says so and cannot be clicked. */
+  function presetsWorking(on) {
+    const list = byId("presets-list");
+    list.setAttribute("aria-busy", on ? "true" : "false");
+    list.classList.toggle("presets-busy", on);
+    Array.prototype.forEach.call(list.children || [], function (row) { row.disabled = on; });
+    if (on) setPresetsStatus("Aplicando o modelo…");
+  }
+  /* TELA-RAPIDA-END */
 
   async function loadPresets() {
     if (!state.sessionId || presets.loading) return;
@@ -6818,6 +7363,7 @@
     frame.style.top = pct(rect[1]);
     frame.style.width = pct(rect[2] - rect[0]);
     frame.style.height = pct(rect[3] - rect[1]);
+    cropMasks(rect);  /* TELA-RAPIDA */
     const shown = String(Math.round(crop.angle * 10) / 10);
     byId("crop-img").style.transform = "rotate(" + shown + "deg)";
     byId("crop-angle").value = shown;
@@ -6854,6 +7400,32 @@
     canvas.style.width = width.toFixed(2) + "px";
     canvas.style.height = height.toFixed(2) + "px";
   }
+
+  /* TELA-RAPIDA-BEGIN: the outside of the frame is darkened by four plain boxes around it
+     (a 9999 px shadow made the browser paint the whole screen at every move). Each box goes
+     300% past the photo; the stage cuts what is beyond. */
+  const CROP_MASK_REACH = 300;
+
+  function cropMasks(rect) {
+    const pc = function (v) { return v.toFixed(3) + "%"; };
+    const l = rect[0] * 100;
+    const t = rect[1] * 100;
+    const r = rect[2] * 100;
+    const b = rect[3] * 100;
+    const far = CROP_MASK_REACH;
+    const place = function (id, left, top, width, height) {
+      const s = byId(id).style;
+      s.left = pc(left);
+      s.top = pc(top);
+      s.width = pc(width);
+      s.height = pc(height);
+    };
+    place("crop-mask-top", -far, -far, 100 + 2 * far, far + t);
+    place("crop-mask-bottom", -far, b, 100 + 2 * far, far + 100 - b);
+    place("crop-mask-left", -far, t, far + l, b - t);
+    place("crop-mask-right", r, t, far + 100 - r, b - t);
+  }
+  /* TELA-RAPIDA-END */
 
   function cropNote(message) {
     byId("crop-auto-note").textContent = message || "";
@@ -8114,12 +8686,23 @@
   }
   /* UPDATE-UI-END */
 
+  /* PRESENCA-BEGIN: a sign of life every 30 s for as long as the page is open. When Edge hands
+     the window to another of its processes the program cannot see it close; it leaves only
+     after this goes quiet. */
+  if (authKey) {
+    setInterval(function () {
+      requestServer("/api/presenca", "GET").catch(function () { /* the next one tries again */ });
+    }, 30000);
+  }
+  /* PRESENCA-END */
+
   /* Resume most recent persisted session if available */
   (async function initResume() {
     if (!authKey) {
       return;
     }
     refreshQueue();
+    openJobResume();  /* TELA-RAPIDA: a folder still opening shows its bar again */
     try {
       const latest = await requestServer("/api/sessions/latest", "GET");
       if (latest && latest.session_id) {

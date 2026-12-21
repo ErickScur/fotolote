@@ -90,3 +90,77 @@ def test_nothing_runnable_raises_picker_unavailable():
 def test_tkinter_missing_is_unavailable_not_cancel():
     with pytest.raises(folderpicker.PickerUnavailable):
         folderpicker.pick_folder(platform="linux", run=fake_run("", returncode=3))
+
+
+# SEM-CONSOLE-BEGIN
+NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW
+
+
+def test_windows_chooser_never_opens_a_terminal_window(tmp_path):
+    """The installed program has no console: PowerShell would get a new terminal window
+    of its own, open behind the chooser, unless it is started without one."""
+    calls = []
+    folderpicker.pick_folder(platform="win32", run=fake_run(str(tmp_path), record=calls))
+    _, kwargs = calls[0]
+    assert kwargs.get("creationflags", 0) & NO_WINDOW
+
+
+def test_windows_chooser_is_the_modern_one_with_the_old_one_as_fallback():
+    script = folderpicker.WINDOWS_SCRIPT
+    assert "IFileOpenDialog" in script and "0x20" in script  # folders, Explorer-style dialog
+    assert "catch" in script and "FolderBrowserDialog" in script  # if it cannot be built
+    assert "'" not in folderpicker.MODERN_DIALOG_CS  # it travels inside a quoted string
+
+
+def test_windows_chooser_opens_on_top_of_the_program_window(tmp_path):
+    """The window in front when she clicked is the program: the chooser hangs from it."""
+    calls, released = [], []
+    folderpicker.pick_folder(
+        platform="win32",
+        run=fake_run(str(tmp_path), record=calls),
+        owner=lambda: 4242,
+        release=released.append,
+    )
+    assert calls[0][1]["env"]["FOTOLOTE_DONO"] == "4242"
+    assert released == [4242]
+
+
+def test_the_program_window_is_never_left_locked(tmp_path):
+    """A chooser stuck past the limit is killed: the program window it held is given back."""
+    released = []
+
+    def stuck(args, **kwargs):
+        raise subprocess.TimeoutExpired(args, 1)
+
+    out = folderpicker.pick_folder(
+        platform="win32", run=stuck, owner=lambda: 77, release=released.append
+    )
+    assert out is None and released == [77]
+
+
+def test_without_a_window_in_front_the_chooser_still_opens(tmp_path):
+    calls, released = [], []
+    folderpicker.pick_folder(
+        platform="win32",
+        run=fake_run(str(tmp_path), record=calls),
+        owner=lambda: 0,
+        release=released.append,
+    )
+    assert calls[0][1]["env"]["FOTOLOTE_DONO"] == "0" and released == []
+
+
+def test_other_platforms_ask_for_no_window_flag(tmp_path):
+    calls = []
+    folderpicker.pick_folder(platform="darwin", run=fake_run(str(tmp_path), record=calls))
+    assert "creationflags" not in calls[0][1]
+
+
+# SEM-CONSOLE-END
+
+
+def test_window_helpers_are_harmless_where_windows_is_missing(monkeypatch):
+    import ctypes
+
+    monkeypatch.delattr(ctypes, "windll", raising=False)
+    assert folderpicker._foreground_window() == 0
+    folderpicker._give_back(123)  # nothing to do, no error

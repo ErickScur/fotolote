@@ -213,7 +213,7 @@ def test_end_to_end_http_review_workflow(running_server):
         f"{base}/api/sessions",
         method="POST",
         token=tok,
-        payload={"source_dir": str(source)},
+        payload={"source_dir": str(source), "esperar": True},
     )
     assert code in {200, 201}
     created = json.loads(body)
@@ -412,8 +412,14 @@ def test_web_security_headers_cookie_invalid_inputs_and_cli_errors(running_serve
     assert empty_latest_code == 200
     assert json.loads(empty_latest_body) == {"session_id": None}
 
-    fav_code, _, _ = request(f"{base}/favicon.ico")
-    assert fav_code == 204
+    # The window and the taskbar show the program icon, not a blank one (no token needed).
+    fav_code, fav_type, fav_body = request(f"{base}/favicon.ico")
+    assert fav_code == 200 and fav_type == "image/x-icon"
+    assert fav_body == (web.STATIC_DIR / "icone.ico").read_bytes()
+    assert fav_body == (Path(__file__).parent.parent / "packaging" / "fotolote.ico").read_bytes()
+    assert '<link rel="icon" href="/favicon.ico"' in (web.STATIC_DIR / "index.html").read_text(
+        encoding="utf-8"
+    )
 
     # CLI failure on invalid port prints generic error without leaking paths
     rc = web.main(
@@ -432,7 +438,7 @@ def test_draft_preview_endpoint_renders_without_mutating_sqlite_state(running_se
         f"{base}/api/sessions",
         method="POST",
         token=tok,
-        payload={"source_dir": str(source)},
+        payload={"source_dir": str(source), "esperar": True},
     )
     assert code in {200, 201}
     created = json.loads(body)
@@ -483,7 +489,7 @@ def test_non_adjacent_cross_camera_merge_and_error_hygiene(running_server, capsy
         f"{base}/api/sessions",
         method="POST",
         token=tok,
-        payload={"source_dir": str(source)},
+        payload={"source_dir": str(source), "esperar": True},
     )
     assert code == 201
     st = json.loads(body)
@@ -731,7 +737,9 @@ def call(server, path, method="GET", payload=None):
 
 def open_approved(server, tmp_path, approve=True):
     source = build_folder(tmp_path)
-    code, state = call(server, "/api/sessions", "POST", {"source_dir": str(source)})
+    code, state = call(
+        server, "/api/sessions", "POST", {"source_dir": str(source), "esperar": True}
+    )
     assert code == 201
     sid = state["session_id"]
     if approve:
@@ -1463,7 +1471,7 @@ def test_export_status_never_returns_a_job_from_another_session(make_server, tmp
     other = tmp_path / "outras_fotos"
     other.mkdir()
     make_photo(other / "X_00.jpg", "NIKON D750", "2026:07:02 10:00:00")
-    code, state = call(server, "/api/sessions", "POST", {"source_dir": str(other)})
+    code, state = call(server, "/api/sessions", "POST", {"source_dir": str(other), "esperar": True})
     assert code == 201 and state["session_id"] != first
     second = state["session_id"]
     status = call(server, f"/api/sessions/{second}/export")[1]
@@ -1639,7 +1647,10 @@ def _open_presets_session(server, tmp_path):
     base, tok = server.base_url, server.token
     source = build_folder(tmp_path)
     _, _, body = request(
-        f"{base}/api/sessions", method="POST", token=tok, payload={"source_dir": str(source)}
+        f"{base}/api/sessions",
+        method="POST",
+        token=tok,
+        payload={"source_dir": str(source), "esperar": True},
     )
     state = json.loads(body)
     return base, tok, state["session_id"], state, source
@@ -2106,7 +2117,9 @@ def open_named(server, tmp_path, name, photos=3, approve=True):
             f"2026:07:01 10:0{idx}:00",
             rgb=(110 + idx, 105, 100),
         )
-    code, state = call(server, "/api/sessions", "POST", {"source_dir": str(source)})
+    code, state = call(
+        server, "/api/sessions", "POST", {"source_dir": str(source), "esperar": True}
+    )
     assert code == 201
     sid = state["session_id"]
     if approve:
@@ -2682,7 +2695,9 @@ def open_tilted_session(server, tmp_path, template):
 
     source = tmp_path / "fotos"
     shutil.copytree(template, source)
-    code, state = call(server, "/api/sessions", "POST", {"source_dir": str(source)})
+    code, state = call(
+        server, "/api/sessions", "POST", {"source_dir": str(source), "esperar": True}
+    )
     assert code == 201
     ids = {p["filename"]: p["id"] for p in state["photos"]}
     gid = next(g["id"] for g in state["groups"] if ids["A_safe.jpg"] in g["member_ids"])
@@ -2927,7 +2942,10 @@ def _open_scene_session(server, tmp_path):
         _scene_photo(source / f"S_{i}.jpg", f"2026:07:01 10:0{i}:00", k)
     base, tok = server.base_url, server.token
     code, _, body = request(
-        f"{base}/api/sessions", method="POST", token=tok, payload={"source_dir": str(source)}
+        f"{base}/api/sessions",
+        method="POST",
+        token=tok,
+        payload={"source_dir": str(source), "esperar": True},
     )
     assert code in {200, 201}
     sid = json.loads(body)["session_id"]
@@ -3060,7 +3078,9 @@ def open_burst_folder(server, tmp_path):
     for i in range(3):
         make_burst_photo(source / f"R2_{i}.jpg", f"2026:06:15 10:05:0{i}", seed=3, shift=i)
     make_burst_photo(source / "SOLO.jpg", "2026:06:15 10:10:00", seed=4)
-    code, state = call(server, "/api/sessions", "POST", {"source_dir": str(source)})
+    code, state = call(
+        server, "/api/sessions", "POST", {"source_dir": str(source), "esperar": True}
+    )
     assert code == 201
     return state["session_id"], source
 
@@ -3241,6 +3261,9 @@ def test_f11_build_while_calculating_is_refused_and_olhos_is_ignored(
 
     server = make_server()
     sid, _ = open_burst_folder(server, tmp_path)
+    from fotolote import session as session_module
+
+    session_module._THUMBS.clear()  # as after a restart: the search has to read the files
     monkeypatch.setattr(features, "linear_thumbnail", slow)
     code, started = call(server, f"/api/sessions/{sid}/stacks/build", "POST", {})
     assert code == 202 and started["estado"] == "calculando"
@@ -3278,7 +3301,7 @@ def test_f11_zero_stacks_text(make_server, tmp_path):
     source.mkdir()
     for i in range(3):
         make_burst_photo(source / f"S{i}.jpg", f"2026:06:15 1{i}:00:00", seed=10 + i)
-    _, state = call(server, "/api/sessions", "POST", {"source_dir": str(source)})
+    _, state = call(server, "/api/sessions", "POST", {"source_dir": str(source), "esperar": True})
     sid = state["session_id"]
     call(server, f"/api/sessions/{sid}/stacks/build", "POST", {})
     body = wait_stacks(server, sid, "pronta")
@@ -3298,7 +3321,12 @@ def test_f11_server_close_stops_the_manager_before_closing_sessions(tmp_path):
     server.stacks.shutdown = spy
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    _, state = call(server, "/api/sessions", "POST", {"source_dir": str(build_folder(tmp_path))})
+    _, state = call(
+        server,
+        "/api/sessions",
+        "POST",
+        {"source_dir": str(build_folder(tmp_path)), "esperar": True},
+    )
     rev = server.get_session(state["session_id"])
     real_close = rev.close
     rev.close = lambda: (order.append("sessao"), real_close())[1]
@@ -3343,7 +3371,10 @@ def test_f22_redo_automatic_route_changes_untouched_photos_and_undoes(
     with monkeypatch.context() as patch:
         patch.setattr(tone, "propose", old_rule)
         _, state = call(
-            server, "/api/sessions", "POST", {"source_dir": str(build_folder(tmp_path))}
+            server,
+            "/api/sessions",
+            "POST",
+            {"source_dir": str(build_folder(tmp_path)), "esperar": True},
         )
     sid = state["session_id"]
     readable = [p for p in state["photos"] if p["readable"]]
@@ -3380,7 +3411,7 @@ def test_f22_redo_automatic_route_errors_are_plain(make_server, tmp_path):
     code, body = call(server, "/api/sessions/nao_existe_1/redo-automatic", "POST", {})
     assert code in (400, 404) and "erro" in body and "Traceback" not in json.dumps(body)
     source = build_folder(tmp_path)
-    _, state = call(server, "/api/sessions", "POST", {"source_dir": str(source)})
+    _, state = call(server, "/api/sessions", "POST", {"source_dir": str(source), "esperar": True})
     source.rename(tmp_path / "outro_lugar")
     code, body = call(server, f"/api/sessions/{state['session_id']}/redo-automatic", "POST", {})
     assert code == 400
@@ -3454,7 +3485,9 @@ def l05(make_server, tmp_path):
         )
     (source / "QUEBRADA.jpg").write_bytes(b"isto nao e uma foto")
     server = make_server(detector=L05Detector())
-    code, state = call(server, "/api/sessions", "POST", {"source_dir": str(source)})
+    code, state = call(
+        server, "/api/sessions", "POST", {"source_dir": str(source), "esperar": True}
+    )
     assert code == 201
     sid = state["session_id"]
     for group in state["groups"]:
@@ -4038,7 +4071,9 @@ def test_f22_repair_hard_light_alert_reaches_the_screen_and_survives_redo(make_s
     pixels[52:68, 70:90] = 80  # a small lit subject on a black stage
     Image.fromarray(pixels, "RGB").save(source / "P_00.jpg", "JPEG", exif=exif, quality=94)
     server = make_server()
-    code, state = call(server, "/api/sessions", "POST", {"source_dir": str(source)})
+    code, state = call(
+        server, "/api/sessions", "POST", {"source_dir": str(source), "esperar": True}
+    )
     assert code in (200, 201)
     sid = state["session_id"]
     photos = {p["filename"]: p for p in state["photos"]}
@@ -4381,7 +4416,7 @@ def _open_big(server, tmp_path):
         f"{server.base_url}/api/sessions",
         method="POST",
         token=server.token,
-        payload={"source_dir": str(_big_folder(tmp_path))},
+        payload={"source_dir": str(_big_folder(tmp_path)), "esperar": True},
     )
     assert code in {200, 201}
     created = json.loads(body)
@@ -4493,3 +4528,401 @@ def test_f26_routes_left_out_and_follow_group_with_undo(make_server, tmp_path):
         400,
         404,
     )
+
+
+# SERVIDOR-RAPIDO-BEGIN: opening in the background (C4) and previews off the server lock (C5)
+OPEN_JOB_KEYS = {
+    "trabalho",
+    "estado",
+    "texto",
+    "feitas",
+    "total",
+    "fracao",
+    "segundos_passados",
+    "segundos_restantes",
+    "foto_atual",
+    "session_id",
+    "erro",
+}
+
+
+class SlowOpen:
+    """Stand-in for `session.create_session`: reports progress, then waits for the test.
+
+    Called without `progress` (the `esperar` path) it is the real function at once.
+    """
+
+    def __init__(self, real):
+        self.real = real
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.fail = None
+        self.steps = [("procurando", 0, 0, None), ("lendo", 3, 10, "A_03.jpg")]
+        self.cancel = None
+        self.calls = 0
+
+    def __call__(self, db_path, source_dir, *, detector=None, progress=None, cancel=None, **kw):
+        from fotolote import session as fl_session
+
+        if progress is None:
+            return self.real(db_path, source_dir, detector=detector, **kw)
+        self.calls += 1
+        self.cancel = cancel
+        for step in self.steps:
+            progress(*step)
+        self.entered.set()
+        deadline = time.monotonic() + 20
+        while not self.release.wait(0.02):
+            if cancel is not None and cancel.is_set():
+                raise fl_session.OpenCancelled
+            assert time.monotonic() < deadline, "abertura falsa nunca liberada"
+        if self.fail is not None:
+            raise self.fail
+        return self.real(db_path, source_dir, detector=detector)
+
+
+@pytest.fixture
+def slow_open(monkeypatch):
+    from fotolote import session as fl_session
+
+    fake = SlowOpen(fl_session.create_session)
+    monkeypatch.setattr(fl_session, "create_session", fake)
+    yield fake
+    fake.release.set()
+
+
+def two_photo_folder(tmp_path, name="outra_pasta"):
+    folder = tmp_path / name
+    folder.mkdir()
+    make_photo(folder / "A_00.jpg", "NIKON D750", "2026:07:02 10:00:00")
+    make_photo(folder / "A_01.jpg", "NIKON D750", "2026:07:02 10:00:05")
+    return folder
+
+
+def wait_job(server, job, *states):
+    def check():
+        code, body = call(server, f"/api/open-jobs/{job}")
+        assert code == 200
+        return body if body["estado"] in states else None
+
+    return wait_for(check)
+
+
+def test_open_job_runs_outside_the_server_lock_and_reports_progress(
+    make_server, tmp_path, slow_open
+):
+    server = make_server()
+    sid, _ = open_approved(server, tmp_path, approve=False)
+    pid = next(p for p in call(server, f"/api/sessions/{sid}")[1]["photos"] if p["readable"])["id"]
+    folder = two_photo_folder(tmp_path)
+    code, body = call(server, "/api/sessions", "POST", {"source_dir": str(folder)})
+    assert code == 202 and set(body) == OPEN_JOB_KEYS and body["trabalho"]
+    job = body["trabalho"]
+    assert slow_open.entered.wait(10)
+    # the open session keeps answering while the other folder is being read
+    began = time.monotonic()
+    assert call(server, f"/api/sessions/{sid}")[0] == 200
+    assert call(server, "/api/sessions/latest")[1]["session_id"] == sid
+    code, _, _ = request(
+        f"{server.base_url}/api/sessions/{sid}/preview/{pid}?variant=before", token=server.token
+    )
+    assert code == 200 and time.monotonic() - began < 5
+    code, now = call(server, "/api/open-jobs/atual")
+    assert code == 200 and now["trabalho"] == job and now["estado"] == "lendo"
+    assert now["texto"] == "Lendo as fotos: 3 de 10"
+    assert (now["feitas"], now["total"], now["foto_atual"]) == (3, 10, "A_03.jpg")
+    assert now["fracao"] == pytest.approx(0.02 + 0.55 * 0.3, abs=1e-3)
+    assert now["segundos_restantes"] is None and now["session_id"] is None and now["erro"] is None
+    assert isinstance(now["segundos_passados"], int)
+    code, busy = call(server, "/api/sessions", "POST", {"source_dir": str(folder)})
+    assert code == 409 and busy == {"erro": "Já estou abrindo uma pasta. Aguarde terminar."}
+    slow_open.release.set()
+    done = wait_job(server, job, "concluido")
+    new_sid = done["session_id"]
+    assert new_sid and new_sid != sid and done["erro"] is None
+    photos = call(server, f"/api/sessions/{new_sid}")[1]["photos"]
+    assert done["texto"] == f"Pronto! {len(photos)} fotos abertas." and len(photos) == 2
+    assert done["fracao"] == 1.0 and done["segundos_restantes"] == 0
+    assert call(server, "/api/sessions/latest")[1]["session_id"] == new_sid
+    assert call(server, "/api/open-jobs/atual")[1]["trabalho"] == job
+    assert slow_open.calls == 1
+
+
+def test_open_job_cancel_stops_without_a_session(make_server, tmp_path, slow_open):
+    server = make_server()
+    db_path = tmp_path / "local_db" / "revisao.sqlite"
+    code, body = call(
+        server, "/api/sessions", "POST", {"source_dir": str(two_photo_folder(tmp_path))}
+    )
+    assert code == 202
+    job = body["trabalho"]
+    assert slow_open.entered.wait(10)
+    code, stopping = call(server, f"/api/open-jobs/{job}/cancel", "POST", {})
+    assert code == 200 and stopping["estado"] == "parando" and stopping["texto"] == "Parando…"
+    stopped = wait_job(server, job, "parado")
+    assert stopped["texto"] == "Abertura cancelada. Nenhuma foto foi alterada."
+    assert stopped["session_id"] is None and stopped["segundos_restantes"] is None
+    assert call(server, "/api/sessions/latest")[1] == {"session_id": None}
+    if db_path.exists():
+        with sqlite3.connect(db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+    # cancelling again changes nothing; a new opening is accepted at once
+    assert call(server, f"/api/open-jobs/{job}/cancel", "POST", {})[1]["estado"] == "parado"
+    slow_open.release.set()
+    code, body = call(
+        server, "/api/sessions", "POST", {"source_dir": str(two_photo_folder(tmp_path, "b"))}
+    )
+    assert code == 202
+    assert wait_job(server, body["trabalho"], "concluido")["session_id"]
+
+
+def test_open_job_failure_is_plain_and_logs_only_the_error_name(
+    make_server, tmp_path, slow_open, monkeypatch
+):
+    events = []
+    monkeypatch.setattr(web.applog, "log_event", lambda name, **f: events.append((name, f)))
+    server = make_server()
+    folder = two_photo_folder(tmp_path)
+    slow_open.fail = RuntimeError(f"quebrou em {folder / 'A_00.jpg'}")
+    slow_open.release.set()
+    code, body = call(server, "/api/sessions", "POST", {"source_dir": str(folder)})
+    assert code == 202
+    failed = wait_job(server, body["trabalho"], "falhou")
+    assert failed["erro"] and failed["texto"] == failed["erro"]
+    text = json.dumps(failed, ensure_ascii=False)
+    assert str(tmp_path) not in text and "A_00" not in text and "Traceback" not in text
+    assert failed["session_id"] is None
+    assert events == [("abertura_falhou", {"erro": "RuntimeError"})]
+    slow_open.fail = None
+    code, body = call(server, "/api/sessions", "POST", {"source_dir": str(folder)})
+    assert code == 202  # a failed opening never keeps the next one out
+
+
+def test_open_refusals_stay_immediate_and_job_routes_need_the_token(make_server, tmp_path):
+    server = make_server()
+    assert call(server, "/api/open-jobs/atual") == (200, {"trabalho": None})
+    a_file = tmp_path / "solta.jpg"
+    make_photo(a_file, "NIKON D750", "2026:07:02 10:00:00")
+    for bad in (str(tmp_path / "nao_existe"), str(a_file), "  "):
+        code, body = call(server, "/api/sessions", "POST", {"source_dir": bad})
+        assert code == 400 and body["erro"] and str(tmp_path) not in body["erro"]
+    assert call(server, "/api/open-jobs/atual") == (200, {"trabalho": None})
+    assert call(server, "/api/open-jobs/a_nao_existe")[0] == 404
+    assert call(server, "/api/open-jobs/a_nao_existe/cancel", "POST", {})[0] == 404
+    base = server.base_url
+    assert request(f"{base}/api/open-jobs/atual")[0] == 403
+    assert request(f"{base}/api/open-jobs/atual", token="errado")[0] == 403
+    assert request(f"{base}/api/open-jobs/x/cancel", method="POST", payload={})[0] == 403
+
+
+def test_open_job_estimate_waits_for_fifteen_seconds_and_ten_photos():
+    job = web.OpenJob("a_1", started=100.0)
+    view = job.view(100.0)
+    assert set(view) == OPEN_JOB_KEYS
+    assert view["estado"] == "procurando" and view["texto"] == "Procurando as fotos na pasta…"
+    assert view["fracao"] == 0.0 and view["segundos_restantes"] is None
+    job.progress("lendo", 5, 100, "C:\\pasta\\X.jpg")
+    view = job.view(130.0)
+    assert view["foto_atual"] == "X.jpg" and view["segundos_passados"] == 30
+    assert view["segundos_restantes"] is None  # only 5 photos
+    job.progress("lendo", 20, 100, "Y.jpg")
+    assert job.view(110.0)["segundos_restantes"] is None  # only 10 seconds
+    view = job.view(120.0)
+    assert view["fracao"] == pytest.approx(0.13)
+    assert view["segundos_restantes"] == round(20 * 0.87 / 0.13)
+    job.progress("separando", 1, 2, None)
+    view = job.view(121.0)
+    assert view["texto"] == "Separando por luz parecida…" and view["foto_atual"] is None
+    assert view["fracao"] == pytest.approx(0.61)
+    job.progress("editando", 200, 318, "Z.jpg")
+    view = job.view(122.0)
+    assert view["texto"] == "Editando: 200 de 318"
+    assert view["fracao"] == pytest.approx(0.65 + 0.35 * 200 / 318, abs=1e-4)
+    assert view["segundos_restantes"] is not None
+    job.progress("outra coisa", 1, 1, None)
+    job.progress("editando", "x", None, 5)
+    assert job.view(122.0)["texto"] == "Editando: 200 de 318"
+    one = web.OpenJob("a_2", started=0.0)
+    one.finish("concluido", 3.0, session_id="s_1", photos=1)
+    assert one.view(9.0)["texto"] == "Pronto! 1 foto aberta."
+    assert one.view(9.0)["segundos_passados"] == 3
+
+
+def test_server_close_stops_an_opening_in_progress(tmp_path, slow_open):
+    server = web.create_server(
+        tmp_path / "local_db" / "revisao.sqlite", tmp_path / "local_cache", port=0
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    code, body = call(
+        server, "/api/sessions", "POST", {"source_dir": str(two_photo_folder(tmp_path))}
+    )
+    assert code == 202 and slow_open.entered.wait(10)
+    began = time.monotonic()
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=5)
+    assert slow_open.cancel.is_set() and time.monotonic() - began < 5
+    assert server.open_jobs.status(body["trabalho"])["estado"] == "parado"
+
+
+def test_before_and_after_previews_are_made_side_by_side(running_server, monkeypatch):
+    server, tmp_path = running_server
+    sid, pid = _open_big(server, tmp_path)
+    together = threading.Barrier(2, timeout=8)
+    calls = []
+    real = server.cache.read_preview
+
+    def both(*args, **kwargs):
+        calls.append(kwargs.get("variant"))
+        together.wait()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(server.cache, "read_preview", both)
+    url = f"{server.base_url}/api/sessions/{sid}/preview/{pid}"
+    answers = {}
+
+    def ask(variant):
+        answers[variant] = request(f"{url}?variant={variant}", token=server.token)
+
+    workers = [threading.Thread(target=ask, args=(v,)) for v in ("before", "after")]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(20)
+    assert sorted(calls) == ["after", "before"]
+    assert answers["before"][0] == answers["after"][0] == 200
+
+
+def test_only_the_newest_draft_of_a_photo_is_drawn(running_server, monkeypatch):
+    server, tmp_path = running_server
+    sid, pid = _open_big(server, tmp_path)
+    other = next(
+        p["id"] for p in call(server, f"/api/sessions/{sid}")[1]["photos"] if p["id"] != pid
+    )
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+    real = server.cache.read_preview
+
+    def gated(*args, **kwargs):
+        calls.append(kwargs["controls"]["exposure_ev"])
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(15)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(server.cache, "read_preview", gated)
+    base = f"{server.base_url}/api/sessions/{sid}/preview"
+    answers = {}
+
+    def draft(number, ev, photo=pid):
+        body = {"controls": {"exposure_ev": ev}, "ultimo_vale": True}
+        answers[number] = request(f"{base}/{photo}", "POST", server.token, body)
+
+    first = threading.Thread(target=draft, args=(1, 0.1))
+    first.start()
+    assert entered.wait(10)
+    late = []
+    for number, ev in ((2, 0.2), (3, 0.3)):
+        late.append(threading.Thread(target=draft, args=(number, ev)))
+        late[-1].start()
+        wait_for(lambda n=number: server.drafts.latest((sid, pid)) == n)
+    began = time.monotonic()  # another photo and the session answer meanwhile
+    draft(4, 0.5, other)
+    assert answers[4][0] == 200 and call(server, f"/api/sessions/{sid}")[0] == 200
+    assert time.monotonic() - began < 5
+    release.set()
+    for worker in (first, *late):
+        worker.join(20)
+    assert answers[1][0] == answers[3][0] == 200
+    assert answers[2][0] == 409
+    assert json.loads(answers[2][2]) == {"erro": "Prévia substituída."}
+    assert calls == [0.1, 0.5, 0.3]  # the replaced draft was never drawn
+
+
+# REPARO-RASCUNHO-BEGIN
+def test_a_preview_that_is_not_a_slider_draft_is_never_replaced(running_server, monkeypatch):
+    """The crop picture and the preview of an alert fix ask with the same route: each one is
+    drawn, even when slider drafts of the same photo are waiting."""
+    server, tmp_path = running_server
+    sid, pid = _open_big(server, tmp_path)
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+    real = server.cache.read_preview
+
+    def gated(*args, **kwargs):
+        calls.append(kwargs["controls"]["exposure_ev"])
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(15)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(server.cache, "read_preview", gated)
+    url = f"{server.base_url}/api/sessions/{sid}/preview/{pid}"
+    answers = {}
+
+    def ask(number, ev, latest):
+        body = {"controls": {"exposure_ev": ev}}
+        if latest:
+            body["ultimo_vale"] = True
+        answers[number] = request(url, "POST", server.token, body)
+
+    first = threading.Thread(target=ask, args=(1, 0.1, True))
+    first.start()
+    assert entered.wait(10)
+    crop = threading.Thread(target=ask, args=(2, 0.2, False))
+    crop.start()
+    wait_for(lambda: len(calls) == 2)  # drawn at once: it waits for no slider draft
+    newer = threading.Thread(target=ask, args=(3, 0.3, True))
+    newer.start()
+    wait_for(lambda: server.drafts.latest((sid, pid)) == 2)
+    release.set()
+    for worker in (first, crop, newer):
+        worker.join(20)
+    assert answers[1][0] == answers[2][0] == answers[3][0] == 200
+    assert sorted(calls) == [0.1, 0.2, 0.3]
+
+
+# REPARO-RASCUNHO-END
+
+
+# SERVIDOR-RAPIDO-END
+
+
+# CORPO-RECUSADO-BEGIN
+@pytest.mark.parametrize("token", [None, "errado" * 4])
+def test_a_refused_post_reads_its_body_so_the_answer_always_arrives(make_server, token):
+    """A refused request with a body gets its 403. If the body is left unread, Windows may
+    drop the connection before the answer reaches the screen (WinError 10053)."""
+    server = make_server()
+    body = json.dumps({"pasta": "x" * 900_000}).encode()
+    for _ in range(5):
+        req = urllib.request.Request(
+            server.base_url + "/api/cache/clear",
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                **({"X-Fotolote-Token": token} if token else {}),
+            },
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(req, timeout=10)
+        assert err.value.code == 403
+        assert json.loads(err.value.read()) == {"erro": "Acesso local não autorizado."}
+
+
+# CORPO-RECUSADO-END
+
+
+# PRESENCA-BEGIN
+def test_the_page_heartbeat_marks_the_page_as_present(running_server):
+    server, _ = running_server
+    server.last_page_seen = 0.0
+    code, _, body = request(f"{server.base_url}/api/presenca", token=server.token)
+    assert code == 200 and json.loads(body) == {}
+    assert time.monotonic() - server.last_page_seen < 5
+    assert request(f"{server.base_url}/api/presenca")[0] == 403  # still needs the token
+
+
+# PRESENCA-END

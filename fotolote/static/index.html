@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="fotolote-chave" content="__CHAVE_SESSAO__">
   <title>Fotolote</title>
+  <link rel="icon" href="/favicon.ico" sizes="16x16 24x24 32x32 48x48 64x64 128x128 256x256">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
@@ -162,6 +163,21 @@
           </div>
           <p id="folder-pick-note" class="helper-text pick-note hidden" role="status"></p>
         </form>
+
+        <!-- TELA-RAPIDA-BEGIN: andamento da abertura da pasta -->
+        <div id="open-progress" class="open-progress hidden" role="region" aria-labelledby="open-progress-title">
+          <h2 id="open-progress-title">Abrindo a pasta</h2>
+          <p id="open-progress-text" class="export-progress-text" role="status" aria-live="polite"></p>
+          <div id="open-progress-bar" class="progress-bar" role="progressbar" aria-label="Andamento da abertura da pasta" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="open-progress-fill" class="progress-fill"></div>
+          </div>
+          <p id="open-progress-eta" class="open-progress-eta"></p>
+          <p id="open-progress-photo" class="helper-text open-progress-photo"></p>
+          <div class="export-actions">
+            <button type="button" id="btn-open-stop" class="btn btn-warn btn-large">Parar</button>
+          </div>
+        </div>
+        <!-- TELA-RAPIDA-END -->
 
         <div id="session-summary-box" class="summary-box hidden">
           <div class="summary-head">
@@ -372,7 +388,9 @@
             </div>
           </div>
 
-          <div id="step2-stage" class="compare-stage side-by-side">
+          <div id="step2-stage" class="compare-stage side-by-side" aria-busy="false">
+            <!-- TELA-RAPIDA: aparece só quando a foto demora mais de 250 ms -->
+            <p id="viewer-loading" class="viewer-loading hidden" role="status" aria-live="polite">Carregando a foto…</p>
             <figure id="pane-before" class="image-pane">
               <figcaption class="pane-tag">Original</figcaption>
               <div class="pan-viewport" data-pane="before">
@@ -392,6 +410,11 @@
             <div id="crop-stage" class="crop-stage hidden" aria-label="Cortar e girar a foto">
               <div id="crop-canvas" class="crop-canvas">
                 <img id="crop-img" class="crop-img" alt="Foto inteira para cortar e girar" draggable="false">
+                <!-- TELA-RAPIDA: quatro máscaras escurecem o que fica fora da moldura -->
+                <div id="crop-mask-top" class="crop-mask" aria-hidden="true"></div>
+                <div id="crop-mask-bottom" class="crop-mask" aria-hidden="true"></div>
+                <div id="crop-mask-left" class="crop-mask" aria-hidden="true"></div>
+                <div id="crop-mask-right" class="crop-mask" aria-hidden="true"></div>
                 <div id="crop-frame" class="crop-frame" aria-hidden="true">
                   <span class="crop-handle crop-h-nw"></span><span class="crop-handle crop-h-n"></span><span class="crop-handle crop-h-ne"></span>
                   <span class="crop-handle crop-h-w"></span><span class="crop-handle crop-h-e"></span>

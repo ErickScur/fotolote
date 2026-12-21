@@ -54,6 +54,33 @@ def test_gray_119_is_linear_018(tmp_path):
     assert m["scene_ev"] is None
 
 
+# LEITURA-UNICA-BEGIN
+def test_thumbnail_from_bytes_already_read_equals_thumbnail_from_path(tmp_path):
+    """Opening reads each file once: the same bytes give the hash and the thumbnail."""
+    import io
+
+    path = write(tmp_path / "a.jpg", solid(119, (48, 64)), orientation=6)
+    from_path = linear_thumbnail(path, "jpeg")
+    from_bytes = linear_thumbnail(io.BytesIO(path.read_bytes()), "jpeg")
+    assert np.array_equal(from_path, from_bytes)
+
+
+def test_nef_thumbnail_from_bytes_hands_the_stream_to_rawpy(monkeypatch):
+    import io
+
+    raw = MagicMock()
+    raw.__enter__.return_value = raw
+    raw.postprocess.return_value = np.full((300, 200, 3), 32768, dtype=np.uint16)
+    imread = MagicMock(return_value=raw)
+    monkeypatch.setattr("fotolote.features.rawpy.imread", imread)
+    stream = io.BytesIO(b"synthetic")
+    assert linear_thumbnail(stream, "nef", size=64).shape[2] == 3
+    assert imread.call_args.args[0] is stream
+
+
+# LEITURA-UNICA-END
+
+
 def test_thumbnail_limits_size_and_applies_orientation_once(tmp_path):
     path = write(tmp_path / "a.jpg", solid(119, (48, 64)), orientation=6)
     assert linear_thumbnail(path, "jpeg").shape == (64, 48, 3)
@@ -309,3 +336,86 @@ def test_f22_repair_frame_stats_ignore_non_finite_pixels():
         json.dumps(stats, allow_nan=False)
         assert stats["subject"] == clean["subject"]
         assert stats["q50"] == pytest.approx(clean["q50"], abs=0.01)
+
+
+# E1-IMAGEM-BEGIN
+def _old_shrink(pixels, size):
+    step = math.ceil(max(pixels.shape[:2]) / size)
+    if step < 2:
+        return pixels
+    h, w = (n // step * step for n in pixels.shape[:2])
+    return pixels[:h, :w].reshape(h // step, step, w // step, step, 3).mean(axis=(1, 3))
+
+
+def _spy_draft(monkeypatch):
+    from PIL.JpegImagePlugin import JpegImageFile
+
+    sizes, real = [], JpegImageFile.draft
+
+    def spy(self, mode, size, *args, **kwargs):
+        result = real(self, mode, size, *args, **kwargs)
+        sizes.append(self.size)
+        return result
+
+    monkeypatch.setattr(JpegImageFile, "draft", spy)
+    return sizes
+
+
+def noisy(shape, seed=5):
+    rng = np.random.default_rng(seed)
+    base = np.linspace(20, 230, shape[1])[None, :, None] + rng.normal(0, 25, (*shape, 3))
+    return np.clip(base, 0, 255).astype(np.uint8)
+
+
+def test_e1_eight_bit_table_is_exactly_decode_for_every_value():
+    every = np.arange(256, dtype=np.uint8).reshape(16, 16, 1).repeat(3, axis=2)
+    for sample in (every, noisy((37, 53))):
+        expected = features.decode(sample.astype(np.float32) / 255).astype(np.float32)
+        got = features.linearize8(sample)
+        assert got.dtype == np.float32 and got.shape == sample.shape
+        assert np.array_equal(got, expected)
+
+
+def test_e1_linear_reduction_of_an_8bit_image_is_decode_then_block_mean():
+    pixels = noisy((123, 181))
+    image = Image.fromarray(pixels)
+    linear = features.decode(pixels.astype(np.float32) / 255)
+    for size in (200, 181, 90, 60, 36):
+        expected = _old_shrink(linear, size)
+        got = features.linear_reduced(image, size)
+        assert got.dtype == np.float32 and got.shape == expected.shape
+        assert np.allclose(got, expected, atol=2e-6)
+
+
+def test_e1_shrink_keeps_the_shape_and_values_of_the_block_mean():
+    pixels = np.random.default_rng(2).random((101, 157, 3), dtype=np.float32)
+    for size in (16, 50, 78, 157, 400):
+        expected = _old_shrink(pixels, size)
+        got = features.shrink(pixels, size)
+        assert got.shape == expected.shape
+        assert np.allclose(got, expected, atol=1e-6)
+
+
+def test_e1_draft_box_follows_the_shape_of_the_photo():
+    assert features.draft_box((6000, 4000), 1024) == (1024, 683)
+    assert features.draft_box((4000, 6000), 1024) == (683, 1024)
+    assert features.draft_box((300, 300), 1024) == (1024, 1024)
+    for width, height, target in ((6000, 4000, 1024), (5568, 3712, 1024), (4000, 3000, 300)):
+        box = features.draft_box((width, height), target)
+        scale = min(width // box[0], height // box[1])
+        reduced = max(a for a in (1, 2, 4, 8) if a <= scale)
+        assert max(-(-width // reduced), -(-height // reduced)) >= target
+
+
+def test_e1_thumbnail_of_a_wide_photo_decodes_only_what_it_needs(tmp_path, monkeypatch):
+    path = write(tmp_path / "a.jpg", noisy((1600, 2400)), quality=90)
+    sizes = _spy_draft(monkeypatch)
+    thumb = linear_thumbnail(path, "jpeg", size=64)
+    assert sizes == [(300, 200)]  # a square box stopped at 600x400
+    assert thumb.shape == (40, 60, 3) and thumb.dtype == np.float32
+    reference = features.decode(np.asarray(Image.open(path), dtype=np.float32) / 255)
+    # the decoder's 1/8 scale averages this heavy noise in gamma: a little darker (D-P6)
+    assert np.abs(thumb.mean(axis=(0, 1)) - reference.mean(axis=(0, 1))).max() < 0.015
+
+
+# E1-IMAGEM-END

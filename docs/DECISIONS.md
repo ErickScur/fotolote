@@ -78,3 +78,15 @@
 - **D05** — geometria revisável aplicada na [F07](features/F07.md): giro e corte propostos, nunca aplicados sem ação da fotógrafa, lente desligada por falta de perfil inequívoco.
 - **D08** — fila recuperável ([F12](features/F12.md)) e várias saídas em uma passagem ([F13](features/F13.md)) entregues antes de cosmética.
 - **D11, D14 e D15** — lançador por duplo clique e pasta de dados por usuária na [F08](features/F08.md). Nada foi executado no Windows 11. Executável único ficou fora.
+
+## Desempenho no Windows · F28 · 20/12/2026
+
+| ID | Estado | Decisão e motivo | Quando rever |
+|---|---|---|---|
+| D20 | Aprovada | Par NEF+JPG com mesmo nome, modelo e data de captura é uma foto só mesmo quando o número de série do corpo falta nos dois arquivos; o arquivo usado é o JPG. Decisão da pessoa responsável em 20/12/2026, depois de ver 318 pares abertos como 636 fotos | Se aparecerem duas câmeras do mesmo modelo, sem número de série, com o mesmo nome de arquivo e o mesmo segundo de captura |
+| D-P1 | Aprovada | Paralelismo por threads, não processos: LibRaw, Pillow e numpy liberam o GIL e escalam como processos; criar processo custa 1,2–2 s no Windows | Se um passo novo segurar o GIL |
+| D-P2 | Aprovada | Cada arquivo é lido uma vez ao abrir a pasta: SHA-256, cabeçalho e miniatura saem do mesmo conteúdo. Dois leitores de disco (HD não ganha com mais), até seis trabalhadores de CPU | Se a pasta vier de SSD ou rede e o disco deixar de ser o gargalo |
+| D-P3 | Aprovada | NEF validado só pelo cabeçalho, sem desempacotar o sensor; JPG validado pela decodificação reduzida da miniatura | Se NEF truncado sem par aparecer em uso real |
+| D-P4 | Aprovada | O arquivo não usado do par não é lido nem tem SHA-256 na abertura (fica vazio) | Se o NEF passar a ser o arquivo preferido ou usado em alguma etapa |
+| D-P5 | Aceita com limite | Prévia e miniatura lembram o SHA-256 conferido por caminho, tamanho e data. Um original trocado por outro de mesmo tamanho e mesma data passa na prévia; a gravação confere o SHA-256 completo | Se a recusa imediata na tela for exigida para qualquer troca |
+| D-P6 | Aprovada | Miniatura linear com redução proporcional do JPEG, linearização por tabela e redução antes de linearizar. Diferença numérica pequena (até ~0,01 EV) aceita porque as medidas e propostas ficaram dentro das tolerâncias | Se a comparação visual com as finais reais apontar diferença |

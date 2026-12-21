@@ -12,6 +12,7 @@ import json
 import os
 import statistics
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -38,23 +39,27 @@ LABELS = {
 READ_ERRORS = (*groups.READ_ERRORS, KeyError, ImageCms.PyCMSError)
 
 
-def reduce(original, camera, size):
+def reduce(original, camera, size, draft=None):
     """Linear thumbnail. Large decodes are first cut by an integer factor on the encoded
-    8-bit values (to bound memory); the final reduction to `size` happens in linear light."""
+    8-bit values (to bound memory); the final reduction to `size` happens in linear light.
+
+    The decoder itself skips pixels while the long side stays at or above `draft` (default
+    twice `size`), with a box of the photo's own shape.
+    """
     if original.format not in {"JPEG", "MPO"}:
         raise ValueError("Formato inesperado")
     if original.width * original.height > MAX_PIXELS:
         raise ValueError("Dimensões fora do limite")
     original.seek(0)
-    original.draft("RGB", (size * 2, size * 2))
+    target = size * 2 if draft is None else draft  # E1-IMAGEM
+    original.draft("RGB", features.draft_box(original.size, target))  # E1-IMAGEM: real shape
     pixels, _ = convert(original, camera)
     pixels.info["exif"] = original.getexif().tobytes()
     pixels = ImageOps.exif_transpose(pixels)
     factor = max(pixels.size) // (2 * size)
     if factor >= 2:
         pixels = pixels.reduce(factor)
-    linear = features.decode(np.asarray(pixels.convert("RGB"), dtype=np.float32) / 255)
-    return features.shrink(linear, size).astype(np.float32)
+    return features.linear_reduced(pixels, size)  # E1-IMAGEM: table + block mean in linear
 
 
 def load_linear(path, kind, size):
@@ -77,10 +82,32 @@ def load_linear(path, kind, size):
         return reduce(original, True, size)
 
 
-def encode(linear):
+# E1-IMAGEM-BEGIN
+ENCODE_ROWS = 128  # a big picture is encoded in bands of rows side by side: same numbers
+ENCODE_MIN_PIXELS = 1_000_000
+_ENCODE_POOL = ThreadPoolExecutor(max_workers=max(1, min(4, os.cpu_count() or 1)))
+
+
+def _encode_band(linear, out):
     x = np.clip(np.asarray(linear, dtype=np.float32), 0, 1)
     srgb = np.where(x <= 0.0031308, 12.92 * x, 1.055 * x ** (1 / 2.4) - 0.055)
-    return Image.fromarray(np.rint(srgb * 255).astype(np.uint8), "RGB")
+    out[...] = np.rint(srgb * 255).astype(np.uint8)
+
+
+def encode(linear):
+    linear = np.asarray(linear)
+    out = np.empty(linear.shape, dtype=np.uint8)
+    rows = linear.shape[0]
+    if linear.size // max(linear.shape[-1], 1) < ENCODE_MIN_PIXELS or rows < 2 * ENCODE_ROWS:
+        _encode_band(linear, out)
+    else:  # numpy lets go of the interpreter in these loops: the bands run in parallel
+        bands = [slice(r, min(r + ENCODE_ROWS, rows)) for r in range(0, rows, ENCODE_ROWS)]
+        for done in [_ENCODE_POOL.submit(_encode_band, linear[b], out[b]) for b in bands]:
+            done.result()
+    return Image.fromarray(out, "RGB")
+
+
+# E1-IMAGEM-END
 
 
 def write_preview(linear, output):

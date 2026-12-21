@@ -797,3 +797,194 @@ def test_detail_previews_have_their_own_ceiling_and_never_push_out_screen_previe
     detail_files = [p for p in cache._managed_files() if p.name in cache._detail_names]
     assert 1 <= len(detail_files) <= 2
     assert sum(p.stat().st_size for p in detail_files) <= cache.detail_budget + one_detail
+
+
+# ---- E1-IMAGEM-BEGIN: fast previews on Windows (D-P5, C5) ----
+def _count_digests(monkeypatch):
+    calls = []
+    real = preview.digest
+
+    def counting(path):
+        calls.append(Path(path).name)
+        return real(path)
+
+    monkeypatch.setattr(preview, "digest", counting)
+    return calls
+
+
+def _count_bases(monkeypatch, delay=0.0):
+    import threading
+    import time
+
+    calls, guard, running, peak = [], threading.Lock(), [0], [0]
+    real = preview._load_proxy_linear
+
+    def counting(path, kind, max_size, native=False):
+        with guard:
+            calls.append((path.name, max_size, native))
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        time.sleep(delay)
+        with guard:
+            running[0] -= 1
+        return real(path, kind, max_size, native=native)
+
+    monkeypatch.setattr(preview, "_load_proxy_linear", counting)
+    return calls, peak
+
+
+def test_e1_source_hash_is_checked_again_only_when_size_or_date_change(tmp_path, monkeypatch):
+    import os
+
+    source = tmp_path / "origem"
+    source.mkdir()
+    photo = source / "a.jpg"
+    sha = make_synthetic_jpeg(photo, width=320, height=240)
+    cache = preview.ProxyCache(tmp_path / "cache")
+    digests = _count_digests(monkeypatch)
+    for ev in (0.1, 0.2, 0.3):
+        cache.get_preview(source, "a.jpg", "jpeg", sha, {**tone.neutral(), "exposure_ev": ev})
+    cache.get_thumbnail(source, "a.jpg", "jpeg", sha)
+    assert digests == ["a.jpg"]
+    with pytest.raises(ValueError, match="alterado"):  # a wrong hash is still refused
+        cache.get_preview(source, "a.jpg", "jpeg", "0" * 64, tone.neutral())
+    assert digests == ["a.jpg"]
+    stamp = photo.stat().st_mtime_ns
+    make_synthetic_jpeg(photo, width=320, height=240, rgb=(10, 200, 30))  # edited elsewhere
+    os.utime(photo, ns=(stamp + 2_000_000_000, stamp + 2_000_000_000))
+    with pytest.raises(ValueError, match="alterado"):
+        cache.get_preview(source, "a.jpg", "jpeg", sha, {**tone.neutral(), "exposure_ev": 0.9})
+    assert digests == ["a.jpg", "a.jpg"]
+
+
+def test_e1_adjusting_an_open_photo_reuses_the_reduced_linear_picture(tmp_path, monkeypatch):
+    source = tmp_path / "origem"
+    source.mkdir()
+    sha = make_synthetic_jpeg(source / "a.jpg", width=1200, height=800)
+    cache = preview.ProxyCache(tmp_path / "cache")
+    calls, _ = _count_bases(monkeypatch)
+    paths = [
+        cache.get_preview(source, "a.jpg", "jpeg", sha, {**tone.neutral(), "exposure_ev": ev})
+        for ev in (0.1, 0.4, -0.3)
+    ]
+    paths.append(cache.get_preview(source, "a.jpg", "jpeg", sha, variant="before"))
+    assert len(set(paths)) == 4 and calls == [("a.jpg", cache.max_size, False)]
+    for ev in (0.1, 0.5):
+        cache.get_preview(
+            source, "a.jpg", "jpeg", sha, {**tone.neutral(), "exposure_ev": ev}, size=1600
+        )
+    assert calls[1:] == [("a.jpg", 1600, True)]
+    # the reused picture gives the very same file as a fresh decode
+    fresh = preview.ProxyCache(tmp_path / "fresh")
+    again = fresh.get_preview(source, "a.jpg", "jpeg", sha, {**tone.neutral(), "exposure_ev": 0.4})
+    assert again.read_bytes() == paths[1].read_bytes()
+
+
+def test_e1_reduced_pictures_kept_in_memory_are_few(tmp_path, monkeypatch):
+    monkeypatch.setattr(preview, "BASE_ENTRIES", 2)
+    names = [f"f{i}.jpg" for i in range(3)]
+    source, shas = _thumb_source(tmp_path, names)
+    cache = preview.ProxyCache(tmp_path / "cache")
+    calls, _ = _count_bases(monkeypatch)
+    for step, name in enumerate([*names, names[0]]):
+        controls = {**tone.neutral(), "exposure_ev": step / 10}
+        cache.get_preview(source, name, "jpeg", shas[name], controls)
+    assert [c[0] for c in calls] == [*names, names[0]]  # the oldest one left memory
+    assert len(cache._bases) == 2
+
+
+def test_e1_screen_previews_decode_side_by_side_up_to_three(tmp_path, monkeypatch):
+    import threading
+
+    names = [f"f{i}.jpg" for i in range(7)]
+    source, shas = _thumb_source(tmp_path, names)
+    cache = preview.ProxyCache(tmp_path / "cache")
+    calls, peak = _count_bases(monkeypatch, delay=0.15)
+    threads = [
+        threading.Thread(target=cache.read_preview, args=(source, n, "jpeg", shas[n]))
+        for n in names
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(20)
+    assert preview.PREVIEW_WORKERS == 3 and 2 <= peak[0] <= 3
+    assert len(calls) == 7 and cache.stats()["entries"] == 7 and not cache._key_locks
+
+
+def test_e1_before_and_after_asked_at_once_decode_the_photo_once(tmp_path, monkeypatch):
+    import threading
+
+    source, shas = _thumb_source(tmp_path)
+    cache = preview.ProxyCache(tmp_path / "cache")
+    calls, _ = _count_bases(monkeypatch, delay=0.1)
+    threads = [
+        threading.Thread(
+            target=cache.read_preview,
+            args=(source, "a.jpg", "jpeg", shas["a.jpg"]),
+            kwargs={"variant": variant},
+        )
+        for variant in ("before", "after", "after")
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(20)
+    assert len(calls) == 1 and cache.stats()["entries"] == 2 and not cache._key_locks
+
+
+def test_e1_new_preview_under_the_budget_does_not_list_the_cache_folder(tmp_path, monkeypatch):
+    source, shas = _thumb_source(tmp_path, ["a.jpg", "b.jpg"])
+    cache = preview.ProxyCache(tmp_path / "cache")
+    cache.get_preview(source, "a.jpg", "jpeg", shas["a.jpg"])
+
+    def refuse():
+        raise AssertionError("listou a pasta do cache inteira")
+
+    monkeypatch.setattr(cache, "_managed_files", refuse)
+    for step in range(3):
+        controls = {**tone.neutral(), "exposure_ev": step / 10}
+        cache.get_preview(source, "b.jpg", "jpeg", shas["b.jpg"], controls)
+        cache.get_preview(source, "b.jpg", "jpeg", shas["b.jpg"], controls, size=800)
+    cache.get_thumbnail(source, "b.jpg", "jpeg", shas["b.jpg"])
+    monkeypatch.undo()
+    assert cache._bytes == cache.stats()["bytes"]
+
+
+def test_e1_detail_lets_the_decoder_halve_a_big_photo_then_reduces_exactly(tmp_path, monkeypatch):
+    from PIL.JpegImagePlugin import JpegImageFile
+
+    source, sha = _detail_source(tmp_path, width=5000, height=3000)
+    sizes, real = [], JpegImageFile.draft
+
+    def spy(self, mode, size, *args, **kwargs):
+        result = real(self, mode, size, *args, **kwargs)
+        sizes.append(self.size)
+        return result
+
+    monkeypatch.setattr(JpegImageFile, "draft", spy)
+    cache = preview.ProxyCache(tmp_path / "cache")
+    detail = cache.get_preview(source, "grande.jpg", "jpeg", sha, size=preview.DETAIL_SIZE)
+    assert sizes == [(2500, 1500)]  # never the 15 million pixels of the whole photo
+    assert _size_of(detail) == (2400, 1440)
+
+
+def test_e1_counted_bytes_follow_eviction_cleaning_and_damage(tmp_path):
+    source, shas = _thumb_source(tmp_path, ["a.jpg", "b.jpg", "c.jpg"])
+    probe = preview.ProxyCache(tmp_path / "probe")
+    one = probe.get_preview(source, "a.jpg", "jpeg", shas["a.jpg"]).stat().st_size
+    cache = preview.ProxyCache(tmp_path / "cache", max_bytes=2 * one + one // 2)
+    for name in ("a.jpg", "b.jpg", "c.jpg"):
+        cache.get_preview(source, name, "jpeg", shas[name])
+        assert cache._bytes == cache.stats()["bytes"] <= cache.max_bytes
+    thumb = cache.get_thumbnail(source, "a.jpg", "jpeg", shas["a.jpg"])
+    thumb.write_bytes(b"")  # damaged: deleted and made again
+    cache.get_thumbnail(source, "a.jpg", "jpeg", shas["a.jpg"])
+    assert cache._bytes == cache.stats()["bytes"]
+    reopened = preview.ProxyCache(tmp_path / "cache", max_bytes=cache.max_bytes)
+    assert reopened._bytes == reopened.stats()["bytes"] > 0
+    reopened.clear()
+    assert reopened._bytes == 0
+
+
+# ---- E1-IMAGEM-END ----

@@ -500,21 +500,29 @@ test("an adjusted control is saved by itself before X leaves the photo out, neve
   assert.deepEqual(srv.of(/photos\/p1\/left-out$/)[0].body, { fora: true, recipe_revision_id: 101 });
   assert.doesNotMatch(h.el("status-banner").textContent, /salv/i);
 });
-test("navigation clears the previous image while the next preview is pending", async () => {
+/* TELA-RAPIDA: this scenario used to require a blank screen while the next preview was pending.
+   The bench now shows the strip thumbnail of the next photo, marked as provisional, and keeps
+   the decisions held (aria-busy) until the real preview is decoded. Never the old photo. */
+test("navigation shows a marked stand-in of the next photo, never the previous one, while its preview is pending", async () => {
   const h = harness();
   await settle();
   await h.step.emit("click");
   await settle();
-  assert.ok(h.el("img-after").src);
+  const previous = h.el("img-after").src;
+  assert.ok(previous);
+  h.data.photos[1].recipe_revision_id = 2; /* not in the page memory: it must come from the server */
   h.mode("pending");
   await stripGo(h, "p2");
-  assert.equal(h.el("img-after").src, "");
+  assert.notEqual(h.el("img-after").src, previous, "the photo left behind is never shown as the next one");
+  assert.equal(h.el("img-after").classList.contains("provisional"), true);
+  assert.equal(h.el("step2-stage").getAttribute("aria-busy"), "true");
 });
 test("a failed network preview leaves no picture and nothing is sent by a key", async () => {
   const h = harness();
   await settle();
   await h.step.emit("click");
   await settle();
+  h.data.photos[1].recipe_revision_id = 2; /* TELA-RAPIDA: not fetched ahead, so it can fail */
   h.mode("fail");
   await stripGo(h, "p2");
   await settle();
@@ -553,6 +561,7 @@ test("late response from previous photo cannot replace current preview", async (
   await settle();
   await h.step.emit("click");
   await settle();
+  h.data.photos[1].recipe_revision_id = 2; /* TELA-RAPIDA: not fetched ahead, so it waits */
   h.mode("pending");
   await stripGo(h, "p2");
   h.mode("ok");
@@ -4235,7 +4244,9 @@ test("F23: with 2,000 photos the strip only builds the visible window", async ()
   const slot = parseFloat(stripThumbs(h)[1].style.left) - parseFloat(stripThumbs(h)[0].style.left);
   assert.ok(slot >= 40);
   assert.equal(parseFloat(h.el("filmstrip-track").style.width), slot * 2000);
-  assert.ok(h.thumbCalls.length <= first.length, "only the drawn thumbnails ask for an image");
+  /* TELA-RAPIDA: the low-priority line also carries the next photo fetched ahead: count the strip only */
+  const stripAsked = () => h.thumbCalls.filter((p) => /\/thumb\?/.test(p)).length;
+  assert.ok(stripAsked() <= first.length, "only the drawn thumbnails ask for an image");
 
   h.el("filmstrip").scrollLeft = slot * 1000;
   await h.el("filmstrip").emit("scroll");
@@ -4253,7 +4264,7 @@ test("F23: with 2,000 photos the strip only builds the visible window", async ()
   assert.ok(h.el("filmstrip").scrollLeft > slot * 1900);
   assert.equal(h.el("filmstrip-count").textContent, "Foto 2.000 de 2.000");
   await settle();
-  assert.ok(h.thumbCalls.length <= first.length + middle.length + last.length);
+  assert.ok(stripAsked() <= first.length + middle.length + last.length);
 
   await h.step.emit("click");
   await settle();
@@ -4327,19 +4338,22 @@ test("F23: thumbnails load on demand, once, and a photo that cannot be read asks
   await stripGo(h, "p2");
   await stripGo(h, "p1");
   await settle();
-  assert.equal(h.thumbCalls.length, 2, "moving inside the group asks for nothing again");
+  /* TELA-RAPIDA: pictures fetched ahead for the bench share the low-priority line: count the strip only */
+  const stripAsked = () => h.thumbCalls.filter((p) => /\/thumb\?/.test(p)).length;
+  assert.equal(stripAsked(), 2, "moving inside the group asks for nothing again");
   assert.match(imgOf("p2").src, /^blob:/);
   h.data.photos[0].recipe_revision_id = 9;
   await stripGo(h, "p2");
   await settle();
   assert.match(wanted("p1").at(-1), /rev=9/, "an adjusted photo gets a fresh thumbnail");
-  assert.equal(h.thumbCalls.length, 3);
+  assert.equal(stripAsked(), 3);
 });
 
 test("F23: without the small thumbnail the strip uses the usual preview, and stops asking for the small one", async () => {
   const h = await bench(2, { noSmallThumbs: true });
   const small = () => h.thumbCalls.filter((p) => /\/thumb\?/.test(p));
-  const usual = () => h.thumbCalls.filter((p) => /\/preview\//.test(p));
+  /* TELA-RAPIDA: the original of the next photo fetched ahead for the bench shares this line */
+  const usual = () => h.thumbCalls.filter((p) => /\/preview\/.*variant=after/.test(p));
   assert.deepEqual(usual().sort(), [
     "/api/sessions/s/preview/p1?variant=after&rev=1",
     "/api/sessions/s/preview/p2?variant=after&rev=2",
@@ -4372,7 +4386,9 @@ test("F23: a failed thumbnail never blocks the photo or the decision", async () 
 
 test("F23: opening another folder forgets the old strip", async () => {
   const h = await bench(2);
-  const before = h.thumbCalls.length;
+  /* TELA-RAPIDA: pictures fetched ahead for the bench share the low-priority line: count the strip only */
+  const stripCalls = () => h.thumbCalls.filter((p) => /\/thumb\?/.test(p));
+  const before = stripCalls().length;
   h.data.photos = h.data.photos.slice(0, 2);
   h.data.groups = [{ ...h.data.groups[0], member_ids: ["p1", "p2"] }];
   h.el("folder-input").value = "/fotos/outra";
@@ -4381,8 +4397,8 @@ test("F23: opening another folder forgets the old strip", async () => {
   await goBench(h);
   await settle();
   assert.deepEqual(stripIds(h), ["p1", "p2"]);
-  assert.ok(h.thumbCalls.slice(before).every((p) => p.includes("/sessions/s2/")));
-  assert.equal(h.thumbCalls.length, before + 2, "thumbnails are asked again for the new session");
+  assert.ok(stripCalls().slice(before).every((p) => p.includes("/sessions/s2/")));
+  assert.equal(stripCalls().length, before + 2, "thumbnails are asked again for the new session");
 });
 
 test("F23: a double click on the name of a slider brings only that one back to zero", async () => {
@@ -4626,10 +4642,15 @@ test("F24: cancelling a fix preview saves nothing and brings the saved photo bac
   await press(alertCardOf(h, "Rosto escuro", 2), "Clarear o rosto");
   assert.equal(h.drafts.at(-1).path, "/api/sessions/s/preview/p1");
   assert.deepEqual(labelsOf(alertCardOf(h, "Rosto escuro", 2)), ["Usar esta correção", "Cancelar"]);
-  const seen = h.calls.length;
+  /* TELA-RAPIDA: the saved picture used to be asked from the server again; it now comes back
+     from the page memory (same photo, revision and controls), so the check is on the screen. */
+  const fixShown = h.el("img-after").src;
+  const drafts = h.drafts.length;
   await press(alertCardOf(h, "Rosto escuro", 2), "Cancelar");
   assert.equal(alertPosts(h, "fix").length, 0);
-  assert.ok(h.calls.slice(seen).some((p) => /\/preview\/p1\?variant=after&rev=1$/.test(p)), "the saved picture is loaded again");
+  assert.match(h.el("img-after").src, /^blob:/);
+  assert.notEqual(h.el("img-after").src, fixShown, "the saved picture is back on screen");
+  assert.equal(h.drafts.length, drafts, "no new draft");
   assert.deepEqual(labelsOf(alertCardOf(h, "Rosto escuro", 2)), ["Clarear o rosto", "Está bom assim"]);
   assert.equal(h.el("status-banner").textContent, "");
 });
@@ -6234,8 +6255,10 @@ test("L05: the original picture that went missing comes back with the revision t
   await slide(h, "exposure", 0.6);
   await sleep(200);
   await settle();
-  const before = h.calls.filter((p) => /\/preview\/p3\?variant=before/.test(p));
-  assert.match(before.at(-1), /rev=777$/, "never the revision the photo had when she started moving");
+  /* TELA-RAPIDA: the original no longer changes with the revision and is kept in the page, so
+     it comes back without a new request; any request made after the failure uses 777. */
+  const asked = h.calls.filter((p) => /\/preview\/p3\?variant=before/.test(p));
+  assert.ok(asked.slice(1).every((p) => /rev=777$/.test(p)), "never the revision the photo had when she started moving");
   assert.match(h.el("img-before").src, /^blob:/);
 });
 
@@ -6948,17 +6971,21 @@ test("REPARO 15: holding the arrow does not ask for a big picture per photo, and
   h.el("chk-side-by-side").checked = false;
   await h.el("chk-side-by-side").emit("change");
   await settle();
-  const previews = () => h.fetchLog.filter((c) => /\/preview\//.test(c.path));
+  /* TELA-RAPIDA: the next photo is now fetched ahead, quietly and without a way to call it off.
+     Only the requests of the bench itself (they carry one) are counted, and the next photo is
+     changed first so its adjusted picture must still be asked (its original was fetched ahead). */
+  const previews = () => h.fetchLog.filter((c) => /\/preview\//.test(c.path) && c.signal);
+  h.data.photos[1].recipe_revision_id = 2;
   const start = previews().length;
   await h.key("ArrowRight");
-  assert.equal(previews().length, start + 2, "one press shows the photo at once (original and adjusted)");
+  assert.equal(previews().length, start + 1, "one press shows the photo at once (the original was ready)");
   const single = previews().at(-1);
   for (let i = 0; i < 8; i += 1) await keyOn(h, "ArrowRight", { tagName: "BODY" }, { repeat: true });
-  assert.equal(previews().length, start + 2, "while the key is held no big picture is asked for");
+  assert.equal(previews().length, start + 1, "while the key is held no big picture is asked for");
   assert.equal(single.signal && single.signal.aborted, true, "the picture of the photo left behind is cancelled");
   await sleep(180);
   await settle();
-  assert.equal(previews().length, start + 4, "when she stops, only the photo she stopped on is asked for");
+  assert.equal(previews().length, start + 3, "when she stops, only the photo she stopped on is asked for");
   assert.match(previews().at(-1).path, new RegExp(`/preview/${stripCurrent(h)[0]}\\?`));
   assert.notEqual(stripCurrent(h)[0], single.path.match(/preview\/([^?]+)/)[1]);
 });
@@ -8396,3 +8423,462 @@ test("F26 repair: an autosave that takes the model off the photo shows Nenhum at
   assert.deepEqual(pickChecked(h), ["none"], "the list tells the truth after the adjustment");
   assert.equal(h.el("presets-status").textContent, "Você ajustou esta foto depois do modelo; os ajustes ficaram.");
 });
+
+/* TELA-RAPIDA-BEGIN: abertura com andamento, bancada sem tela vazia, rascunho "o último vale",
+   prévias guardadas na página, avisos de trabalho e pequenos acertos (desempenho no Windows). */
+const openState = (estado, over = {}) => ({
+  trabalho: "t1",
+  estado,
+  texto: over.texto || "Lendo as fotos: 120 de 318",
+  feitas: 120,
+  total: 318,
+  fracao: 0.25,
+  segundos_passados: 20,
+  segundos_restantes: null,
+  foto_atual: "DSC_0120.JPG",
+  session_id: null,
+  erro: null,
+  ...over,
+});
+/* A fake opening service: the answers for the job come from a list, one per poll. */
+function openServer(h, { post, polls = [], atual = null, cancel } = {}) {
+  const seen = [];
+  h.extra(async (path, method, body) => {
+    if (path === "/api/sessions" && method === "POST") {
+      seen.push({ path, method, body });
+      return post || { status: 202, body: openState("procurando", { texto: "Procurando as fotos na pasta…", fracao: 0.01, feitas: 0, total: 0, foto_atual: null }) };
+    }
+    if (path === "/api/open-jobs/atual") {
+      seen.push({ path, method });
+      return atual ? { status: 200, body: atual } : { status: 200, body: { trabalho: null } };
+    }
+    if (/^\/api\/open-jobs\/t1\/cancel$/.test(path)) {
+      seen.push({ path, method });
+      return cancel || { status: 200, body: openState("parando", { texto: "Parando…" }) };
+    }
+    if (/^\/api\/open-jobs\/t1$/.test(path)) {
+      seen.push({ path, method });
+      const next = polls.length > 1 ? polls.shift() : polls[0];
+      return typeof next === "function" ? next() : next;
+    }
+    if (path === "/api/sessions/s9" && method === "GET") {
+      seen.push({ path, method });
+      return { status: 200, body: { ...h.data, session_id: "s9" } };
+    }
+    return undefined;
+  });
+  return { seen, polls: () => seen.filter((c) => /open-jobs\/t1$/.test(c.path)) };
+}
+async function startOpening(h, folder = "D:\\Fotos\\Casamento Ana") {
+  h.el("folder-input").value = folder;
+  await h.el("folder-form").emit("submit");
+  await settle();
+}
+const POLL_WAIT = 760;
+
+test("TELA-RAPIDA: opening a folder shows a progress panel with the folder name, the bar and the photo", async () => {
+  const h = harness();
+  await settle();
+  const srv = openServer(h, { post: { status: 202, body: openState("lendo") }, polls: [{ status: 200, body: openState("lendo") }] });
+  await startOpening(h);
+  assert.equal(srv.seen[0].body.source_dir, "D:\\Fotos\\Casamento Ana");
+  assert.equal(hasClass(h, "open-progress"), false, "the panel is on show");
+  assert.equal(hasClass(h, "folder-form"), true, "the form waits behind the panel");
+  assert.equal(h.el("open-progress-title").textContent, "Abrindo a pasta Casamento Ana");
+  assert.doesNotMatch(h.el("open-progress-title").textContent, /Fotos|\\/, "no path, only the name");
+  assert.equal(h.el("open-progress-text").textContent, "Lendo as fotos: 120 de 318");
+  assert.equal(h.el("open-progress-fill").style.width, "25%");
+  assert.equal(h.el("open-progress-bar").getAttribute("aria-valuenow"), "25");
+  assert.equal(h.el("open-progress-eta").textContent, "Calculando o tempo…");
+  assert.match(h.el("open-progress-photo").textContent, /DSC_0120\.JPG/);
+  assert.equal(h.el("status-banner").textContent, "", "no fixed line: the panel says it all");
+});
+
+test("TELA-RAPIDA: the panel asks again every ~700 ms and says the time left in plain words", async () => {
+  const h = harness();
+  await settle();
+  const srv = openServer(h, {
+    post: { status: 202, body: openState("lendo") },
+    polls: [
+      { status: 200, body: openState("lendo", { fracao: 0.5, segundos_restantes: 170 }) },
+      { status: 200, body: openState("editando", { texto: "Editando: 200 de 318", fracao: 0.8, segundos_restantes: 42 }) },
+    ],
+  });
+  await startOpening(h);
+  assert.equal(srv.polls().length, 0);
+  await sleep(POLL_WAIT);
+  await settle();
+  assert.equal(srv.polls().length, 1);
+  assert.equal(h.el("open-progress-fill").style.width, "50%");
+  assert.equal(h.el("open-progress-eta").textContent, "Falta cerca de 3 minutos");
+  await sleep(POLL_WAIT);
+  await settle();
+  assert.equal(h.el("open-progress-text").textContent, "Editando: 200 de 318");
+  assert.equal(h.el("open-progress-eta").textContent, "Falta cerca de 45 segundos");
+});
+
+test("TELA-RAPIDA: when the opening ends the session is loaded and the panel goes away", async () => {
+  const h = harness();
+  await settle();
+  const srv = openServer(h, {
+    post: { status: 202, body: openState("editando") },
+    polls: [{ status: 200, body: openState("concluido", { texto: "Pronto! 318 fotos abertas.", fracao: 1, session_id: "s9" }) }],
+  });
+  await startOpening(h);
+  await sleep(POLL_WAIT);
+  await settle();
+  assert.ok(srv.seen.some((c) => c.path === "/api/sessions/s9"), "the new session is read");
+  assert.equal(hasClass(h, "open-progress"), true);
+  assert.equal(hasClass(h, "folder-form"), false);
+  assert.equal(hasClass(h, "session-summary-box"), false);
+  assert.equal(h.el("status-banner").textContent, "Pasta aberta com sucesso.");
+  assert.equal(h.el("btn-open-folder").disabled, false);
+  const before = srv.polls().length;
+  await sleep(POLL_WAIT);
+  await settle();
+  assert.equal(srv.polls().length, before, "no more asking once it ended");
+});
+
+test("TELA-RAPIDA: Parar asks first, then cancels, and the form comes back with the server words", async () => {
+  const h = harness();
+  await settle();
+  const srv = openServer(h, {
+    post: { status: 202, body: openState("lendo") },
+    polls: [{ status: 200, body: openState("parado", { texto: "Abertura cancelada. Nenhuma foto foi alterada." }) }],
+  });
+  await startOpening(h);
+  await h.el("btn-open-stop").emit("click");
+  await settle();
+  assert.equal(hasClass(h, "group-modal"), false, "she is asked before it stops");
+  assert.equal(h.el("modal-title").textContent, "Parar de abrir esta pasta?");
+  assert.equal(h.el("modal-reach-text").textContent, "Nenhuma foto é alterada.");
+  assert.equal(srv.seen.filter((c) => /cancel$/.test(c.path)).length, 0);
+  await h.el("btn-modal-confirm").emit("click");
+  await settle();
+  assert.equal(srv.seen.filter((c) => /cancel$/.test(c.path) && c.method === "POST").length, 1);
+  assert.equal(h.el("open-progress-text").textContent, "Parando…");
+  assert.equal(h.el("btn-open-stop").disabled, true);
+  await sleep(POLL_WAIT);
+  await settle();
+  assert.equal(hasClass(h, "open-progress"), true);
+  assert.equal(hasClass(h, "folder-form"), false);
+  assert.equal(h.el("status-banner").textContent, "Abertura cancelada. Nenhuma foto foi alterada.");
+});
+
+test("TELA-RAPIDA: a failed opening shows the error in plain words and gives the form back", async () => {
+  const h = harness();
+  await settle();
+  openServer(h, {
+    post: { status: 202, body: openState("lendo") },
+    polls: [{ status: 200, body: openState("falhou", { texto: "Não deu para abrir a pasta.", erro: "Não consegui ler a pasta." }) }],
+  });
+  await startOpening(h);
+  await sleep(POLL_WAIT);
+  await settle();
+  assert.equal(hasClass(h, "open-progress"), true);
+  assert.equal(hasClass(h, "folder-form"), false);
+  assert.equal(h.el("status-banner").textContent, "Não consegui ler a pasta.");
+});
+
+test("TELA-RAPIDA: a 409 on opening shows the server message and no panel", async () => {
+  const h = harness();
+  await settle();
+  openServer(h, { post: { status: 409, body: { erro: "Já estou abrindo uma pasta. Aguarde terminar." } } });
+  await startOpening(h);
+  assert.equal(h.el("status-banner").textContent, "Já estou abrindo uma pasta. Aguarde terminar.");
+  assert.equal(hasClass(h, "open-progress"), true);
+  assert.equal(h.el("btn-open-folder").disabled, false);
+});
+
+test("TELA-RAPIDA: reloading the page in the middle brings the bar back", async () => {
+  const h = harness({
+    storage: { "fotolote.abrindo": JSON.stringify({ trabalho: "t1", nome: "Formatura" }) },
+    extra: async (path) =>
+      path === "/api/open-jobs/atual" ? { status: 200, body: openState("separando", { texto: "Separando por luz parecida…", fracao: 0.6 }) } : undefined,
+  });
+  await settle();
+  await settle();
+  assert.equal(hasClass(h, "open-progress"), false);
+  assert.equal(h.el("open-progress-title").textContent, "Abrindo a pasta Formatura");
+  assert.equal(h.el("open-progress-text").textContent, "Separando por luz parecida…");
+  assert.equal(h.el("open-progress-fill").style.width, "60%");
+});
+
+test("TELA-RAPIDA: three failed questions in a row slow the asking down to every 3 s", async () => {
+  const h = harness();
+  await settle();
+  const srv = openServer(h, {
+    post: { status: 202, body: openState("lendo") },
+    polls: [{ status: 500, body: { erro: "?" } }],
+  });
+  await startOpening(h);
+  await sleep(POLL_WAIT * 3 + 100);
+  await settle();
+  const after3 = srv.polls().length;
+  assert.equal(after3, 3);
+  assert.equal(hasClass(h, "open-progress"), false, "the panel stays: the work goes on");
+  await sleep(1500);
+  await settle();
+  assert.equal(srv.polls().length, after3, "it waits longer before asking again");
+});
+
+test("TELA-RAPIDA: the folder example follows the system of the computer", () => {
+  const html = PAGE25();
+  assert.match(html, /id="folder-input"[^>]*placeholder="Exemplo: \/Users\/Fotografa\/Fotos\/Evento"/);
+  const h = harness();
+  assert.equal(h.el("folder-input").placeholder, undefined, "not Windows: the page example stays");
+  assert.match(APP25(), /Exemplo: C:\\\\Fotos\\\\Evento/);
+  assert.match(APP25(), /function onWindows\(\)[\s\S]{0,300}navigator/);
+});
+
+/* ---- bench: the picture never goes blank ---- */
+const stripImg = (h, id) => {
+  const node = stripThumbs(h).find((t) => t.attrs["data-photo"] === id);
+  return node && node.children.find((c) => c.tagName === "IMG");
+};
+const isProvisional = (h, id = "img-after") => h.el(id).classList.contains("provisional");
+
+test("TELA-RAPIDA: opening another photo shows its strip thumbnail at once, marked, with the decisions held", async () => {
+  const h = harness();
+  await settle();
+  await h.step.emit("click");
+  await settle();
+  const first = h.el("img-after").src;
+  assert.ok(first);
+  assert.equal(h.el("step2-stage").getAttribute("aria-busy"), "false");
+  const thumb = stripImg(h, "p2");
+  assert.ok(thumb && thumb.src, "the strip already has the small picture of p2");
+  /* p2 changed since its picture was fetched ahead: its new picture must come from the server */
+  h.data.photos.find((p) => p.id === "p2").recipe_revision_id = 2;
+  h.mode("pending");
+  await stripGo(h, "p2");
+  assert.equal(h.el("img-after").src, thumb.src, "the small picture fills the place at once");
+  assert.equal(isProvisional(h), true);
+  assert.equal(h.el("step2-stage").getAttribute("aria-busy"), "true", "nothing can be decided yet");
+  assert.equal(hasClass(h, "viewer-loading"), true, "the note waits 250 ms before showing");
+  await sleep(300);
+  assert.equal(hasClass(h, "viewer-loading"), false);
+  assert.equal(h.el("viewer-loading").textContent, "Carregando a foto…");
+  h.pending.forEach((d) => d.resolve({ ok: true, blob: async () => ({}) }));
+  await settle();
+  await settle();
+  assert.notEqual(h.el("img-after").src, thumb.src);
+  assert.equal(isProvisional(h), false);
+  assert.equal(hasClass(h, "viewer-loading"), true);
+  assert.equal(h.el("step2-stage").getAttribute("aria-busy"), "false");
+});
+
+test("TELA-RAPIDA: the same photo again keeps its picture and asks the server for nothing", async () => {
+  const h = harness();
+  await settle();
+  await h.step.emit("click");
+  await settle();
+  const shown = h.el("img-after").src;
+  const asked = h.calls.filter((c) => /\/preview\//.test(c)).length;
+  h.mode("pending");
+  await h.step.emit("click");
+  await settle();
+  assert.ok(h.el("img-after").src, "never blank");
+  assert.equal(h.calls.filter((c) => /\/preview\//.test(c)).length, asked, "both pictures come from the page memory");
+  assert.equal(h.pending.length, 0);
+  assert.notEqual(h.el("img-after").src, "");
+  void shown;
+});
+
+test("TELA-RAPIDA: a new adjustment of the same photo asks only for the adjusted picture, never the original again", async () => {
+  const h = harness();
+  await settle();
+  await openPresets(h);
+  const origin = () => h.calls.filter((c) => /\/preview\/p1\?variant=before/.test(c)).length;
+  const was = origin();
+  assert.equal(was, 1);
+  h.mode("pending");
+  await pickNode(h, "palco").emit("click");
+  await settle();
+  assert.ok(h.el("img-after").src, "the old adjusted picture stays until the new one comes");
+  assert.equal(origin(), was, "the original is the same: not asked again");
+  assert.equal(h.calls.filter((c) => /\/preview\/p1\?variant=after/.test(c)).length, 2);
+});
+
+test("TELA-RAPIDA: after a photo opens, the next and the previous adjusted pictures are fetched quietly", async () => {
+  const h = harness();
+  ovData(h);
+  l05Server(h);
+  await settle();
+  await h.el("btn-go-step2").emit("click");
+  await settle();
+  await cellOf(h, "p2").emit("dblclick");
+  await settle();
+  await settle();
+  const quiet = h.thumbCalls.filter((c) => /\/preview\//.test(c));
+  assert.ok(quiet.some((c) => /\/preview\/p3\?variant=after&rev=1/.test(c)), "next: " + quiet.join(" "));
+  assert.ok(quiet.some((c) => /\/preview\/p1\?variant=after&rev=1/.test(c)), "previous");
+  const loud = h.calls.length;
+  await stripGo(h, "p3");
+  await settle();
+  assert.equal(h.calls.filter((c, i) => i >= loud && /\/preview\/p3\?variant=after/.test(c)).length, 0, "the next one was ready");
+});
+
+/* ---- light controls: one draft at a time, the last one wins ---- */
+test("TELA-RAPIDA: while a draft is on its way only the last position of the controls goes next", async () => {
+  const { h } = await benchOn("p3");
+  h.mode("pending");
+  await slide(h, "shadows", 10, false);
+  await sleep(150);
+  await settle();
+  assert.equal(h.drafts.length, 1);
+  await slide(h, "shadows", 20, false);
+  await sleep(150);
+  await slide(h, "shadows", 30, false);
+  await sleep(150);
+  await settle();
+  assert.equal(h.drafts.length, 1, "never two drafts at once");
+  const first = h.pending.find(Boolean);
+  assert.ok(h.fetchLog.filter((c) => c.method === "POST" && /\/preview\//.test(c.path)).every((c) => c.signal), "each draft can be called off");
+  h.pending.splice(0).forEach((d) => d.resolve({ ok: true, blob: async () => ({}) }));
+  void first;
+  await settle();
+  await settle();
+  assert.equal(h.drafts.length, 2, "then only the last one");
+  assert.equal(h.drafts[1].body.controls.shadows, 0.3);
+});
+
+test("TELA-RAPIDA: a replaced draft (409) is dropped in silence", async () => {
+  const { h } = await benchOn("p3");
+  const shown = h.el("img-after").src;
+  h.mode("pending");
+  await slide(h, "shadows", 10, false);
+  await sleep(150);
+  await settle();
+  h.pending.splice(0).forEach((d) => d.resolve({ ok: false, status: 409, json: async () => ({ erro: "Prévia substituída." }) }));
+  await settle();
+  await settle();
+  assert.equal(h.el("status-banner").textContent, "");
+  assert.equal(h.el("img-after").src, shown, "the picture on show stays");
+});
+
+/* REPARO-RASCUNHO-BEGIN: only the slider draft asks the server to drop an older one. */
+test("REPARO-RASCUNHO: a slider draft asks for 'the last one counts'; other pictures on the route do not", async () => {
+  const { h } = await benchOn("p3");
+  await slide(h, "shadows", 10, false);
+  await sleep(150);
+  await settle();
+  assert.equal(h.drafts.length, 1);
+  assert.equal(h.drafts[0].body.ultimo_vale, true, "the slider draft can be replaced");
+  const src = fs.readFileSync("fotolote/static/app.js", "utf8");
+  const helper = src.match(/async function fetchDraftImageBlob\([^)]*\) \{[\s\S]*?\n  \}/)[0];
+  assert.doesNotMatch(helper, /true/, "crop picture and alert-fix preview are never replaced");
+});
+/* REPARO-RASCUNHO-END */
+
+/* REPARO-ABERTURA-BEGIN: a folder opening in the background ends while she edits another. */
+test("REPARO-ABERTURA: when an opening ends during editing, the control still held is saved on its own photo first", async () => {
+  const { h } = await benchOn("p3");
+  const srv = openServer(h, {
+    post: { status: 202, body: openState("editando") },
+    polls: [{ status: 200, body: openState("concluido", { texto: "Pronto!", fracao: 1, session_id: "s9" }) }],
+  });
+  await startOpening(h);
+  await slide(h, "shadows", 40, false); // moved, not let go yet
+  assert.equal(saves(h).length, 0);
+  await sleep(POLL_WAIT);
+  await settle();
+  await settle();
+  assert.ok(srv.seen.some((c) => c.path === "/api/sessions/s9"), "the new session was loaded");
+  const saved = saves(h);
+  assert.equal(saved.length, 1, "the last adjustment was not lost");
+  assert.match(saved[0].path, /\/photos\/p3\/autosave$/);
+  assert.equal(saved[0].body.controls.shadows, 0.4);
+  assert.equal(h.el("status-banner").textContent, "Pasta aberta com sucesso.");
+});
+/* REPARO-ABERTURA-END */
+
+test("TELA-RAPIDA: opening another photo calls off the draft still on its way", async () => {
+  const { h } = await benchOn("p3");
+  h.mode("pending");
+  await slide(h, "shadows", 10, false);
+  await sleep(150);
+  await settle();
+  const draft = h.fetchLog.filter((c) => c.method === "POST" && /\/preview\/p3$/.test(c.path)).at(-1);
+  assert.ok(draft.signal);
+  assert.equal(draft.signal.aborted, false);
+  await stripGo(h, "p2");
+  await settle();
+  assert.equal(draft.signal.aborted, true);
+});
+
+/* ---- signs of work ---- */
+test("TELA-RAPIDA: choosing a model says it is working and holds the list until it ends", async () => {
+  const h = harness();
+  let release;
+  await openPresets(h, {
+    handler: (path) => (/\/palco\/photo$/.test(path) ? new Promise((r) => (release = r)).then(() => undefined) : undefined),
+  });
+  const going = pickNode(h, "palco").emit("click");
+  await settle();
+  assert.equal(h.el("presets-status").textContent, "Aplicando o modelo…");
+  assert.equal(h.el("presets-list").getAttribute("aria-busy"), "true");
+  assert.equal(pickNode(h, "quadra").disabled, true);
+  release();
+  await going;
+  await settle();
+  assert.equal(h.el("presets-list").getAttribute("aria-busy"), "false");
+  assert.match(h.el("presets-status").textContent, /Palco/);
+});
+
+test("TELA-RAPIDA: 'Ajustes guardados' gets a check mark and leaves by itself after 3 s", async () => {
+  const { h } = await benchOn("p3");
+  await slide(h, "shadows", 30);
+  await settle();
+  assert.equal(h.el("autosave-status").textContent, "Ajustes guardados");
+  assert.equal(hasClass(h, "autosave-status", "autosave-saved"), true);
+  assert.match(CSS25(), /\.autosave-saved::after\s*\{[^}]*content:\s*" ✓"/);
+  await sleep(3100);
+  assert.equal(hasClass(h, "autosave-status", "autosave-saved"), false);
+  assert.match(h.el("autosave-status").textContent, /guardado sozinho/);
+});
+
+test("TELA-RAPIDA: an action on many photos says how many are being done while it works", async () => {
+  let release;
+  const { h } = await overview({}, ovData, {
+    "left-out": () => new Promise((r) => (release = r)).then(() => undefined),
+  });
+  await cellClick(h, "p3");
+  await cellClick(h, "p5", { ctrlKey: true });
+  const going = h.el("btn-sel-leave").emit("click");
+  await settle();
+  assert.equal(h.el("bulk-result-text").textContent, "Aplicando a 2 fotos…");
+  assert.equal(hasClass(h, "bulk-result"), false);
+  release();
+  await going;
+  await settle();
+  assert.match(h.el("bulk-result-text").textContent, /2 fotos ficam fora da gravação/);
+});
+
+/* ---- small ones ---- */
+test("TELA-RAPIDA: the crop frame darkens the outside with four plain masks, not a huge shadow", async () => {
+  assert.doesNotMatch(CSS25(), /box-shadow:\s*0 0 0 9999px/);
+  assert.match(PAGE25(), /id="crop-mask-top"/);
+  const { h } = await cropBench();
+  await cropOpen(h);
+  await cropDrag(h, cAt(h, 0, 0), cAt(h, 0.3, 0.3));
+  const r = cropRect(h);
+  cNear(cPc(h.el("crop-mask-left").style.width) - 3, r[0]);
+  cNear(cPc(h.el("crop-mask-right").style.left), r[2]);
+  cNear(cPc(h.el("crop-mask-top").style.height) - 3, r[1]);
+  cNear(cPc(h.el("crop-mask-bottom").style.top), r[3]);
+});
+
+test("TELA-RAPIDA: the list of photos is built once per state, not on every move of the pointer", () => {
+  assert.match(APP25(), /function photosMap\(\)\s*\{[^}]*photosMemo/);
+});
+/* TELA-RAPIDA-END */
+/* PRESENCA-BEGIN: the program may only leave by itself when the page is really gone. */
+test("PRESENCA: the page says it is there every 30 s for as long as it is open, apart from the update check", () => {
+  const src = fs.readFileSync("fotolote/static/app.js", "utf8");
+  const block = src.match(/\/\* PRESENCA-BEGIN[\s\S]*?PRESENCA-END \*\//);
+  assert.ok(block, "a block of its own");
+  assert.match(block[0], /setInterval\([\s\S]*"\/api\/presenca"[\s\S]*30000\)/);
+  assert.doesNotMatch(block[0], /clearInterval|document\.hidden/, "never stops while the page is open");
+});
+/* PRESENCA-END */

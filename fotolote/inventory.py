@@ -1,6 +1,7 @@
 """Local, read-only source inventory. No automatic reference matching."""
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -53,38 +54,58 @@ def metadata(image):
     )
 
 
+# ABERTURA-BEGIN: headers decide, one full read per used file (D-P2, D-P3, D-P4)
+READ_ERRORS = (
+    OSError,
+    ValueError,
+    SyntaxError,
+    TypeError,
+    Image.DecompressionBombError,
+    rawpy.LibRawError,
+    UserWarning,
+)
+
+
 def check_nef(path):
+    """Model, capture time and body of a NEF from its header; the sensor is never unpacked."""
     with Image.open(path) as image:
         if image.format != "TIFF" or "NIKON" not in str(image.getexif().get(271)).upper():
             raise ValueError("NEF inválido")
         info = metadata(image)
     with rawpy.imread(str(path)) as raw:
-        if raw.raw_image.size == 0:
+        if not (raw.sizes.raw_width and raw.sizes.raw_height):
             raise ValueError("Sensor vazio")
     return info
 
 
 def check_jpeg(path):
+    """Model, capture time and body of a JPEG from its header; `validate` decodes it."""
     with Image.open(path) as image:
         if image.format not in {"JPEG", "MPO"}:
             raise ValueError("JPEG inválido")
-        info = metadata(image)
+        return metadata(image)
+
+
+def validate(data, kind):
+    """A JPEG must decode to the end (reduced, cheap); a NEF was validated by its header."""
+    if kind == "nef":
+        return
+    with Image.open(io.BytesIO(data)) as image:
+        if image.format not in {"JPEG", "MPO"}:
+            raise ValueError("JPEG inválido")
+        image.draft("RGB", (1, 1))
         image.load()
-        return info
 
 
-def inspect(path, name, session):
+def describe(path, name):
+    """Everything about a file that its header tells, without its checksum (not read yet)."""
     raw = path.suffix.lower() == ".nef"
-    checksum = digest(path)
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
         camera, capture, body = (check_nef if raw else check_jpeg)(path)
-    identity = json.dumps([session, name, checksum]).encode()
     suffix = re.search(r"[0-9]+$", path.stem)
     return {
-        "id": hashlib.sha256(identity).hexdigest(),
         "path": name,
-        "sha256": checksum,
         "kind": "nef" if raw else "jpeg",
         "camera": camera,
         "body": body.strip(),
@@ -93,6 +114,23 @@ def inspect(path, name, session):
         "number": suffix[0] if suffix else None,
         "size": path.stat().st_size,
     }
+
+
+def identify(described, session, checksum):
+    """The inventory item: id from session, name and checksum ("" when the file was not read)."""
+    identity = json.dumps([session, described["path"], checksum]).encode()
+    head = {"id": hashlib.sha256(identity).hexdigest(), "path": described["path"]}
+    return {**head, "sha256": checksum, **described}
+
+
+def inspect(path, name, session):
+    data = path.read_bytes()
+    described = describe(path, name)
+    validate(data, described["kind"])
+    return identify(described, session, hashlib.sha256(data).hexdigest())
+
+
+# ABERTURA-END
 
 
 def group(items, key):
@@ -110,13 +148,15 @@ def select(inputs, prefer_raw):
     selected = []
     pairs = []
     for assets in group(inputs, lambda i: str(Path(i["path"]).with_suffix(""))).values():
+        # Same name, model and capture time confirm the pair. The body serial must match too,
+        # but cameras that never write it (empty in both files) still pair: otherwise every
+        # shot of a RAW+JPG card would be read, edited and recorded twice.
         if (
             len(assets) == 2
             and len({a["kind"] for a in assets}) == 2
             and len({(a["camera"], a["capture"], a["body"]) for a in assets}) == 1
             and assets[0]["camera"]
             and assets[0]["capture"]
-            and assets[0]["body"]
         ):
             pairs.append([a["path"] for a in assets])
             selected.append(next(a for a in assets if (a["kind"] == "nef") == prefer_raw))
@@ -139,42 +179,41 @@ def associations(selected, refs):
     return {"candidates": candidates, "ambiguous": ambiguous, "orphans": orphans}
 
 
-def scan(root, session, folder, items, errors):
+# ABERTURA-BEGIN
+def scan(root, folder, found, errors):
+    """Photo files under `folder` as (path, name), in name order; links are never followed."""
     for path in sorted(folder.iterdir(), key=lambda p: p.name):
         name = path.relative_to(root).as_posix()
         try:
             if linked(path):
                 errors[name] = "link ignorado"
             elif path.is_dir():
-                scan(root, session, path, items, errors)
+                scan(root, path, found, errors)
             elif path.suffix.lower() in {".jpg", ".jpeg", ".mpo", ".nef"} and path.is_file():
-                items.append(inspect(path, name, session))
-        except (
-            OSError,
-            ValueError,
-            SyntaxError,
-            TypeError,
-            Image.DecompressionBombError,
-            rawpy.LibRawError,
-            UserWarning,
-        ):
+                found.append((path, name))
+        except READ_ERRORS:
             errors[name] = "falha de leitura"
 
 
 def inventory(source: Path, session: str, prefer_raw=False):
-    if linked(source) or not session.strip() or len(session) > 128:
-        raise ValueError("Sessão ou origem inválida")
-    items, errors = [], {}
-    scan(source, session, source, items, errors)
+    from . import opening  # the reading pipeline lives there; it builds on this module
+
+    return opening.gather(source, session, prefer_raw)[0]
+
+
+def manifest(session, items, errors, prefer_raw):
+    """The inventory document from items already identified (checksum known or "")."""
     inputs = [i for i in items if not i["reference"]]
     refs = [i for i in items if i["reference"]]
     selected, pairs = select(inputs, prefer_raw)
 
-    def repeated(key):
+    def repeated(key, among=items):
         return [
-            [i["path"] for i in assets] for assets in group(items, key).values() if len(assets) > 1
+            [i["path"] for i in assets] for assets in group(among, key).values() if len(assets) > 1
         ]
 
+    read = [i for i in items if i["sha256"]]  # a file left unread is nobody's duplicate
+    # ABERTURA-END
     return dict(
         schema=1,
         session=session,
@@ -182,7 +221,7 @@ def inventory(source: Path, session: str, prefer_raw=False):
         errors=errors,
         pairs=pairs,
         selected=[i["path"] for i in selected],
-        duplicates=repeated(lambda i: i["sha256"]),
+        duplicates=repeated(lambda i: i["sha256"], read),
         collisions=repeated(lambda i: portable(i["path"])),
         summary={
             "files": len(items),

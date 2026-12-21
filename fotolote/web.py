@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import (
     alerts,
+    applog,
     archive,
     export,
     folderpicker,
@@ -630,6 +631,242 @@ class ExportManager:
         }
 
 
+# SERVIDOR-RAPIDO-BEGIN: opening a folder in the background (C4), newest draft wins (C5)
+OPEN_STAGES = ("procurando", "lendo", "separando", "editando")
+OPEN_WEIGHTS = {"procurando": 0.02, "lendo": 0.55, "separando": 0.08, "editando": 0.35}
+OPEN_ENDED = ("concluido", "parado", "falhou")
+OPEN_BUSY_TEXT = "Já estou abrindo uma pasta. Aguarde terminar."
+OPEN_CLOSING_TEXT = "O programa está sendo fechado."
+OPEN_STOPPING_TEXT = "Parando…"
+OPEN_STOPPED_TEXT = "Abertura cancelada. Nenhuma foto foi alterada."
+OPEN_FAILED_TEXT = (
+    "Não consegui abrir esta pasta. Confira se as fotos continuam lá e tente de novo."
+)
+OPEN_ESTIMATE_SECONDS = 15  # no time left is shown before this much time...
+OPEN_ESTIMATE_PHOTOS = 10  # ...and this many photos read
+OPEN_JOIN_SECONDS = 5.0
+OPEN_KEEP_JOBS = 20
+DRAFT_REPLACED_TEXT = "Prévia substituída."
+
+
+class OpenBusy(Exception):
+    """Another folder is being opened (HTTP 409); the message is user-facing."""
+
+
+def _count(value):
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+class OpenJob:
+    """State of one folder opening; changed only under the manager's lock."""
+
+    def __init__(self, job_id, started):
+        self.id = job_id
+        self.started = started
+        self.ended = None
+        self.state = "procurando"
+        self.stage = "procurando"
+        self.done = self.total = self.read = self.photos = 0
+        self.name = None
+        self.session_id = None
+        self.error = None
+        self.cancel = threading.Event()
+        self.thread = None
+
+    def progress(self, stage, done, total, name):
+        done, total = _count(done), _count(total)
+        if stage not in OPEN_WEIGHTS or done is None or total is None or self.state in OPEN_ENDED:
+            return
+        self.stage, self.done, self.total = stage, done, total
+        self.name = None
+        if isinstance(name, str):  # the file name only, never its folder
+            self.name = re.split(r"[\\/]", name)[-1] or None
+        if stage == "lendo":
+            self.read = max(self.read, done)
+        elif stage != "procurando":
+            self.read = max(self.read, total)  # past reading, every photo was read
+        if self.state != "parando":
+            self.state = stage
+
+    def finish(self, state, now, *, session_id=None, photos=0, error=None):
+        self.state, self.ended = state, now
+        self.session_id, self.photos, self.error = session_id, photos, error
+        self.name = None
+
+    def fraction(self):
+        if self.state == "concluido":
+            return 1.0
+        index = OPEN_STAGES.index(self.stage)
+        part = min(1.0, self.done / self.total) if self.total else 0.0
+        before = sum(OPEN_WEIGHTS[stage] for stage in OPEN_STAGES[:index])
+        return round(min(1.0, before + OPEN_WEIGHTS[self.stage] * part), 4)
+
+    def text(self):
+        if self.state == "procurando":
+            return "Procurando as fotos na pasta…"
+        if self.state == "lendo":
+            return f"Lendo as fotos: {self.done} de {self.total}"
+        if self.state == "separando":
+            return "Separando por luz parecida…"
+        if self.state == "editando":
+            return f"Editando: {self.done} de {self.total}"
+        if self.state == "concluido":
+            if self.photos == 1:
+                return "Pronto! 1 foto aberta."
+            return f"Pronto! {self.photos} fotos abertas."
+        if self.state == "parando":
+            return OPEN_STOPPING_TEXT
+        if self.state == "parado":
+            return OPEN_STOPPED_TEXT
+        return self.error or OPEN_FAILED_TEXT
+
+    def view(self, now):
+        elapsed = max(0.0, (self.ended if self.ended is not None else now) - self.started)
+        fraction = self.fraction()
+        left = None
+        if self.state == "concluido":
+            left = 0
+        elif (
+            self.state in OPEN_STAGES
+            and elapsed >= OPEN_ESTIMATE_SECONDS
+            and self.read >= OPEN_ESTIMATE_PHOTOS
+            and 0 < fraction < 1
+        ):
+            left = round(elapsed * (1 - fraction) / fraction)
+        return {
+            "trabalho": self.id,
+            "estado": self.state,
+            "texto": self.text(),
+            "feitas": self.done,
+            "total": self.total,
+            "fracao": fraction,
+            "segundos_passados": int(elapsed),
+            "segundos_restantes": left,
+            "foto_atual": self.name,
+            "session_id": self.session_id,
+            "erro": self.error,
+        }
+
+
+class OpenJobManager:
+    """Opens one folder at a time in its own thread, never under the server lock."""
+
+    def __init__(self, server, clock=time.monotonic, join_seconds=OPEN_JOIN_SECONDS):
+        self.server = server
+        self.clock = clock
+        self.join_seconds = join_seconds
+        self._lock = threading.Lock()
+        self._jobs = {}
+        self._current = None
+        self._closing = False
+
+    def start(self, source_dir):
+        """Quick checks here (ValueError/OSError become a 400); the slow part in a thread."""
+        src_path = self.server.check_source(source_dir)
+        with self._lock:
+            if self._closing:
+                raise OpenBusy(OPEN_CLOSING_TEXT)
+            if self._current is not None and self._current.state not in OPEN_ENDED:
+                raise OpenBusy(OPEN_BUSY_TEXT)
+            job = OpenJob("a_" + secrets.token_hex(8), self.clock())
+            for old in list(self._jobs)[: max(0, len(self._jobs) - OPEN_KEEP_JOBS + 1)]:
+                del self._jobs[old]
+            self._jobs[job.id] = self._current = job
+            job.thread = threading.Thread(
+                target=self._work, args=(job, src_path), name=f"fotolote-abrir-{job.id}"
+            )
+            job.thread.daemon = True  # a stuck decoder never keeps the program from closing
+            job.thread.start()
+            return job.view(self.clock())
+
+    def _work(self, job, src_path):
+        def progress(stage, done, total, name):
+            with self._lock:
+                job.progress(stage, done, total, name)
+
+        try:
+            created = session.create_session(
+                self.server.db_path,
+                src_path,
+                detector=self.server.detector,
+                progress=progress,
+                cancel=job.cancel,
+            )
+        except session.OpenCancelled:
+            with self._lock:
+                job.finish("parado", self.clock())
+            return
+        except Exception as exc:  # noqa: BLE001 - never expose paths or tracebacks
+            applog.log_event("abertura_falhou", erro=type(exc).__name__)
+            text = str(exc) if isinstance(exc, session.DatabaseTooNew) else OPEN_FAILED_TEXT
+            with self._lock:
+                job.finish("falhou", self.clock(), error=text)
+            return
+        if not self.server.register_session(created):  # the program closed meanwhile
+            with suppress(Exception):
+                created.close()
+            with self._lock:
+                job.finish("parado", self.clock())
+            return
+        try:
+            photos = len(created.get_state()["photos"])
+        except Exception:  # noqa: BLE001 - the count is only for the sentence
+            photos = job.total
+        with self._lock:
+            job.finish("concluido", self.clock(), session_id=created.session_id, photos=photos)
+
+    def status(self, job_id=None):
+        """C4 state of a job (None if unknown); without an id, the current or last one."""
+        with self._lock:
+            job = self._current if job_id is None else self._jobs.get(job_id)
+            return None if job is None else job.view(self.clock())
+
+    def cancel(self, job_id):
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None
+            if job.state not in OPEN_ENDED:
+                job.cancel.set()
+                job.state = "parando"
+            return job.view(self.clock())
+
+    def shutdown(self, timeout=None):
+        with self._lock:
+            self._closing = True
+            job = self._current
+            if job is not None and job.state not in OPEN_ENDED:
+                job.cancel.set()
+                job.state = "parando"
+        if job is not None and job.thread is not None:
+            job.thread.join(self.join_seconds if timeout is None else timeout)
+
+
+class DraftTurns:
+    """Drafts of one photo are drawn one at a time; when her turn comes, an older one that
+    a newer draft has replaced is answered without drawing anything."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._latest = {}
+        self._turns = {}
+
+    def latest(self, key):
+        with self._lock:
+            return self._latest.get(key, 0)
+
+    def take(self, key):
+        with self._lock:
+            number = self._latest[key] = self._latest.get(key, 0) + 1
+            return number, self._turns.setdefault(key, threading.Lock())
+
+
+# SERVIDOR-RAPIDO-END
+
+
 class FotoloteHTTPServer(ThreadingHTTPServer):
     # The overview asks for dozens of thumbnails at once: the default backlog of 5 pending
     # connections would refuse some of them while the others are being answered.
@@ -672,6 +909,11 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         self._lock = threading.RLock()
         self._sessions = {}
         self._latest_session_id = None
+        # SERVIDOR-RAPIDO-BEGIN
+        self._closed = False
+        self.open_jobs = OpenJobManager(self)
+        self.drafts = DraftTurns()
+        # SERVIDOR-RAPIDO-END
         options = {
             "render": export_render,
             "disk_usage": export_disk_usage,
@@ -708,18 +950,32 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
             self._latest_session_id = loaded.session_id
             return loaded
 
-    def open_new_session(self, source_dir):
+    # SERVIDOR-RAPIDO-BEGIN: the slow part of opening never holds the server lock
+    def check_source(self, source_dir):
+        """Quick refusals before any photo is read (ValueError/OSError, plain 400)."""
+        src_path = Path(source_dir)
+        preview.validate_outside_source(self.cache.cache_dir, src_path)
+        preview.validate_outside_source(self.db_path, src_path)
+        return src_path
+
+    def register_session(self, created):
+        """Make a freshly opened session the current one; False once the server is closed."""
         with self._lock:
-            src_path = Path(source_dir)
-            preview.validate_outside_source(self.cache.cache_dir, src_path)
-            created = session.create_session(
-                self.db_path,
-                src_path,
-                detector=self.detector,
-            )
+            if self._closed:
+                return False
             self._sessions[created.session_id] = created
             self._latest_session_id = created.session_id
-            return created
+            return True
+
+    def open_new_session(self, source_dir):
+        src_path = self.check_source(source_dir)
+        created = session.create_session(self.db_path, src_path, detector=self.detector)
+        if not self.register_session(created):
+            created.close()
+            raise ValueError(OPEN_CLOSING_TEXT)
+        return created
+
+    # SERVIDOR-RAPIDO-END
 
     def busy_reason(self, rev=None):
         """Plain text when a recording runs or waits (for `rev`, or anywhere when None)."""
@@ -742,12 +998,14 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         return None
 
     def server_close(self):
+        self.open_jobs.shutdown()  # SERVIDOR-RAPIDO: stop an opening before anything else
         self.stacks.shutdown()  # stop the look-alike search before any session is closed
         self.relinks.shutdown()
         self.restores.shutdown()
         busy = self.queue.shutdown(self.queue_timeout)
         busy = busy | self.exports.shutdown()
         with self._lock:
+            self._closed = True  # SERVIDOR-RAPIDO: a late opening is closed, not registered
             for sid, rev in self._sessions.items():
                 if sid not in busy:  # never close a connection under a still-running export
                     rev.close()
@@ -818,6 +1076,12 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _send_open_job(self, view):  # SERVIDOR-RAPIDO
+        if view is None:
+            self._send_json(404, {"erro": "Não encontrei esta abertura de pasta."})
+        else:
+            self._send_json(200, view)
+
     def _read_json_body(self):
         length = int(self.headers.get("Content-Length") or 0)
         if length < 0 or length > 1_000_000:
@@ -840,8 +1104,13 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
 
         if path == "/favicon.ico":
-            self.send_response(204)
-            self.end_headers()
+            # The program icon for the window and the taskbar; nothing private, no token.
+            self._send_bytes(
+                200,
+                "image/x-icon",
+                (STATIC_DIR / "icone.ico").read_bytes(),
+                extra_headers={"Cache-Control": "max-age=86400"},
+            )
             return
 
         if path == "/":
@@ -883,14 +1152,27 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
 
         self._send_json(404, {"erro": "Endereço não encontrado."})
 
+    def _discard_body(self):
+        """Read and drop the body of a refused request: if it stays unread, Windows may drop
+        the connection before the answer arrives (WinError 10053). Bodies over the limit are
+        left alone and the connection is closed anyway."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return
+        if 0 < length <= 1_000_000:
+            self.rfile.read(length)
+
     def do_POST(self):
         if not self._valid_host() or not self._valid_origin():
+            self._discard_body()
             self._send_json(403, {"erro": "Origem local inválida."})
             return
 
         parsed = urlparse(self.path)
         path = parsed.path
         if not path.startswith("/api/") or not self._has_valid_header_token():
+            self._discard_body()
             self._send_json(403, {"erro": "Acesso local não autorizado."})
             return
 
@@ -915,6 +1197,19 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/queue":
                 self._send_json(200, self.server.queue.snapshot())
+                return
+
+            if path == "/api/presenca":  # PRESENCA: the page is still open
+                self.server.last_page_seen = time.monotonic()
+                self._send_json(200, {})
+                return
+
+            m_job = re.fullmatch(r"/api/open-jobs/([A-Za-z0-9_]+)", path)
+            if m_job:  # SERVIDOR-RAPIDO: state of the folder being opened
+                if m_job.group(1) == "atual":
+                    self._send_json(200, self.server.open_jobs.status() or {"trabalho": None})
+                else:
+                    self._send_open_job(self.server.open_jobs.status(m_job.group(1)))
                 return
 
             if self._handle_update("GET", path, {}):  # F27
@@ -951,29 +1246,18 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 if "rev" in query and query["rev"] != [str(info["recipe_revision_id"])]:
                     self._send_json(409, {"erro": "A foto mudou. Recarregue a página."})
                     return
-                if asked_size is not None:
-                    # The enlarged preview is big: decoded outside the server lock (the cache
-                    # has one short lock per file), like the thumbnails.
-                    _, jpeg_bytes = self.server.cache.read_preview(
-                        info["source_dir"],
-                        info["rel_path"],
-                        info["kind"],
-                        info["sha256"],
-                        controls=info["controls"],
-                        variant=variant,
-                        size=preview.DETAIL_SIZE,
-                    )
-                else:
-                    with self.server._lock:
-                        preview_path = self.server.cache.get_preview(
-                            info["source_dir"],
-                            info["rel_path"],
-                            info["kind"],
-                            info["sha256"],
-                            controls=info["controls"],
-                            variant=variant,
-                        )
-                        jpeg_bytes = preview_path.read_bytes()
+                # SERVIDOR-RAPIDO: every preview is decoded outside the server lock (the cache
+                # has one short lock per file and limits the decodings), like the thumbnails,
+                # so the before and after of a photo are made side by side.
+                _, jpeg_bytes = self.server.cache.read_preview(
+                    info["source_dir"],
+                    info["rel_path"],
+                    info["kind"],
+                    info["sha256"],
+                    controls=info["controls"],
+                    variant=variant,
+                    size=None if asked_size is None else preview.DETAIL_SIZE,
+                )
                 self._send_bytes(
                     200,
                     "image/jpeg",
@@ -1019,8 +1303,20 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 if not source_dir:
                     self._send_json(400, {"erro": "Informe o caminho da pasta de fotos."})
                     return
-                rev = self.server.open_new_session(source_dir)
-                self._send_json(201, rev.get_state())
+                if payload.get("esperar") is True:  # old synchronous answer (tests, CLI)
+                    rev = self.server.open_new_session(source_dir)
+                    self._send_json(201, rev.get_state())
+                    return
+                # SERVIDOR-RAPIDO: quick refusals here, the opening itself in the background
+                try:
+                    self._send_json(202, self.server.open_jobs.start(source_dir))
+                except OpenBusy as busy:
+                    self._send_json(409, {"erro": str(busy)})
+                return
+
+            m_job = re.fullmatch(r"/api/open-jobs/([A-Za-z0-9_]+)/cancel", path)
+            if m_job:  # SERVIDOR-RAPIDO
+                self._send_open_job(self.server.open_jobs.cancel(m_job.group(1)))
                 return
 
             if path == "/api/pick-folder":
@@ -1070,16 +1366,30 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 info = rev.get_source_for_preview(
                     source_id, draft_controls=payload.get("controls") or {}
                 )
-                with self.server._lock:
-                    preview_path = self.server.cache.get_preview(
+
+                # SERVIDOR-RAPIDO: outside the server lock. Slider drafts (`ultimo_vale`) of a
+                # photo go one at a time and, when her turn comes, an older draft a newer one
+                # replaced is not drawn. Other previews on this route (the crop picture, the
+                # preview of an alert fix) are always drawn (REPARO-RASCUNHO).
+                def draw():
+                    return self.server.cache.read_preview(
                         info["source_dir"],
                         info["rel_path"],
                         info["kind"],
                         info["sha256"],
                         controls=info["controls"],
                         variant="after",
-                    )
-                    jpeg_bytes = preview_path.read_bytes()
+                    )[1]
+
+                if payload.get("ultimo_vale") is True:
+                    number, turn = self.server.drafts.take((sid, source_id))
+                    with turn:
+                        if number != self.server.drafts.latest((sid, source_id)):
+                            self._send_json(409, {"erro": DRAFT_REPLACED_TEXT})
+                            return
+                        jpeg_bytes = draw()
+                else:
+                    jpeg_bytes = draw()
                 self._send_bytes(
                     200,
                     "image/jpeg",

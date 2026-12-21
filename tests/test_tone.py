@@ -1382,3 +1382,42 @@ def test_f22_tune_extreme_gain_alone_asks_for_no_look():
     assert not set(result["review"]) & set(tone.REVIEW_ATTENTION)
     for reason in (tone.REVIEW_UNCERTAIN, tone.REVIEW_UNLIT, tone.REVIEW_FIT_LIMIT):
         assert reason in tone.REVIEW_ATTENTION
+
+
+# E1-IMAGEM-BEGIN
+def _blur_with_take(plane, sigma):
+    """The blur as it was, one `np.take` per tap: the reference for the faster one."""
+    radius = math.ceil(3 * sigma)
+    taps = np.exp(-0.5 * (np.arange(-radius, radius + 1) / sigma) ** 2)
+    taps = (taps / taps.sum()).astype(plane.dtype)
+    out = np.asarray(plane)
+    for axis in (0, 1):
+        pad = [(0, 0)] * out.ndim
+        pad[axis] = (radius, radius)
+        padded = np.pad(out, pad, mode="reflect")
+        size = out.shape[axis]
+        acc = np.zeros_like(out)
+        for i, tap in enumerate(taps):
+            acc += tap * np.take(padded, np.arange(i, i + size), axis=axis)
+        out = acc
+    return out
+
+
+def test_e1_blur_gives_the_very_same_pixels_without_take(monkeypatch):
+    rng = np.random.default_rng(11)
+    cases = []
+    for shape in ((40, 33), (64, 64), (7, 9), (20, 30, 3)):
+        plane = rng.random(shape, dtype=np.float32)
+        for sigma in (0.8, 1.0, 1.5):
+            cases.append((plane, sigma, _blur_with_take(plane, sigma)))
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("np.take copia a imagem inteira a cada passo")
+
+    monkeypatch.setattr(tone.np, "take", refuse)
+    for plane, sigma, expected in cases:
+        got = tone.blur(plane, sigma)
+        assert got.dtype == expected.dtype and np.array_equal(got, expected)
+
+
+# E1-IMAGEM-END

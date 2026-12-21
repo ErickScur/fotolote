@@ -163,7 +163,9 @@ def make_groups(session, streams, boundaries, exceptions, features):
     return result
 
 
-def build(manifest, source):
+def build(manifest, source, measured=None):
+    """Groups of the selected photos. `measured` (ABERTURA): measurements already taken from the
+    bytes the inventory read, by name; nothing is read again and a missing name is a failure."""
     if not isinstance(manifest, dict) or manifest.get("schema") != 1:
         raise ValueError("Manifesto incompatível")
     session = manifest["session"]
@@ -178,7 +180,9 @@ def build(manifest, source):
         try:
             if item is None or path.is_absolute() or ".." in path.parts:
                 raise ValueError("Item inválido")
-            if linked(source / path):
+            if measured is not None:  # ABERTURA
+                features[name] = measured[name]
+            elif linked(source / path):
                 errors[name] = "link ignorado"
             elif digest(source / path) != item["sha256"]:
                 errors[name] = "fonte alterada"

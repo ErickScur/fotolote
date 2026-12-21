@@ -102,6 +102,41 @@ def test_pair_needs_same_known_body(tmp_path, monkeypatch, serial):
     assert "body" not in data["items"][0]
 
 
+# PARES-SEM-SERIE-BEGIN
+def test_pair_without_body_serial_in_both_files_is_one_photo(tmp_path, monkeypatch):
+    """Cameras that write no body serial: same name, model and capture time are one shot."""
+    jpg(tmp_path / "DSC_0042.JPG")
+    (tmp_path / "DSC_0042.NEF").write_bytes(b"sensor")
+    monkeypatch.setattr("fotolote.inventory.check_nef", lambda p: ("model", "time", ""))
+    monkeypatch.setattr("fotolote.inventory.check_jpeg", lambda p: ("model", "time", ""))
+    data = inventory(tmp_path, "s")
+    assert data["selected"] == ["DSC_0042.JPG"]
+    assert data["pairs"] == [["DSC_0042.JPG", "DSC_0042.NEF"]]
+    assert inventory(tmp_path, "s", True)["selected"] == ["DSC_0042.NEF"]
+
+
+@pytest.mark.parametrize(
+    ("nef", "jpeg"),
+    [
+        (("model", "", ""), ("model", "", "")),  # no capture time: nothing confirms the pair
+        (("", "time", ""), ("", "time", "")),  # no model either
+        (("model", "time", ""), ("model", "other", "")),  # different moments
+        (("other", "time", ""), ("model", "time", "")),  # different cameras
+    ],
+)
+def test_pair_without_serial_still_needs_model_and_time(tmp_path, monkeypatch, nef, jpeg):
+    jpg(tmp_path / "DSC_0042.JPG")
+    (tmp_path / "DSC_0042.NEF").write_bytes(b"sensor")
+    monkeypatch.setattr("fotolote.inventory.check_nef", lambda p: nef)
+    monkeypatch.setattr("fotolote.inventory.check_jpeg", lambda p: jpeg)
+    data = inventory(tmp_path, "s")
+    assert len(data["selected"]) == 2
+    assert data["pairs"] == []
+
+
+# PARES-SEM-SERIE-END
+
+
 def test_partial_io(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     root = Path("source")

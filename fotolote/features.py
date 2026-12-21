@@ -20,18 +20,85 @@ def decode(srgb):
     return np.where(srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
 
 
+# E1-IMAGEM-BEGIN
+# `decode` of every 8-bit value: a table lookup gives the very same numbers, far faster
+LINEAR_8BIT = decode(np.arange(256, dtype=np.float32) / 255).astype(np.float32)
+_LINEAR_TABLE = LINEAR_8BIT.tolist()  # the same table for Pillow (8-bit band -> float band)
+
+
+def linearize8(pixels):
+    """`decode(pixels / 255)` of 8-bit pixels, as float32, by table lookup."""
+    return LINEAR_8BIT[np.asarray(pixels, dtype=np.uint8)]
+
+
+def draft_box(size, target):
+    """Box for `Image.draft` with the long side at `target` and the photo's own shape.
+
+    A square box stops the JPEG decoder at the scale the short side allows; with the real
+    proportions both sides stay at or above the target while far fewer pixels are decoded.
+    """
+    width, height = size
+    longest = max(width, height, 1)
+    return (
+        max(1, math.ceil(target * width / longest)),
+        max(1, math.ceil(target * height / longest)),
+    )
+
+
+def _step(shape, size):
+    return math.ceil(max(shape[:2]) / size)
+
+
 def shrink(pixels, size):
-    step = math.ceil(max(pixels.shape[:2]) / size)
+    """Mean of whole step x step blocks (the incomplete edge is dropped), long side <= size."""
+    step = _step(pixels.shape, size)
     if step < 2:
         return pixels
+    if not np.issubdtype(pixels.dtype, np.floating):
+        pixels = pixels.astype(np.float64)
     h, w = (n // step * step for n in pixels.shape[:2])
-    return pixels[:h, :w].reshape(h // step, step, w // step, step, 3).mean(axis=(1, 3))
+    pixels = pixels[:h, :w]
+    rows = pixels[0::step].copy()  # sums of contiguous slices: no strided reductions
+    for i in range(1, step):
+        rows += pixels[i::step]
+    rows = rows.reshape(h // step, w // step, step, *pixels.shape[2:])
+    out = rows[:, :, 0].copy()
+    for j in range(1, step):
+        out += rows[:, :, j]
+    return out * out.dtype.type(1 / (step * step))
+
+
+def linear_reduced(image, size):
+    """`shrink(linearize8(image), size)` of an 8-bit RGB picture, made by Pillow band by band.
+
+    Same numbers up to float rounding; the bands never exist in float at full size together
+    and Pillow works without holding the interpreter, so several photos run side by side.
+    """
+    if image.mode != "RGB":
+        image = image.convert("RGB")
+    step = _step((image.height, image.width), size)
+    if step >= 2:
+        width, height = image.width // step * step, image.height // step * step
+        if (width, height) != image.size:
+            image = image.crop((0, 0, width, height))
+    planes = []
+    for band in image.split():
+        plane = band.point(_LINEAR_TABLE, "F")
+        planes.append(np.asarray(plane.reduce(step) if step >= 2 else plane, dtype=np.float32))
+    return np.stack(planes, axis=-1)
+
+
+# E1-IMAGEM-END
 
 
 def linear_thumbnail(path, kind, size=256):
-    """Linear sRGB float32 (h, w, 3) in [0, 1] with the longest side at most `size`."""
+    """Linear sRGB float32 (h, w, 3) in [0, 1] with the longest side at most `size`.
+
+    `path` may also be a binary stream of the file already read into memory (one read per
+    file when a folder is opened: the same bytes give the hash and the thumbnail).
+    """
     if kind == "nef":
-        with rawpy.imread(str(path)) as raw:
+        with rawpy.imread(path if hasattr(path, "read") else str(path)) as raw:
             rgb = raw.postprocess(
                 half_size=True,
                 use_camera_wb=True,
@@ -46,12 +113,11 @@ def linear_thumbnail(path, kind, size=256):
         if original.format not in {"JPEG", "MPO"}:
             raise ValueError("Formato inesperado")
         original.seek(0)
-        original.draft("RGB", (size * 4, size * 4))
+        original.draft("RGB", draft_box(original.size, size * 4))  # E1-IMAGEM
         pixels, _ = convert(original, camera=True)
         pixels.info["exif"] = original.getexif().tobytes()
         pixels = ImageOps.exif_transpose(pixels)
-    linear = decode(np.asarray(pixels.convert("RGB"), dtype=np.float32) / 255)
-    return shrink(linear, size).astype(np.float32)
+    return linear_reduced(pixels, size)  # E1-IMAGEM: table + block mean, no float power
 
 
 def exposure(path):

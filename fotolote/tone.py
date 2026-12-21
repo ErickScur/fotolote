@@ -397,8 +397,12 @@ def blur(plane, sigma):
         padded = np.pad(out, pad, mode="reflect")
         size = out.shape[axis]
         acc = np.zeros_like(out)
+        term = np.empty_like(out)  # E1-IMAGEM: one buffer, a view per tap, the very same sums
+        window = [slice(None)] * out.ndim
         for i, tap in enumerate(taps):
-            acc += tap * np.take(padded, np.arange(i, i + size), axis=axis)
+            window[axis] = slice(i, i + size)
+            np.multiply(tap, padded[tuple(window)], out=term)
+            acc += term
         out = acc
     return out
 

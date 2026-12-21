@@ -21,6 +21,9 @@ LOCK_WAIT_SECONDS = 10.0  # a second double click waits this long for a starting
 LOCK_FRESH_SECONDS = 30.0  # an older lock of a silent process is not trusted (pid reuse)
 IDLE_SECONDS = 600.0  # default browser only: leave when the page has been silent this long
 IDLE_POLL_SECONDS = 15.0
+# Edge handed the window to another of its processes: leave when the page has been silent this
+# long. The page gives a sign of life every 30 s (once a minute at most when hidden).
+HANDOFF_IDLE_SECONDS = 180.0
 _AUTO = object()
 EDGE_SUFFIX = os.path.join("Microsoft", "Edge", "Application", "msedge.exe")
 START_ERROR_TEXT = (
@@ -280,7 +283,17 @@ def _open_existing(url, platform, env, paths, popen, open_browser, edge_exists, 
 
 
 def _open_window(
-    url, platform, env, paths, popen, open_browser, edge_exists, min_seconds, server, message_box
+    url,
+    platform,
+    env,
+    paths,
+    popen,
+    open_browser,
+    edge_exists,
+    min_seconds,
+    server,
+    message_box,
+    on_handoff=lambda: None,
 ):
     command = browser_command(url, platform, find_edge(env, edge_exists), paths["profile"])
     if command is None:
@@ -299,9 +312,12 @@ def _open_window(
             process.wait()
         except Exception:  # noqa: BLE001 - never let the watcher die loudly
             return
-        # A very quick exit means Edge handed the window to another process: keep serving.
+        # A very quick exit means Edge handed the window to another process: keep serving,
+        # and leave once the page goes quiet (JANELA-ENTREGUE).
         if time.monotonic() - started >= min_seconds:
             server.shutdown()
+        else:
+            on_handoff()
 
     threading.Thread(target=watch, daemon=True).start()
     return False  # Edge window: closing it ends the program
@@ -345,6 +361,7 @@ def main(
     alive=instance_alive,
     edge_exists=os.path.exists,
     edge_min_seconds=2.0,
+    handoff_idle_seconds=HANDOFF_IDLE_SECONDS,
     update_transport=_AUTO,
     hard_exit=_hard_exit,
     idle_seconds=IDLE_SECONDS,
@@ -420,6 +437,7 @@ def main(
                 edge_min_seconds,
                 server,
                 message_box,
+                on_handoff=lambda: _start_idle_watch(server, handoff_idle_seconds, idle_poll, done),
             )
             if default_browser:
                 _start_idle_watch(server, idle_seconds, idle_poll, done)

@@ -10,8 +10,13 @@ import sqlite3
 import threading
 import time
 import unicodedata
+from collections import OrderedDict
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor
+from concurrent.futures import wait as futures_wait
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+
+import numpy as np
 
 from . import (
     alerts,
@@ -21,13 +26,14 @@ from . import (
     geometry,
     groups,
     inventory,
+    opening,
     presets,
     stacks,
     tone,
 )
 from .preview import validate_outside_source
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 LENS_NOTE = {
     "ligada": False,
     "texto": "Correção de lente desligada: não há perfil confiável para esta lente.",
@@ -351,6 +357,75 @@ RETRY_ON_OPEN_MAX = 50  # failures read again when the session opens; more waits
 PLAN_TTL = 120.0  # seconds a previewed plan may be reused by the apply that follows it
 PLAN_MEMORY = 2  # previewed plans kept at a time
 
+# SESSAO-RAPIDA-BEGIN: thumbnails kept in memory and photos measured side by side
+THUMB_STORE_BYTES = 384 * 1024 * 1024  # linear 256 px thumbnails kept for the whole program
+WORKERS = max(1, min(6, os.cpu_count() or 1))  # photos read and measured at the same time
+
+
+class _ThumbStore:
+    """Linear thumbnails by key, the least recently used dropped first beyond `limit` bytes.
+
+    Each entry carries the stamp (path, size, modification time) of the file it came from:
+    a lookup with another stamp finds nothing, so a moved, rewritten or missing file is read
+    again as before. The arrays are read-only: several threads use the same one.
+    """
+
+    def __init__(self, limit):
+        self.limit = int(limit)
+        self.used = 0
+        self._items = OrderedDict()
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def stamp(path):
+        info = os.stat(path)
+        return (str(path), info.st_size, info.st_mtime_ns)
+
+    def get(self, key, stamp):
+        with self._lock:
+            found = self._items.get(key)
+            if found is None or found[1] != stamp:
+                return None
+            self._items.move_to_end(key)
+            return found[0]
+
+    def put(self, key, stamp, thumb):
+        """Keep `thumb`; returns the read-only array kept, or None when it does not fit."""
+        kept = np.asarray(thumb, dtype=np.float32).view()
+        kept.flags.writeable = False
+        with self._lock:
+            old = self._items.pop(key, None)
+            if old is not None:
+                self.used -= old[0].nbytes
+            if kept.nbytes > self.limit:
+                return None
+            while self.used + kept.nbytes > self.limit:
+                _, (gone, _) = self._items.popitem(last=False)
+                self.used -= gone.nbytes
+            self._items[key] = (kept, stamp)
+            self.used += kept.nbytes
+        return kept
+
+    def clear(self):
+        with self._lock:
+            self._items.clear()
+            self.used = 0
+
+
+_THUMBS = _ThumbStore(THUMB_STORE_BYTES)
+
+
+def _parallel(work, items):
+    """`[work(item) for item in items]`, computed by up to WORKERS threads, in order."""
+    items = list(items)
+    if len(items) < 2 or WORKERS < 2:
+        return [work(item) for item in items]
+    with ThreadPoolExecutor(max_workers=min(WORKERS, len(items))) as pool:
+        return list(pool.map(work, items))
+
+
+# SESSAO-RAPIDA-END
+
 
 def _autosave_clock():
     return time.time()
@@ -461,6 +536,23 @@ def _step_v7_to_v8(conn):
         conn.execute(statement)
 
 
+# SESSAO-RAPIDA-BEGIN: v9 finds a photo's last revision by index instead of reading them all
+REVISION_INDEX_SQL = (
+    """
+CREATE INDEX IF NOT EXISTS recipe_revisions_by_source
+ON recipe_revisions (source_id, revision_number)
+""",
+)
+
+
+def _step_v8_to_v9(conn):
+    for statement in REVISION_INDEX_SQL:
+        conn.execute(statement)
+
+
+# SESSAO-RAPIDA-END
+
+
 # Each step upgrades the schema from `key` to `key + 1`; add one step per new SCHEMA_VERSION.
 MIGRATIONS = {
     1: _step_v1_to_v2,
@@ -470,6 +562,7 @@ MIGRATIONS = {
     5: _step_v5_to_v6,
     6: _step_v6_to_v7,
     7: _step_v7_to_v8,
+    8: _step_v8_to_v9,
 }
 
 
@@ -527,6 +620,7 @@ def _open_db(db_path):
                 *AUTO_ADJUST_SCHEMA_SQL,
                 *STACK_SCHEMA_SQL,
                 *DISMISSAL_SCHEMA_SQL,
+                *REVISION_INDEX_SQL,  # SESSAO-RAPIDA
             ):
                 conn.execute(statement)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -638,6 +732,19 @@ class GroupNotFound(ReviewRefused):
 
 class OriginMissing(ReviewRefused):
     """The photo folder cannot be reached right now: nothing may be computed or written."""
+
+
+# REPARO-ESTADO-BEGIN
+def _state_copy(value):
+    """Copy of the plain JSON-like state (dicts, lists, scalars): far cheaper than deepcopy."""
+    if type(value) is dict:
+        return {key: _state_copy(item) for key, item in value.items()}
+    if type(value) is list:
+        return [_state_copy(item) for item in value]
+    return value
+
+
+# REPARO-ESTADO-END
 
 
 class ReviewSession:
@@ -801,13 +908,137 @@ class ReviewSession:
         if _tone_changed(existing, new_controls):
             self._conn.execute(DROP_MODEL_MARK, (row["id"],))
 
-    def _evaluate_photo_alerts(self, source_dir, rel_path, kind, controls):
+    def _evaluate_photo_alerts(self, source_dir, rel_path, kind, controls, row=None):
         try:
-            thumb = features.linear_thumbnail(Path(source_dir) / rel_path, kind)
+            if row is None:  # SESSAO-RAPIDA: with the photo's row the kept thumbnail is used
+                thumb = features.linear_thumbnail(Path(source_dir) / rel_path, kind)
+            else:
+                thumb = self._thumb_for(source_dir, row)
         except Exception:  # noqa: BLE001 - safe fallback if source became unreadable
             return alerts.evaluate_alerts(None, read_error=True)
         thumb = geometry.apply(thumb, (controls or {}).get("geometry"))  # "Corte próximo" is
         return alerts.evaluate_alerts(thumb, controls=controls, detector=self._detector)
+
+    # SESSAO-RAPIDA-BEGIN: one way in to the photo's linear thumbnail (C3)
+
+    def _thumb_key(self, row):
+        """Key of the kept thumbnail, or None when the photo's content is not known."""
+        sha = row["sha256"]
+        return (self.session_id, row["id"], sha) if sha else None
+
+    def _thumb_for(self, source_dir, row):
+        """Linear 256 px thumbnail (read-only), from memory when the file is unchanged.
+
+        Reads the file with `features.linear_thumbnail` otherwise, and raises as it does.
+        """
+        path = Path(source_dir) / row["rel_path"]
+        key = self._thumb_key(row)
+        try:
+            stamp = None if key is None else _ThumbStore.stamp(path)
+        except OSError:
+            stamp = None
+        if stamp is not None:
+            kept = _THUMBS.get(key, stamp)
+            if kept is not None:
+                return kept
+        thumb = features.linear_thumbnail(path, row["kind"])
+        if stamp is not None:
+            kept = _THUMBS.put(key, stamp, thumb)
+            if kept is not None:
+                return kept
+        return thumb
+
+    def remember_thumbnails(self, mapping):
+        """C3: keep thumbnails already computed, {photo id: linear 256 px}; returns how many.
+
+        Unknown, unreadable or missing photos are ignored. A kept thumbnail is used only while
+        the photo's content hash and its file (path, size and date) stay the same.
+        """
+        with self._lock:
+            folder = Path(self._session_row()["source_dir"])
+            rows = {
+                r["id"]: r
+                for r in self._conn.execute(
+                    "SELECT id, rel_path, sha256 FROM sources "
+                    "WHERE session_id = ? AND readable = 1 AND sha256 != ''",
+                    (self.session_id,),
+                )
+            }
+        kept = 0
+        for source_id, thumb in mapping.items():
+            row = rows.get(source_id)
+            if row is None or thumb is None:
+                continue
+            try:
+                stamp = _ThumbStore.stamp(folder / row["rel_path"])
+            except OSError:
+                continue
+            if _THUMBS.put(self._thumb_key(row), stamp, thumb) is not None:
+                kept += 1
+        return kept
+
+    @staticmethod
+    def _job_key(source_dir, row, controls):
+        return (
+            str(source_dir),
+            row["id"],
+            row["sha256"],
+            row["rel_path"],
+            json.dumps(controls, sort_keys=True),
+        )
+
+    def _early_alerts(self, source_dir, jobs):
+        """Outside the lock, side by side: the alerts of each (row, controls) job, by key."""
+        found = _parallel(
+            lambda job: self._evaluate_photo_alerts(
+                source_dir, job[0]["rel_path"], job[0]["kind"], job[1], job[0]
+            ),
+            jobs,
+        )
+        return {
+            self._job_key(source_dir, row, controls): ev
+            for (row, controls), ev in zip(jobs, found, strict=True)
+        }
+
+    def _alerts_from(self, early, source_dir, row, controls):
+        """The alerts computed early for this very photo and controls, else computed now."""
+        found = early.get(self._job_key(source_dir, row, controls))
+        if found is not None:
+            return found
+        return self._evaluate_photo_alerts(source_dir, row["rel_path"], row["kind"], controls, row)
+
+    def _one_photo_snapshot(self, row):
+        """Undo snapshot of one photo with its adaptation record: what a geometry or an
+        individual adjustment can change, instead of a copy of the whole session."""
+        found = self._conn.execute(
+            "SELECT * FROM auto_adjustments WHERE source_id = ?", (row["id"],)
+        ).fetchone()
+        return {**self._photo_snapshot(row), "auto_adjustment": dict(found) if found else None}
+
+    def _warm_thumbs(self, source_ids):
+        """Read the photos' thumbnails into memory WITHOUT the lock, so the locked work that
+        follows finds them there. A failure is ignored: the locked path reads and answers."""
+        ids = [i for i in source_ids if isinstance(i, str)]
+        if not ids:
+            return
+        with self._lock:
+            folder = self._session_row()["source_dir"]
+            rows = self._conn.execute(
+                "SELECT id, rel_path, kind, sha256 FROM sources "
+                "WHERE session_id = ? AND readable = 1 AND sha256 != '' "
+                f"AND id IN ({','.join('?' * len(ids))})",
+                (self.session_id, *ids),
+            ).fetchall()
+
+        def warm(row):
+            try:
+                self._thumb_for(folder, row)
+            except Exception:  # noqa: BLE001, S110 - the locked path reports it
+                pass
+
+        _parallel(warm, rows)
+
+    # SESSAO-RAPIDA-END
 
     def _refresh_group_sample(self, group_id, sample_seed):
         rows = self._conn.execute(
@@ -882,7 +1113,32 @@ class ReviewSession:
                 for r in rows
             ]
 
+    # SESSAO-RAPIDA-BEGIN: the state is built again only after something was written
+
+    def _write_mark(self):
+        """Changes as soon as anything is written to the database, by this connection
+        (committed or not) or by another one (committed), or when the schema changes."""
+        return (
+            self._conn.total_changes,
+            self._conn.execute("PRAGMA data_version").fetchone()[0],
+            self._conn.execute("PRAGMA schema_version").fetchone()[0],
+        )
+
     def get_state(self):
+        """The whole session for the screen. Kept until the next write; the folder check is
+        done on every call. Every caller gets its own copy: the kept one is never handed out."""
+        with self._lock:
+            mark = self._write_mark()
+            kept = self.__dict__.get("_kept_state")
+            if kept is None or kept[0] != mark:
+                kept = (mark, self._build_state())
+                self._kept_state = kept
+                return _state_copy(kept[1])
+            return {**_state_copy(kept[1]), "origem": self.source_status()}
+
+    # SESSAO-RAPIDA-END
+
+    def _build_state(self):
         with self._lock:
             sess = self._session_row()
             by_step = json.loads(sess["active_seconds_json"])
@@ -1146,20 +1402,31 @@ class ReviewSession:
             current = {
                 r["id"]: r
                 for r in self._conn.execute(
-                    "SELECT s.id, s.rel_path, s.kind, s.iso, r.controls_json FROM sources s "
+                    "SELECT s.id, s.rel_path, s.kind, s.iso, s.sha256, r.controls_json "
+                    "FROM sources s "
                     "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
                     "WHERE s.session_id = ?",
                     (self.session_id,),
                 ).fetchall()
             }
-            fresh = {}
+            redo = []
             for source_id, item in spec["photos"].items():
                 row = current[source_id]
                 before = json.loads(row["controls_json"]) if row["controls_json"] else None
                 if before != item["controls"]:
-                    fresh[source_id] = self._evaluate_photo_alerts(
-                        sess["source_dir"], row["rel_path"], row["kind"], item["controls"]
-                    )
+                    redo.append((source_id, row, item["controls"]))
+            fresh = dict(  # SESSAO-RAPIDA: side by side, from the kept thumbnails
+                zip(
+                    (source_id for source_id, _, _ in redo),
+                    _parallel(
+                        lambda job: self._evaluate_photo_alerts(
+                            sess["source_dir"], job[1]["rel_path"], job[1]["kind"], job[2], job[1]
+                        ),
+                        redo,
+                    ),
+                    strict=True,
+                )
+            )
             with self._conn:
                 sid = self.session_id
                 for source_id in current:
@@ -1263,6 +1530,7 @@ class ReviewSession:
 
     def apply_individual_controls(self, source_id, controls):
         tone.normalize_controls(controls)
+        self._warm_thumbs([source_id])  # SESSAO-RAPIDA: the file is read outside the lock
         with self._lock:
             sess = self._session_row()
             row = self._conn.execute(
@@ -1277,9 +1545,9 @@ class ReviewSession:
             normalized = _merge_controls_for_photo(
                 existing, controls, row["iso"], allow_geometry=True
             )
-            snapshot = self._capture_snapshot()
+            snapshot = self._one_photo_snapshot(row)  # SESSAO-RAPIDA: this photo only
             alert_res = self._evaluate_photo_alerts(
-                sess["source_dir"], row["rel_path"], row["kind"], normalized
+                sess["source_dir"], row["rel_path"], row["kind"], normalized, row
             )
             with self._conn:
                 self._push_undo("individual_controls", snapshot)
@@ -1341,7 +1609,7 @@ class ReviewSession:
     def _read_for_adapt(self, source_dir, row, existing):
         """One thumbnail read per photo, with its own geometry applied and faces detected."""
         try:
-            thumb = features.linear_thumbnail(Path(source_dir) / row["rel_path"], row["kind"])
+            thumb = self._thumb_for(source_dir, row)  # SESSAO-RAPIDA: kept in memory
             thumb = geometry.apply(thumb, existing.get("geometry"))
         except Exception:  # noqa: BLE001 - an unreadable photo is skipped, never fatal
             return None
@@ -1442,10 +1710,8 @@ class ReviewSession:
             raise ValueError("Não consegui ler a foto de referência.")
         ref_controls = _merge_controls_for_photo(existing_of[ref_id], controls, ref_row["iso"])
         reference = autoadjust.measure_reference(ref_read[0], ref_controls, ref_read[1]["boxes"])
-        targets = []
-        for row in rows:
-            if row["is_exception"] and not include_exceptions:
-                continue
+
+        def target(row):  # SESSAO-RAPIDA: one photo, computed side by side with the others
             existing = tone.normalize_controls(existing_of[row["id"]])
             if row["id"] == ref_id:
                 got = ref_read
@@ -1454,7 +1720,7 @@ class ReviewSession:
             else:
                 got = read(row)
                 if got is None:
-                    continue
+                    return None
                 solve_in = {**ref_controls, "wb": existing["wb"]}
                 result = autoadjust.adapt(got[0], reference, solve_in, got[1]["boxes"])
                 incoming = {
@@ -1470,17 +1736,17 @@ class ReviewSession:
                 ev = alerts.evaluate_alerts(
                     got[0], controls=merged, detector=self._detector, face_result=got[1]
                 )
-            targets.append(
-                {
-                    "row": row,
-                    "merged": merged,
-                    "changed": changed,
-                    "medida": medida,
-                    "no_limite": limit,
-                    "alerts": ev,
-                }
-            )
-        return targets
+            return {
+                "row": row,
+                "merged": merged,
+                "changed": changed,
+                "medida": medida,
+                "no_limite": limit,
+                "alerts": ev,
+            }
+
+        wanted = [r for r in rows if include_exceptions or not r["is_exception"]]
+        return [t for t in _parallel(target, wanted) if t is not None]
 
     @staticmethod
     def _adapt_reach(plan):
@@ -1542,12 +1808,19 @@ class ReviewSession:
                 )
                 for r in targets
             }
-        evaluated = {  # reads every photo: outside the lock, so the rest of the program answers
-            r["id"]: self._evaluate_photo_alerts(
-                sess["source_dir"], r["rel_path"], r["kind"], merged_by_id[r["id"]]
+        # reads every photo: outside the lock, so the rest of the program answers
+        evaluated = dict(
+            zip(
+                (r["id"] for r in targets),
+                _parallel(  # SESSAO-RAPIDA: side by side, from the kept thumbnails
+                    lambda r: self._evaluate_photo_alerts(
+                        sess["source_dir"], r["rel_path"], r["kind"], merged_by_id[r["id"]], r
+                    ),
+                    targets,
+                ),
+                strict=True,
             )
-            for r in targets
-        }
+        )
         with self._lock:
             same = self._unchanged_since(targets, group_id)
             # a photo that cannot be read right now gets no revision (never a false failure)
@@ -1870,39 +2143,53 @@ class ReviewSession:
         by_group = {}
         for row in rows:
             by_group.setdefault(row["group_id"], []).append(row)
-        plan, unread = [], 0
+        unread = 0
+        wanted = [  # SESSAO-RAPIDA: every photo of every group measured side by side
+            row
+            for members in by_group.values()
+            if any(self._redo_untouched(row) for row in members)
+            for row in members
+        ]
+
+        def measured(row):  # None when it cannot be read
+            path = source_root / row["rel_path"]
+            try:
+                if inventory.digest(path) != row["sha256"]:
+                    raise ValueError("fonte alterada")
+                thumb = self._thumb_for(source_root, row)
+                return thumb, features.measure(path, row["kind"], thumb=thumb)
+            except Exception:  # noqa: BLE001 - an unreadable photo is skipped, never fatal
+                return None
+
+        entries = {}
+        for row, entry in zip(wanted, _parallel(measured, wanted), strict=True):
+            if entry is None:
+                unread += 1 if self._redo_untouched(row) else 0
+            else:
+                entries[row["id"]] = entry
+        proposals, untouched = {}, []
         for members in by_group.values():
-            if not any(self._redo_untouched(row) for row in members):
+            read = [row for row in members if row["id"] in entries]
+            if not read or not any(self._redo_untouched(row) for row in members):
                 continue
-            entries, read = {}, []
-            for row in members:
-                path = source_root / row["rel_path"]
-                try:
-                    if inventory.digest(path) != row["sha256"]:
-                        raise ValueError("fonte alterada")
-                    thumb = features.linear_thumbnail(path, row["kind"])
-                    entries[row["id"]] = (
-                        thumb,
-                        features.measure(path, row["kind"], thumb=thumb),
-                    )
-                    read.append(row)
-                except Exception:  # noqa: BLE001 - an unreadable photo is skipped, never fatal
-                    unread += 1 if self._redo_untouched(row) else 0
-            resolved = _automatic_proposals(
-                entries, _isolated_frames(read, entries), self._detector
+            mine = {row["id"]: entries[row["id"]] for row in read}
+            proposals.update(
+                _automatic_proposals(mine, _isolated_frames(read, mine), self._detector)
             )
-            for row in read:
-                if not self._redo_untouched(row):
-                    continue
-                proposal = resolved[row["id"]]
-                controls = tone.normalize_controls(proposal["controls"])
-                if controls == tone.normalize_controls(json.loads(row["controls_json"])):
-                    continue
-                found = alerts.evaluate_alerts(
-                    entries[row["id"]][0], controls=controls, detector=self._detector
-                )
-                names = [*found["alerts"], *alerts.light_alerts(proposal["review"])]
-                plan.append((row, controls, names, found["detector_status"]))
+            untouched.extend(row for row in read if self._redo_untouched(row))
+
+        def proposed(row):
+            proposal = proposals[row["id"]]
+            controls = tone.normalize_controls(proposal["controls"])
+            if controls == tone.normalize_controls(json.loads(row["controls_json"])):
+                return None
+            found = alerts.evaluate_alerts(
+                entries[row["id"]][0], controls=controls, detector=self._detector
+            )
+            names = [*found["alerts"], *alerts.light_alerts(proposal["review"])]
+            return (row, controls, names, found["detector_status"])
+
+        plan = [item for item in _parallel(proposed, untouched) if item is not None]
         return plan, unread
 
     def redo_automatic(self):
@@ -2276,6 +2563,23 @@ class ReviewSession:
         self._restore_approval({"source_id": source["id"], "approval": snapshot["approval"]})
         if "preset_application" in snapshot:  # PRESETS-SIMPLE: the model marked on the photo
             self._restore_photo_preset(source["id"], snapshot["preset_application"])
+        if "auto_adjustment" in snapshot:  # SESSAO-RAPIDA: the photo's adaptation record
+            self._conn.execute("DELETE FROM auto_adjustments WHERE source_id = ?", (source["id"],))
+            kept = snapshot["auto_adjustment"]
+            if kept:
+                self._conn.execute(
+                    "INSERT INTO auto_adjustments (source_id, session_id, revision_id, medida, "
+                    "no_limite, exposicao, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        kept["source_id"],
+                        self.session_id,
+                        kept["revision_id"],
+                        kept["medida"],
+                        kept["no_limite"],
+                        kept["exposicao"],
+                        kept["updated_at"],
+                    ),
+                )
         if snapshot["sample_ids"] is not None:
             members = self._conn.execute(
                 "SELECT id FROM sources WHERE session_id = ? AND group_id = ?",
@@ -2291,22 +2595,11 @@ class ReviewSession:
     # ------------------------------------------------------------------ one photo: save
 
     def _linear_thumb(self, sess, row):
-        """The photo's small linear thumbnail (before geometry), kept for the last few photos."""
-        cache = self.__dict__.setdefault("_l05_thumbs", {})
-        key = (row["id"], row["sha256"])
-        if key in cache:
-            cache[key] = cache.pop(key)  # most recently used goes last
-            return cache[key]
+        """The photo's small linear thumbnail (before geometry), kept in memory (SESSAO-RAPIDA)."""
         try:
-            thumb = features.linear_thumbnail(
-                Path(sess["source_dir"]) / row["rel_path"], row["kind"]
-            )
+            return self._thumb_for(sess["source_dir"], row)
         except Exception:  # noqa: BLE001 - unreadable right now: the caller degrades
             return None
-        cache[key] = thumb
-        while len(cache) > THUMB_MEMORY:
-            cache.pop(next(iter(cache)))
-        return thumb
 
     def _photo_frame(self, sess, row, controls):
         """Thumbnail with the photo's own geometry and its face boxes, or None if unreadable."""
@@ -2432,6 +2725,7 @@ class ReviewSession:
         """
         if key is not None and (not isinstance(key, str) or len(key) > AUTOSAVE_KEY_MAX):
             raise ReviewRefused(BAD_CONTROLS_TEXT)
+        self._warm_thumbs([source_id])  # SESSAO-RAPIDA: the file is read outside the lock
         with self._lock:
             sess = self._session_row()
             row = self._photo_row(source_id)
@@ -2569,6 +2863,7 @@ class ReviewSession:
     def fix_alert(self, source_id, alert, *, expected_revision=None):
         """Apply the suggested fix as a normal individual revision: one small undo step."""
         self._known_alert(alert)
+        self._warm_thumbs([source_id])  # SESSAO-RAPIDA: the file is read outside the lock
         with self._lock:
             sess = self._session_row()
             row = self._photo_row(source_id)
@@ -2887,12 +3182,19 @@ class ReviewSession:
     def _selection_alerts(self, plan):
         """Outside the lock: alerts of what a copy will change; unreadable photos leave the plan."""
         sess, kept, unread = plan["sess"], [], 0
-        for target in plan["targets"]:
-            if target["changed"] and target["alerts"] is None:
-                row = target["row"]
-                found = self._evaluate_photo_alerts(
-                    sess["source_dir"], row["rel_path"], row["kind"], target["merged"]
-                )
+
+        def evaluate(target):  # SESSAO-RAPIDA: side by side, from the kept thumbnails
+            if not target["changed"] or target["alerts"] is not None:
+                return None
+            row = target["row"]
+            return self._evaluate_photo_alerts(
+                sess["source_dir"], row["rel_path"], row["kind"], target["merged"], row
+            )
+
+        for target, found in zip(
+            plan["targets"], _parallel(evaluate, plan["targets"]), strict=True
+        ):
+            if found is not None:
                 if alerts.ALERT_READ_FAILURE in found["alerts"]:
                     unread += 1  # no revision for a photo that cannot be read right now
                     continue
@@ -3306,7 +3608,7 @@ class ReviewSession:
         with self._lock:
             sess = self._session_row()
             rows = self._conn.execute(
-                "SELECT id, group_id, camera, capture, rel_path, kind FROM sources "
+                "SELECT id, group_id, camera, capture, rel_path, kind, sha256 FROM sources "
                 "WHERE session_id = ? AND readable = 1",
                 (self.session_id,),
             ).fetchall()
@@ -3318,6 +3620,7 @@ class ReviewSession:
                 "capture_epoch": _capture_epoch(r["capture"]),
                 "rel_path": r["rel_path"],
                 "kind": r["kind"],
+                "sha256": r["sha256"],  # SESSAO-RAPIDA: finds the thumbnail kept in memory
             }
             for r in rows
         ]
@@ -3977,7 +4280,7 @@ class ReviewSession:
         model = self._model(preset_id)
         strength = presets.check_intensity(intensity)
         rows = self._conn.execute(
-            "SELECT s.id, s.rel_path, s.kind, s.iso, s.group_id, s.is_exception, "
+            "SELECT s.id, s.rel_path, s.kind, s.iso, s.group_id, s.is_exception, s.sha256, "
             "s.current_revision_id, r.controls_json, pa.result_revision_id, "
             "pa.base_revision_id, rb.controls_json AS base_json "
             "FROM sources s "
@@ -4086,17 +4389,21 @@ class ReviewSession:
         `fotos_afetadas` counts only photos whose controls really change; a repeated
         application with the same model and intensity changes nothing and writes nothing.
         """
-        with self._lock:
+        args = (preset_id, intensity, scope, source_id, group_id, source_ids)
+        with self._lock:  # SESSAO-RAPIDA: the photos are measured outside the lock, side by side
             sess = self._session_row()
-            plan = self._preset_plan(preset_id, intensity, scope, source_id, group_id, source_ids)
+            plan = self._preset_plan(*args)
+            jobs = [(t["row"], t["new"]) for t in plan["targets"] if t["changed"]]
+        early = self._early_alerts(sess["source_dir"], jobs)
+        with self._lock:  # planned again: what is written is what the database says now
+            sess = self._session_row()
+            plan = self._preset_plan(*args)
             changed = [t for t in plan["targets"] if t["changed"]]
             outcome = {"fotos_afetadas": len(changed), "excecoes_preservadas": plan["preserved"]}
             if not changed:
                 return {**outcome, "state": self.get_state()}
             evaluated = {
-                t["row"]["id"]: self._evaluate_photo_alerts(
-                    sess["source_dir"], t["row"]["rel_path"], t["row"]["kind"], t["new"]
-                )
+                t["row"]["id"]: self._alerts_from(early, sess["source_dir"], t["row"], t["new"])
                 for t in changed
             }
             snapshot = self._capture_snapshot()
@@ -4215,7 +4522,7 @@ class ReviewSession:
         evaluated = None
         if new_controls != current:
             evaluated = self._evaluate_photo_alerts(
-                sess["source_dir"], row["rel_path"], row["kind"], new_controls
+                sess["source_dir"], row["rel_path"], row["kind"], new_controls, row
             )
         with self._conn:
             self._push_undo(action, snapshot)
@@ -4250,6 +4557,7 @@ class ReviewSession:
 
         A second click on another model replaces the first instead of adding to it.
         """
+        self._warm_thumbs([source_id])  # SESSAO-RAPIDA: the file is read outside the lock
         with self._lock:
             sess = self._session_row()
             model = self._model(preset_id)
@@ -4276,6 +4584,7 @@ class ReviewSession:
 
     def remove_preset_from_photo(self, source_id):
         """Take the model off one photo: it goes back to the controls it had before the model."""
+        self._warm_thumbs([source_id])  # SESSAO-RAPIDA: the file is read outside the lock
         with self._lock:
             sess = self._session_row()
             row = self._model_photo(source_id)
@@ -4338,15 +4647,7 @@ class ReviewSession:
         ).fetchone()
         if stored is not None and stored["source_sha256"] == row["sha256"]:
             return json.loads(stored["proposal_json"])
-        path = Path(sess["source_dir"]) / row["rel_path"]
-        try:
-            thumb = features.linear_thumbnail(path, row["kind"], GEOMETRY_THUMB)
-        except Exception:  # noqa: BLE001 - unreadable now: plain message, nothing is stored
-            raise ValueError("Não foi possível ler esta foto.") from None
-        width, height = self._frame_size(path, row["kind"])
-        if (thumb.shape[1] >= thumb.shape[0]) != (width >= height):
-            width, height = height, width
-        proposal = geometry.propose(thumb, width, height)
+        proposal = self._compute_proposal(Path(sess["source_dir"]) / row["rel_path"], row["kind"])
         with self._conn:
             self._conn.execute(
                 "INSERT OR REPLACE INTO geometry_proposals "
@@ -4356,8 +4657,103 @@ class ReviewSession:
             )
         return proposal
 
+    # SESSAO-RAPIDA-BEGIN: proposals and their alerts computed outside the session lock
+
+    def _compute_proposal(self, path, kind):
+        """The proposal (or None) of one file, from a 512 px thumbnail; writes nothing."""
+        try:
+            thumb = features.linear_thumbnail(path, kind, GEOMETRY_THUMB)
+        except Exception:  # noqa: BLE001 - unreadable now: plain message, nothing is stored
+            raise ValueError("Não foi possível ler esta foto.") from None
+        width, height = self._frame_size(path, kind)
+        if (thumb.shape[1] >= thumb.shape[0]) != (width >= height):
+            width, height = height, width
+        return geometry.propose(thumb, width, height)
+
+    def _warm_proposals(self, source_ids=(), group_id=None):
+        """Compute and store the missing proposals side by side, without holding the lock.
+
+        With `group_id`, the group's photos that have no geometry yet (the ones the group
+        plan asks for). A photo that cannot be read, or that changed meanwhile, is left for
+        the locked path, which answers exactly as before.
+        """
+        with self._lock:
+            sess = self._session_row()
+            if group_id is not None:
+                found = self._conn.execute(
+                    "SELECT s.*, r.controls_json, gp.source_sha256 AS proposal_sha "
+                    "FROM sources s "
+                    "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
+                    "LEFT JOIN geometry_proposals gp ON gp.source_id = s.id "
+                    "WHERE s.session_id = ? AND s.group_id = ? AND s.readable = 1",
+                    (self.session_id, group_id),
+                ).fetchall()
+                found = [
+                    r for r in found if not json.loads(r["controls_json"] or "{}").get("geometry")
+                ]
+            else:
+                ids = [i for i in source_ids if isinstance(i, str)]
+                found = self._conn.execute(
+                    "SELECT s.*, gp.source_sha256 AS proposal_sha FROM sources s "
+                    "LEFT JOIN geometry_proposals gp ON gp.source_id = s.id "
+                    "WHERE s.session_id = ? AND s.readable = 1 "
+                    f"AND s.id IN ({','.join('?' * len(ids))})",
+                    (self.session_id, *ids),
+                ).fetchall()
+            todo = [r for r in found if r["proposal_sha"] != r["sha256"]]
+        if not todo:
+            return
+        missing = object()
+
+        def compute(row):
+            try:
+                return self._compute_proposal(
+                    Path(sess["source_dir"]) / row["rel_path"], row["kind"]
+                )
+            except ValueError:
+                return missing
+
+        computed = _parallel(compute, todo)
+        with self._lock, self._conn:
+            now = {
+                r["id"]: r
+                for r in self._conn.execute(
+                    "SELECT s.id, s.sha256, gp.source_sha256 AS proposal_sha FROM sources s "
+                    "LEFT JOIN geometry_proposals gp ON gp.source_id = s.id "
+                    "WHERE s.session_id = ?",
+                    (self.session_id,),
+                )
+            }
+            for row, proposal in zip(todo, computed, strict=True):
+                seen = now.get(row["id"])
+                if (
+                    proposal is missing
+                    or seen is None
+                    or seen["sha256"] != row["sha256"]
+                    or seen["proposal_sha"] == row["sha256"]
+                ):
+                    continue
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO geometry_proposals "
+                    "(source_id, session_id, proposal_json, source_sha256, created_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (row["id"], self.session_id, json.dumps(proposal), row["sha256"], _now_iso()),
+                )
+
+    @staticmethod
+    def _geometry_controls(row, new_geometry):
+        """The photo's controls with the same light and `new_geometry`."""
+        existing = json.loads(row["controls_json"]) if row["controls_json"] else tone.neutral()
+        controls = {k: v for k, v in tone.normalize_controls(existing).items() if k != "geometry"}
+        if new_geometry is not None:
+            controls["geometry"] = new_geometry
+        return tone.normalize_controls(controls)
+
+    # SESSAO-RAPIDA-END
+
     def get_geometry(self, source_id):
         """Current geometry, the (stored) proposal, the lens note and the frame size."""
+        self._warm_proposals([source_id])  # SESSAO-RAPIDA: the first proposal outside the lock
         with self._lock:
             sess = self._session_row()
             row = self._geometry_row(source_id)
@@ -4375,13 +4771,9 @@ class ReviewSession:
 
     def _new_geometry_revision(self, row, new_geometry, sess, snapshot_kind=None):
         """Insert a revision with the same light and a new geometry; no exception mark."""
-        existing = json.loads(row["controls_json"]) if row["controls_json"] else tone.neutral()
-        controls = {k: v for k, v in tone.normalize_controls(existing).items() if k != "geometry"}
-        if new_geometry is not None:
-            controls["geometry"] = new_geometry
-        normalized = tone.normalize_controls(controls)
+        normalized = self._geometry_controls(row, new_geometry)
         alert_res = self._evaluate_photo_alerts(
-            sess["source_dir"], row["rel_path"], row["kind"], normalized
+            sess["source_dir"], row["rel_path"], row["kind"], normalized, row
         )
         return normalized, alert_res
 
@@ -4418,6 +4810,9 @@ class ReviewSession:
         manual = rotate_deg is not None or crop is not None
         if [bool(usar_proposta), manual, bool(limpar)].count(True) != 1:
             raise ValueError("Escolha uma só forma de endireitar: sugestão, manual ou limpar.")
+        if usar_proposta:  # SESSAO-RAPIDA: files read outside the lock
+            self._warm_proposals([source_id])
+        self._warm_thumbs([source_id])
         with self._lock:
             sess = self._session_row()
             row = self._geometry_row(source_id)
@@ -4448,7 +4843,7 @@ class ReviewSession:
             if new == current:
                 return {"texto": "Nada mudou nesta foto.", "state": self.get_state()}
             normalized, alert_res = self._new_geometry_revision(row, new, sess)
-            snapshot = self._capture_snapshot()
+            snapshot = self._one_photo_snapshot(row)  # SESSAO-RAPIDA: this photo only
             with self._conn:
                 self._push_undo("geometry", snapshot)
                 self._store_geometry(row, normalized, alert_res)
@@ -4504,6 +4899,7 @@ class ReviewSession:
 
     def preview_safe_geometry(self, group_id):
         """Count what could be accepted at once; writes no revision (proposals are cached)."""
+        self._warm_proposals(group_id=group_id)  # SESSAO-RAPIDA: computed outside the lock
         with self._lock:
             plan = self._group_geometry_plan(group_id, self._session_row())
             safe = len(plan["seguras"])
@@ -4515,21 +4911,36 @@ class ReviewSession:
                 "texto": self._safe_text(safe, plan["exigem"]),
             }
 
+    @staticmethod
+    def _safe_jobs(plan):
+        """(row, controls with the proposal) of every safe proposal of a group plan."""
+        jobs = []
+        for row, proposal in plan["seguras"]:
+            new = geometry.normalize(
+                {
+                    "rotate_deg": proposal["rotate_deg"],
+                    "crop": proposal["crop"],
+                    "origem": "proposta",
+                }
+            )
+            jobs.append((row, ReviewSession._geometry_controls(row, new)))
+        return jobs
+
     def accept_safe_geometry(self, group_id):
         """Accept every safe proposal of the group (photos without geometry): one undo step."""
+        # SESSAO-RAPIDA: proposals and alerts are computed outside the lock, side by side
+        self._warm_proposals(group_id=group_id)
         with self._lock:
             sess = self._session_row()
+            jobs = self._safe_jobs(self._group_geometry_plan(group_id, sess))
+        early = self._early_alerts(sess["source_dir"], jobs)
+        with self._lock:  # planned again: what is written is what the database says now
+            sess = self._session_row()
             plan = self._group_geometry_plan(group_id, sess)
-            prepared = []
-            for row, proposal in plan["seguras"]:
-                new = geometry.normalize(
-                    {
-                        "rotate_deg": proposal["rotate_deg"],
-                        "crop": proposal["crop"],
-                        "origem": "proposta",
-                    }
-                )
-                prepared.append((row, *self._new_geometry_revision(row, new, sess)))
+            prepared = [
+                (row, normalized, self._alerts_from(early, sess["source_dir"], row, normalized))
+                for row, normalized in self._safe_jobs(plan)
+            ]
             if prepared:
                 snapshot = self._capture_snapshot()
                 with self._conn:
@@ -4909,8 +5320,11 @@ class StackManager:
 
     def body(self, rev):
         """Contract body: progress plus the stored stacks."""
-        stored = rev.get_stacks()
-        info = self.status(rev)
+        # PILHAS-LEITURA: state first, then the stacks, both under the lock the search takes to
+        # store its result and say "pronta": never "ready" with the stacks of before.
+        with self._lock:
+            info = self.status(rev)
+            stored = rev.get_stacks()
         text = stored["texto"]
         if info["estado"] == "calculando":
             text = STACKS_SEARCHING_TEXT
@@ -4945,7 +5359,10 @@ class StackManager:
 
     def _measure(self, rev, row, source_dir, criteria):
         try:
-            thumb = self._read(source_dir / row["rel_path"], row["kind"])
+            if self._reader is None and STACK_THUMB == 256:  # SESSAO-RAPIDA: kept in memory
+                thumb = rev._thumb_for(source_dir, row)
+            else:
+                thumb = self._read(source_dir / row["rel_path"], row["kind"])
         except Exception:  # noqa: BLE001 - a photo that does not open is simply not stacked
             return None
         box = None
@@ -4964,15 +5381,18 @@ class StackManager:
 
     def _work(self, rev, run, data, criteria):
         try:
-            photos = []
-            for row in data["rows"]:
+
+            def one(row):  # SESSAO-RAPIDA: the photos are measured side by side
                 if run.stop.is_set():
-                    return
+                    return None
                 item = self._measure(rev, row, data["source_dir"], criteria)
-                if item is not None:
-                    photos.append(item)
                 with self._lock:
                     run.done += 1
+                return item
+
+            photos = [item for item in _parallel(one, data["rows"]) if item is not None]
+            if run.stop.is_set():
+                return
             result = stacks.build(photos, criteria)
             with self._lock:
                 if run.stop.is_set():
@@ -5014,16 +5434,33 @@ def _automatic_proposals(entries, isolated, detector):
     """
     proposals, measured_by = {}, {}
     for key, (thumb, measured) in entries.items():
-        boxes = alerts.detect_faces(thumb, detector=detector)["boxes"]
-        if boxes:
-            measured = {**measured, **features.subject(thumb, boxes)}
-        measured_by[key] = measured
-        proposals[key] = tone.fit(thumb, tone.propose(measured), measured.get("iso"))
+        measured_by[key], proposals[key] = _first_proposal(thumb, measured, detector)
     resolved = tone.resolve(proposals, isolated, features=measured_by)
     return {
         key: tone.fit(entries[key][0], result, measured_by[key].get("iso"))
         for key, result in resolved.items()
     }
+
+
+# ABERTURA-BEGIN: the per-photo halves of `_automatic_proposals`, run in parallel at opening
+def _first_proposal(thumb, measured, detector):
+    """(measurements with the face as subject when one is found, first fitted proposal)."""
+    boxes = alerts.detect_faces(thumb, detector=detector)["boxes"]
+    if boxes:
+        measured = {**measured, **features.subject(thumb, boxes)}
+    return measured, tone.fit(thumb, tone.propose(measured), measured.get("iso"))
+
+
+def _photo_outcome(thumb, resolved, measured, detector):
+    """(controls, alert names, detector status) of one photo once its group was smoothed."""
+    fitted = tone.fit(thumb, resolved, measured.get("iso"))
+    controls = tone.normalize_controls(fitted["controls"])
+    found = alerts.evaluate_alerts(thumb, controls=controls, detector=detector)
+    names = [*found["alerts"], *alerts.light_alerts(fitted["review"])]  # F22: unsure light
+    return controls, names, found["detector_status"]
+
+
+# ABERTURA-END
 
 
 def _isolated_frames(rows, entries):
@@ -5046,18 +5483,42 @@ def create_session(
     detector=None,
     sample_seed=42,
     prefer_raw=False,
+    progress=None,
+    cancel=None,
 ):
+    """C2 (ABERTURA): `progress(etapa, feitas, total, nome)`; `cancel` stops with OpenCancelled.
+
+    Every file used is read once; thumbnails, measures, groups, proposals and alerts are all
+    computed before the database is touched, and the writing transaction only inserts.
+    """
+    # ABERTURA-BEGIN
     validate_outside_source(db_path, source_dir)
     source_root = Path(source_dir).resolve(strict=True)
     session_id = "s_" + secrets.token_hex(8)
-    manifest = inventory.inventory(source_root, session_id, prefer_raw=prefer_raw)
-    gdoc = groups.build(manifest, source_root)
+    report = opening.reporter(progress)
+    manifest, values = opening.gather(
+        source_root,
+        session_id,
+        prefer_raw,
+        opening.thumbnail_and_measure,
+        progress=report,
+        cancel=cancel,
+    )
+    used = {n: values[n] for n in manifest["selected"] if values.get(n) is not None}
+    report("separando", 0, 1, None)
+    gdoc = groups.build(manifest, source_root, measured={n: v[1] for n, v in used.items()})
+    report("separando", 1, 1, None)
+    opening.stop_if(cancel)
     known = {item["path"]: item for item in manifest["items"]}
     all_errors = {**manifest["errors"], **gdoc["errors"]}
+    thumbs = {n: v[0] for n, v in used.items()}
+    active_detector = alerts.YuNetFaceDetector() if detector is None else detector
+    edited = _edit_all(gdoc, thumbs, active_detector, report, cancel)
+    opening.stop_if(cancel)
 
     conn = _open_db(db_path)
-    active_detector = alerts.YuNetFaceDetector() if detector is None else detector
     rev_session = ReviewSession(conn, db_path, session_id, detector=active_detector)
+    # ABERTURA-END
     now = _now_iso()
     initial_timer = dict.fromkeys(STEPS, 0.0)
 
@@ -5078,28 +5539,16 @@ def create_session(
 
             for g_pos, grp in enumerate(gdoc["groups"]):
                 gid = grp["id"]
-                proposals = {}
-                thumbs = {}
-                valid_members = []
+                valid_members = []  # ABERTURA: everything was computed before the transaction
                 for rel_path in grp["members"]:
-                    item = known.get(rel_path)
-                    measured = gdoc["features"].get(rel_path)
-                    if item is None or measured is None:
-                        all_errors[rel_path] = "falha de leitura"
-                        continue
-                    try:
-                        thumb = features.linear_thumbnail(source_root / rel_path, item["kind"])
-                        proposals[rel_path] = (thumb, measured)
-                        thumbs[rel_path] = thumb
-                        valid_members.append(item)
-                    except groups.READ_ERRORS:
+                    if rel_path in known and rel_path in edited:
+                        valid_members.append(known[rel_path])
+                    else:
                         all_errors[rel_path] = "falha de leitura"
 
                 if not valid_members:
                     continue
 
-                isolated = [n for n in grp["exceptions"] if n in proposals]
-                resolved = _automatic_proposals(proposals, isolated, active_detector)  # F22
                 ref_item = next(
                     (it for it in valid_members if it["path"] == grp["typical"]),
                     valid_members[0],
@@ -5120,14 +5569,7 @@ def create_session(
                 for m_pos, item in enumerate(valid_members):
                     rel_path = item["path"]
                     photo_iso = gdoc["features"][rel_path].get("iso")
-                    norm_controls = tone.normalize_controls(resolved[rel_path]["controls"])
-                    alert_res = alerts.evaluate_alerts(
-                        thumbs[rel_path], controls=norm_controls, detector=active_detector
-                    )
-                    alert_names = [  # F22: an unsure light measure asks for a look
-                        *alert_res["alerts"],
-                        *alerts.light_alerts(resolved[rel_path]["review"]),
-                    ]
+                    norm_controls, alert_names, detector_status = edited[rel_path]  # ABERTURA
                     conn.execute(
                         "INSERT INTO sources "
                         "(id, session_id, rel_path, sha256, kind, camera, capture, iso, readable, "
@@ -5146,7 +5588,7 @@ def create_session(
                             gid,
                             m_pos,
                             json.dumps(alert_names, ensure_ascii=False),
-                            alert_res["detector_status"],
+                            detector_status,
                         ),
                     )
                     rev_id = rev_session._insert_revision(item["id"], norm_controls, "automática")
@@ -5184,7 +5626,72 @@ def create_session(
         conn.close()
         raise
 
+    # ABERTURA-BEGIN: C3, the thumbnails just computed serve the first alerts and proposals
+    rev_session.remember_thumbnails(
+        {known[n]["id"]: thumbs[n] for n in edited if n in known and n in thumbs}
+    )
+    # ABERTURA-END
     return rev_session
+
+
+# ABERTURA-BEGIN
+OpenCancelled = opening.OpenCancelled
+
+
+def _edit_all(gdoc, thumbs, detector, report, cancel):
+    """'editando': {name: (controls, alert names, detector status)} of every measured photo.
+
+    The same steps as `_automatic_proposals` plus the alerts, spread over a pool of threads:
+    the first proposal of each photo, then, once its whole group has one, the smoothing of the
+    group and the final fit and alerts of each photo. Pure functions: any order gives the same.
+    """
+    feats = gdoc["features"]
+    members = {g["id"]: [m for m in g["members"] if m in thumbs] for g in gdoc["groups"]}
+    total = sum(len(ms) for ms in members.values())
+    first, edited, left, halves = {}, {}, {gid: len(ms) for gid, ms in members.items()}, 0
+    report("editando", 0, total, None)
+    with ThreadPoolExecutor(opening.workers(), thread_name_prefix="abertura") as pool:
+        running = {}
+        for grp in gdoc["groups"]:
+            for name in members[grp["id"]]:
+                job = pool.submit(_first_proposal, thumbs[name], feats[name], detector)
+                running[job] = (grp, name, True)
+        try:
+            while running:
+                finished, _ = futures_wait(running, return_when=FIRST_COMPLETED)
+                for job in finished:
+                    opening.stop_if(cancel)
+                    grp, name, is_first = running.pop(job)
+                    if not is_first:
+                        edited[name] = job.result()
+                    else:
+                        first[name] = job.result()
+                        left[grp["id"]] -= 1
+                        if not left[grp["id"]]:
+                            running.update(
+                                _smooth_group(pool, grp, members, first, thumbs, detector)
+                            )
+                    halves += 1
+                    report("editando", halves // 2, total, PurePosixPath(name).name)
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+    return edited
+
+
+def _smooth_group(pool, grp, members, first, thumbs, detector):
+    """Smooth one light group (F22) and start the final fit and alerts of its photos."""
+    names = members[grp["id"]]
+    isolated = [n for n in grp["exceptions"] if n in names]
+    proposals = {n: first[n][1] for n in names}
+    resolved = tone.resolve(proposals, isolated, features={n: first[n][0] for n in names})
+    return {
+        pool.submit(_photo_outcome, thumbs[n], resolved[n], first[n][0], detector): (grp, n, False)
+        for n in names
+    }
+
+
+# ABERTURA-END
 
 
 def load_session(db_path, session_id=None, *, detector=None):

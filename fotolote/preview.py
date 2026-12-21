@@ -7,6 +7,8 @@ import os
 import re
 import stat
 import threading
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -18,6 +20,7 @@ from PIL import Image
 from . import features, geometry, tone
 from .color import SRGB
 from .develop import MAX_PIXELS, encode, load_linear
+from .develop import reduce as develop_reduce  # E1-IMAGEM
 from .inventory import digest, linked
 
 DEFAULT_MAX_BYTES = 200 * 1024 * 1024
@@ -31,6 +34,13 @@ THUMB_EVICT_EVERY = 50  # thumbnails are tiny: the byte budget is checked once p
 THUMB_WORKERS = 3  # thumbnails decoded side by side; more only fights for the disk and memory
 JPEG_START, JPEG_END = b"\xff\xd8", b"\xff\xd9"
 RESERVED_NAME = re.compile(r"fotolote-[0-9a-f]{32}\.jpg")
+# E1-IMAGEM-BEGIN
+PREVIEW_WORKERS = 3  # screen previews decoded side by side (requests no longer wait in line)
+BASE_ENTRIES = 8  # reduced linear pictures kept in memory: a new adjustment skips the decoding
+BASE_MAX_BYTES = 192 * 1024 * 1024  # ...and never more than this (a detail picture is ~46 MB)
+DIGEST_MEMORY = 4096  # originals whose checked hash is remembered by size and date
+_PLANES = ThreadPoolExecutor(max_workers=3)  # colour planes of one exact reduction
+# E1-IMAGEM-END
 
 
 def _deepest_existing(path):
@@ -113,15 +123,15 @@ def _fit_long_side(linear, size):
         return linear
     ratio = size / longest
     new = (max(1, round(width * ratio)), max(1, round(height * ratio)))
-    planes = [
-        np.asarray(
-            Image.fromarray(np.ascontiguousarray(linear[..., c]), "F").resize(
-                new, Image.Resampling.LANCZOS
-            ),
-            dtype=np.float32,
+
+    def plane(c):
+        resized = Image.fromarray(np.ascontiguousarray(linear[..., c]), "F").resize(
+            new, Image.Resampling.LANCZOS
         )
-        for c in range(linear.shape[2])
-    ]
+        return np.asarray(resized, dtype=np.float32)
+
+    # E1-IMAGEM: Pillow lets go of the interpreter while resizing: the planes run side by side
+    planes = list(_PLANES.map(plane, range(linear.shape[2])))
     return np.clip(np.stack(planes, axis=-1), 0.0, None).astype(np.float32)
 
 
@@ -156,12 +166,13 @@ def _load_proxy_linear(path, kind, max_size, native=False):
 
     with Image.open(path) as img:
         width, height = img.size
-    if width * height > MAX_PIXELS:
-        raise ValueError("Dimensões fora do limite")
-    longest = max(width, height)
-    if native:
-        # up to twice the size is decoded, then reduced exactly: sharper than the integer box
-        return _fit_long_side(load_linear(path, kind, min(max_size * 2, longest)), max_size)
+        if width * height > MAX_PIXELS:
+            raise ValueError("Dimensões fora do limite")
+        longest = max(width, height)
+        if native:
+            # E1-IMAGEM: the decoder halves the photo (or more) for free while it stays at
+            # least max_size; then one exact reduction. The integer linear box is skipped.
+            return _fit_long_side(develop_reduce(img, True, longest, draft=max_size), max_size)
     half = max(1, longest // 2)
     floor = min(longest, 64)
     target_size = min(max_size, max(half, floor))
@@ -200,10 +211,25 @@ class ProxyCache:
         self._evicting = threading.Lock()
         self._detail_names = set()  # files of the detail level built by this run
         self.detail_budget = min(max_bytes, max(int(max_bytes * DETAIL_SHARE), DETAIL_MIN_BYTES))
+        # E1-IMAGEM-BEGIN: the bytes on disk are counted here, so a new preview never lists the
+        # folder; the reduced linear pictures and the checked hashes of the originals stay in
+        # memory, so a new adjustment of an open photo neither reads nor decodes it again.
+        self._preview_decoding = threading.BoundedSemaphore(PREVIEW_WORKERS)
+        self._sizes = {}
+        self._bytes = 0
+        self._bases = OrderedDict()
+        self._digests = {}
         if self.cache_dir.exists():
-            entries = sorted(self._managed_files(), key=lambda p: p.stat().st_mtime_ns)
-            for item in entries:
-                self._access[item.name] = self._next_tick()
+            entries = []
+            for item in self._managed_files():
+                with contextlib.suppress(OSError):
+                    info = item.stat()
+                    entries.append((info.st_mtime_ns, item.name, info.st_size))
+            for _, name, size in sorted(entries):
+                self._access[name] = self._next_tick()
+                self._sizes[name] = size
+                self._bytes += size
+        # E1-IMAGEM-END
 
     def _managed_files(self):
         # The cache directory may also contain unrelated photos, including hash-named JPEGs.
@@ -308,11 +334,9 @@ class ProxyCache:
                     raise ValueError("Link simbólico no arquivo de prévia")
                 self._touch(target.name, hit=True)
             else:
-                guard = self._detail_decoding if size is not None else contextlib.nullcontext()
-                with guard:
-                    self._build_preview(
-                        Path(source_dir) / rel, kind, expected_sha256, effective, size, target
-                    )
+                self._build_preview(  # E1-IMAGEM: the decoding guards are in _linear_base
+                    Path(source_dir) / rel, kind, expected_sha256, effective, size, target
+                )
                 self._touch(target.name, miss=True)
                 if size is not None:
                     with self._state:
@@ -326,17 +350,94 @@ class ProxyCache:
         return target, data
 
     def _build_preview(self, src_file, kind, expected_sha256, effective, size, target):
-        if not os.path.lexists(src_file) or linked(src_file):
-            raise ValueError("Arquivo de origem inválido ou link simbólico")
-        if digest(src_file) != expected_sha256:
-            raise ValueError("Arquivo de origem foi alterado")
-        if size is None:
-            linear = _load_proxy_linear(src_file, kind, self.max_size)
-        else:
-            linear = _load_proxy_linear(src_file, kind, size, native=True)
+        self._check_source(src_file, expected_sha256)  # E1-IMAGEM
+        linear = self._linear_base(src_file, kind, expected_sha256, size)  # E1-IMAGEM
         linear = geometry.apply(linear, effective.get("geometry"))  # turn and crop before tone
         image = encode(tone.apply(linear, effective))
         self._write_jpeg(image, target, 92)
+
+    # E1-IMAGEM-BEGIN
+    def _check_source(self, src_file, expected_sha256):
+        if not os.path.lexists(src_file) or linked(src_file):
+            raise ValueError("Arquivo de origem inválido ou link simbólico")
+        if self._source_digest(src_file) != expected_sha256:
+            raise ValueError("Arquivo de origem foi alterado")
+
+    def _source_digest(self, src_file):
+        """sha256 of the original, read again only when its size or date changed (D-P5)."""
+
+        def stamp():
+            info = os.stat(src_file)
+            return info.st_size, info.st_mtime_ns
+
+        key = os.path.normcase(os.path.abspath(src_file))
+        before = stamp()
+        with self._state:
+            known = self._digests.get(key)
+        if known is not None and known[0] == before:
+            return known[1]
+        value = digest(src_file)
+        if stamp() == before:  # never remember a hash taken while the file was being written
+            with self._state:
+                self._digests.pop(key, None)
+                self._digests[key] = (before, value)
+                while len(self._digests) > DIGEST_MEMORY:
+                    self._digests.pop(next(iter(self._digests)))
+        return value
+
+    def _linear_base(self, src_file, kind, expected_sha256, size):
+        """Reduced linear picture of the photo, before geometry and tone; kept in memory.
+
+        Before and after, and every adjustment, share it: only the first one decodes. One
+        lock per picture keeps two requests from decoding the same photo at once.
+        """
+        native = size is not None
+        side = size if native else self.max_size
+        key = (expected_sha256, kind, side, native)
+        with self._key_lock(f"linear-{expected_sha256}-{kind}-{side}-{int(native)}"):
+            with self._state:
+                base = self._bases.get(key)
+                if base is not None:
+                    self._bases.move_to_end(key)
+            if base is None:
+                if native:
+                    with self._detail_decoding:
+                        base = _load_proxy_linear(src_file, kind, side, native=True)
+                else:
+                    with self._preview_decoding:
+                        base = _load_proxy_linear(src_file, kind, side)
+                base.setflags(write=False)  # shared: geometry and tone always make new arrays
+                with self._state:
+                    self._bases[key] = base
+                    self._trim_bases()
+        return base
+
+    def _trim_bases(self):
+        """Oldest pictures leave first; called with `_state` held. The newest always stays."""
+        while len(self._bases) > 1 and (
+            len(self._bases) > BASE_ENTRIES
+            or sum(b.nbytes for b in self._bases.values()) > BASE_MAX_BYTES
+        ):
+            self._bases.popitem(last=False)
+
+    def _record(self, name, size):
+        with self._state:
+            self._bytes += size - self._sizes.get(name, 0)
+            self._sizes[name] = size
+
+    def _forget(self, name):
+        """Drop a file from the counters; called with `_state` held."""
+        self._bytes -= self._sizes.pop(name, 0)
+        self._access.pop(name, None)
+
+    def _remove(self, name):
+        """Delete one cache file (a planted link is left alone); called with `_state` held."""
+        path = self.cache_dir / name
+        if not linked(path):
+            path.unlink(missing_ok=True)
+        self._forget(name)
+
+    # E1-IMAGEM-END
 
     # ------------------------------------------------ small thumbnails of the edited photo (F25)
 
@@ -349,7 +450,9 @@ class ProxyCache:
                 tmp.close()
                 if os.path.lexists(target) and linked(target):
                     raise ValueError("Link simbólico no arquivo de prévia")
+                written = os.path.getsize(tmp_path)  # E1-IMAGEM
                 os.replace(tmp_path, target)
+                self._record(target.name, written)  # E1-IMAGEM
             finally:
                 tmp.close()
                 tmp_path.unlink(missing_ok=True)
@@ -369,7 +472,7 @@ class ProxyCache:
     def _drop_damaged(self, path):
         path.unlink(missing_ok=True)
         with self._state:
-            self._access.pop(path.name, None)
+            self._forget(path.name)  # E1-IMAGEM
 
     def _usable(self, target):
         """True for a whole JPEG; a damaged or empty cache file is deleted to be made again."""
@@ -392,7 +495,7 @@ class ProxyCache:
             return None
         try:
             with Image.open(base) as stored:
-                return np.asarray(stored.convert("RGB"), dtype=np.float32) / 255
+                return np.asarray(stored.convert("RGB"), dtype=np.uint8)  # E1-IMAGEM: 8 bits
         except (OSError, SyntaxError, ValueError):
             self._drop_damaged(base)
             return None
@@ -463,16 +566,13 @@ class ProxyCache:
         with self._key_lock(base.name):
             pixels = self._base_pixels(base)
             if pixels is None:
-                if not os.path.lexists(src_file) or linked(src_file):
-                    raise ValueError("Arquivo de origem inválido ou link simbólico")
-                if digest(src_file) != expected_sha256:
-                    raise ValueError("Arquivo de origem foi alterado")
+                self._check_source(src_file, expected_sha256)  # E1-IMAGEM
                 self._write_jpeg(encode(_load_proxy_linear(src_file, kind, size)), base, 95)
                 pixels = self._base_pixels(base)
                 if pixels is None:
                     raise ValueError("Miniatura não pôde ser guardada")
             self._touch(base.name)
-        linear = features.decode(pixels).astype(np.float32)
+        linear = features.linearize8(pixels)  # E1-IMAGEM: same numbers as decode(pixels / 255)
         linear = geometry.apply(linear, effective.get("geometry"))
         self._write_jpeg(encode(tone.apply(linear, effective)), target, 85)
 
@@ -481,57 +581,45 @@ class ProxyCache:
         first, so they never push out the screen pictures and thumbnails."""
         if not self._evicting.acquire(blocking=False):
             return
-        try:
+        try:  # E1-IMAGEM: from the counted sizes, without listing the folder
             with self._state:
-                names = set(self._detail_names)
-            sizes = {}
-            for path in self._managed_files():
-                if path.name in names:
-                    with contextlib.suppress(OSError):
-                        sizes[path] = path.stat().st_size
-            with self._state:
-                self._detail_names &= {p.name for p in sizes}  # forget what is gone
+                sizes = {n: self._sizes[n] for n in self._detail_names if n in self._sizes}
+                self._detail_names &= sizes.keys()  # forget what is gone
                 order = dict(self._access)
             total = sum(sizes.values())
-            for candidate in sorted(sizes, key=lambda p: order.get(p.name, 0)):
+            for name in sorted(sizes, key=lambda n: order.get(n, 0)):
                 if total <= self.detail_budget:
                     break
                 with self._state:
-                    if candidate.name == keep_name or candidate.name in self._key_locks:
+                    if name == keep_name or name in self._key_locks:
                         continue
-                    self._access.pop(candidate.name, None)
-                    self._detail_names.discard(candidate.name)
-                    candidate.unlink(missing_ok=True)
-                total -= sizes[candidate]
+                    self._remove(name)
+                    self._detail_names.discard(name)
+                total -= sizes[name]
         finally:
             self._evicting.release()
 
     def _evict(self, keep_name=None):
+        with self._state:  # E1-IMAGEM: the counted total says whether there is anything to do
+            if self._bytes <= self.max_bytes:
+                return
         if not self._evicting.acquire(blocking=False):
             return  # another thread is already making room
         try:
-            sizes = {}
-            for path in self._managed_files():
-                try:
-                    sizes[path] = path.stat().st_size
-                except OSError:  # removed meanwhile by another request
-                    continue
-            total = sum(sizes.values())
-            if total <= self.max_bytes:
-                return
             with self._state:
+                sizes = dict(self._sizes)
                 order = dict(self._access)
                 details = set(self._detail_names)
+            total = sum(sizes.values())
             # screen pictures and thumbnails leave first; the big ones have their own ceiling
-            for candidate in sorted(sizes, key=lambda p: (p.name in details, order.get(p.name, 0))):
+            for name in sorted(sizes, key=lambda n: (n in details, order.get(n, 0))):
                 if total <= self.max_bytes:
                     break
                 with self._state:  # never a file a request is building or sending right now
-                    if candidate.name == keep_name or candidate.name in self._key_locks:
+                    if name == keep_name or name in self._key_locks:
                         continue
-                    self._access.pop(candidate.name, None)
-                    candidate.unlink(missing_ok=True)
-                total -= sizes[candidate]
+                    self._remove(name)
+                total -= sizes[name]
         finally:
             self._evicting.release()
 
@@ -566,7 +654,9 @@ class ProxyCache:
             removed += 1
             freed += 0 if is_link else info.st_size
             with self._state:
-                self._access.pop(path.name, None)
+                self._forget(path.name)  # E1-IMAGEM
+        with self._state:  # E1-IMAGEM: what was cleared is decoded again when asked
+            self._bases.clear()
         return {"arquivos_removidos": removed, "bytes_liberados": freed}
 
     def _reserved_entries(self):
