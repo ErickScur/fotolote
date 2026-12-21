@@ -90,7 +90,7 @@ Detalhes em [publicar versão](../publicar-versao.md). Regras: a versão sai por
 
 Ao fechar um lote, escrever a retrospectiva em `docs/agentic/retro/`, atualizar este protocolo e as skills se algo mudou, e abrir sessão nova para o lote seguinte. O estado mora nas fichas, no índice e no diário, não na conversa.
 
-Retrospectivas disponíveis: [L04–L05](retro/L04-L05.md), [L06](retro/L06.md), [L07A](retro/L07A.md) e [L07B](retro/L07B.md). Em migrações amplas, preferir executor com contexto novo; iniciar o gate somente após estabilizar código e testes. Conferir o diff de substituições em testes para não alterar expectativas alheias.
+Retrospectivas disponíveis: [L04–L05](retro/L04-L05.md), [L06](retro/L06.md), [L07A](retro/L07A.md), [L07B](retro/L07B.md) e [L08](retro/L08.md). Em migrações amplas, preferir executor com contexto novo; iniciar o gate somente após estabilizar código e testes. Conferir o diff de substituições em testes para não alterar expectativas alheias.
 
 ## Catálogo de skills
 

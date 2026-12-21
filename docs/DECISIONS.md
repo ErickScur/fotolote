@@ -98,3 +98,10 @@
 | D21 | Aprovada com o lote | A biblioteca fica no banco existente e o horário de "Salvo" é gravado por gatilho na transação da decisão | Se os gatilhos pesarem em ensaios reais grandes |
 | D22 | Aprovada com o lote | O programa abre na lista de ensaios, sem ler as fotos do último | Se ela preferir cair direto no último ensaio |
 | D23 | Aceita com limite | Ao reabrir, foto com mesmo tamanho e mesma data não é lida de novo, no limite de D-P5 | Se for exigida recusa imediata de qualquer troca |
+| D25 | Aprovada com o lote | Trabalho longo que cria algo nasce oculto ou com nome temporário e só aparece quando está inteiro e conferido (restauração, cópia dos ajustes) | Se surgir comando para apagar ensaios, limpar também as linhas ocultas |
+
+## Aprendizado e reconhecimento de pessoas · 21/12/2026
+
+| ID | Estado | Decisão e motivo | Quando rever |
+|---|---|---|---|
+| D24 | Aprovada | A [F09](features/F09.md) deixa de ser hipótese (revê a D15) e entra no L11. Decisão da pessoa responsável: aprende com todas as fotos e correções feitas no programa, reconhece pessoas e não tem tela para apagar os dados nem voltar ao perfil anterior. É a autorização específica de uso para aprendizado pedida pelas regras do projeto, só local e só para a F09. Não autoriza envio nem inicia a implementação | No plano do L11: uso do reconhecimento, dados de rosto dos clientes e licença do modelo |
