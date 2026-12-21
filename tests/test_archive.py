@@ -542,7 +542,7 @@ def test_relink_manager_runs_in_background_and_applies_once(tmp_path):
     rev.close()
 
 
-def test_relink_manager_refusals(tmp_path):
+def test_relink_manager_refusals(tmp_path, monkeypatch):
     source = build_event(tmp_path)
     rev = new_session(tmp_path, source)
     new = tmp_path / "novo"
@@ -551,6 +551,7 @@ def test_relink_manager_refusals(tmp_path):
     manager = archive.RelinkManager(
         is_busy=lambda r: reason["value"], cache_dir=tmp_path / "previas"
     )
+    release_plan = threading.Event()
     try:
         with pytest.raises(archive.RelinkRefused):
             manager.start(rev, tmp_path / "nao_existe")
@@ -564,15 +565,28 @@ def test_relink_manager_refusals(tmp_path):
         reason["value"] = None
         with pytest.raises(archive.RelinkRefused):  # nothing to apply yet
             manager.apply(rev)
+        entered_plan = threading.Event()
+        original_plan = archive.plan_relink
+
+        def blocked_plan(*args, **kwargs):
+            entered_plan.set()
+            if not release_plan.wait(timeout=5):
+                raise AssertionError("o teste não liberou a conferência")
+            return original_plan(*args, **kwargs)
+
+        monkeypatch.setattr(archive, "plan_relink", blocked_plan)
         manager.start(rev, new)
-        with pytest.raises(archive.RelinkRefused):  # second check while the first runs or waits
+        assert entered_plan.wait(timeout=5)
+        with pytest.raises(archive.RelinkRefused):  # second check while the first runs
             manager.start(rev, new)
+        release_plan.set()
         wait_done(manager, rev)
         reason["value"] = "Há uma gravação em andamento neste ensaio."
         with pytest.raises(archive.RelinkRefused, match="gravação"):
             manager.apply(rev)  # a recording began after the check
         assert Path(rev._session_row()["source_dir"]) == source.resolve()
     finally:
+        release_plan.set()
         manager.shutdown()
     rev.close()
 
