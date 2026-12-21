@@ -563,5 +563,51 @@ class ReferenceStore:
             self._save(state)
             return receipt
 
+    # F39-BEGIN
+    def ensaio_snapshot(self, ensaio=None, *, purposes=("inspecionar", "medir"), partition=None):
+        with self.files._journal_mutex():
+            self.files.check_root()
+            store_lock = self.root / "lock"
+            if os.path.lexists(store_lock):
+                raise QAError("Destino ocupado; verificar interrupção antes de remover trava.")
+            state = self._load()
+            if ensaio is not None:
+                eid = neutral(ensaio)
+            else:
+                active = [
+                    key
+                    for key in sorted(state["ensaios"])
+                    if key not in state["revoked"] and not self.files.is_revoked(key)
+                ]
+                if len(active) != 1:
+                    raise QAError("Informe --ensaio para selecionar um ensaio autorizado.")
+                eid = active[0]
+            if eid not in state["ensaios"]:
+                raise QAError("Ensaio desconhecido.")
+            for purpose in purposes:
+                self._require(state, eid, purpose)
+            grant = state["ensaios"][eid]
+            if partition is not None and grant["particao"] != partition:
+                raise QAError("Partição incompatível com a operação.")
+            rows = {
+                key: dict(row)
+                for key, row in sorted(state["arquivos"].items())
+                if row["ensaio_id"] == eid and not row.get("artifact")
+            }
+            canonical = json.dumps(
+                {"ensaio_id": eid, "grant": grant, "arquivos": rows},
+                sort_keys=True,
+                ensure_ascii=False,
+            ).encode("utf-8")
+            return {
+                "ensaio_id": eid,
+                "particao": grant["particao"],
+                "grant": dict(grant),
+                "manifest_sha256": hashlib.sha256(canonical).hexdigest(),
+                "arquivos": rows,
+            }
+
+    # F39-END
+
 
 # F38-END

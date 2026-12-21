@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -23,6 +24,8 @@ class PrivateFiles:
         self.root = root
         self.ancestors = {p: identity(p) for p in (root, *root.parents)}
         self.db = root / "ownership.sqlite3"
+        self._db_lock = threading.RLock()
+        self._lock_depth = threading.local()
         self.check_root()
         self.check_sidecars()
         if not self.db.exists():
@@ -63,24 +66,92 @@ class PrivateFiles:
             if path.exists() or path.is_symlink():
                 raise QAError("Arquivo auxiliar inesperado; recuperação manual obrigatória.")
 
+    # F39-BEGIN
     @contextmanager
-    def connection(self):
-        self.check_root()
-        self.check_sidecars()
-        if (
-            self.db.is_symlink()
-            or identity(self.db) != self.db_identity
-            or self.db.stat().st_nlink != 1
-        ):
-            raise QAError("Journal alterado.")
-        conn = sqlite3.connect(self.db)
-        try:
-            yield conn
-            conn.commit()
-        except sqlite3.Error:
-            raise QAError("Journal privado indisponível.") from None
-        finally:
-            conn.close()
+    def _journal_mutex(self):
+        with self._db_lock:
+            depth = getattr(self._lock_depth, "count", 0)
+            if depth > 0:
+                self._lock_depth.count = depth + 1
+                try:
+                    yield
+                finally:
+                    self._lock_depth.count = depth
+                return
+            self.check_root()
+            lock_path = self.root / "journal.lock"
+            if os.path.lexists(lock_path) and lock_path.is_symlink():
+                raise QAError("Trava de journal simbólica recusada.")
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                self._lock_depth.count = 1
+                try:
+                    yield
+                finally:
+                    self._lock_depth.count = 0
+                    if os.name == "nt":
+                        import msvcrt
+
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+    # F39-END
+
+    @contextmanager
+    def connection(self, *, immediate=False):
+        with self._journal_mutex():
+            self.check_root()
+            self.check_sidecars()
+            if (
+                self.db.is_symlink()
+                or identity(self.db) != self.db_identity
+                or self.db.stat().st_nlink != 1
+            ):
+                raise QAError("Journal alterado.")
+            try:
+                conn = sqlite3.connect(self.db, isolation_level=None if immediate else "")
+            except sqlite3.Error:
+                raise QAError("Journal privado indisponível.") from None
+            try:
+                if immediate:
+                    conn.execute("BEGIN IMMEDIATE")
+                yield conn
+                if immediate:
+                    if conn.in_transaction:
+                        conn.execute("COMMIT")
+                else:
+                    conn.commit()
+            except sqlite3.Error:
+                if immediate and conn.in_transaction:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        pass
+                raise QAError("Journal privado indisponível.") from None
+            except Exception:
+                if immediate and conn.in_transaction:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        pass
+                raise
+            finally:
+                conn.close()
 
     def remember_grants(self, grants):
         with self.connection() as conn:
@@ -178,8 +249,11 @@ class PrivateFiles:
 
     def check_owned(self, path, dev, ino):
         self.check_root()
-        if path.is_symlink() or identity(path) != (dev, ino) or path.stat().st_nlink != 1:
-            raise QAError("Artefato gerido alterado; preservado para revisão.")
+        try:
+            if path.is_symlink() or identity(path) != (dev, ino) or path.stat().st_nlink != 1:
+                raise QAError("Artefato gerido alterado; preservado para revisão.")
+        except OSError:
+            raise QAError("Artefato gerido ausente ou inacessível.") from None
 
     def discard(self, eid):
         removed = 0
@@ -240,6 +314,160 @@ class PrivateFiles:
                     path.unlink()
                 conn.execute("DELETE FROM statefiles WHERE name=?", (name,))
                 conn.commit()
+
+    # F39-BEGIN
+    def _managed_entry(self, conn, logical, eid, expected_digest):
+        matches = [
+            row for row in self.rows(conn) if row[1] == logical and row[2] == eid and row[6] == 1
+        ]
+        if len(matches) != 1:
+            raise QAError("Objeto gerido ausente ou ambíguo.")
+        name, _, _, digest, dev, ino, _ = matches[0]
+        if digest != expected_digest:
+            raise QAError("Conteúdo gerido divergente.")
+        path = self.root / "objects" / name
+        self.check_owned(path, dev, ino)
+        return path, dev, ino
+
+    def resolve_managed(self, logical, eid, expected_digest):
+        self.check_root()
+        with self.connection() as conn:
+            return self._managed_entry(conn, logical, eid, expected_digest)
+
+    def read_resolved(self, entry, expected_digest):
+        path, dev, ino = entry
+        self.check_owned(path, dev, ino)
+        try:
+            data = path.read_bytes()
+        except OSError:
+            raise QAError("Objeto gerido indisponível.") from None
+        if hashlib.sha256(data).hexdigest() != expected_digest:
+            raise QAError("Objeto gerido alterado.")
+        return data
+
+    def read_managed(self, logical, eid, expected_digest):
+        entry = self.resolve_managed(logical, eid, expected_digest)
+        return self.read_resolved(entry, expected_digest)
+
+    def verify_managed(self, logical, eid, expected_digest):
+        return len(self.read_managed(logical, eid, expected_digest))
+
+    def _snapshot_rows(self, conn, prefix):
+        if not re.fullmatch(r"batch:[bl][0-9]{3,12}", prefix):
+            raise QAError("Identificador neutro de lote inválido.")
+        pattern = re.compile(rf"^{re.escape(prefix)}:([0-9]{{12}})$")
+        found = []
+        for row in self.rows(conn):
+            match = pattern.fullmatch(row[1])
+            if match:
+                found.append((int(match[1]), row))
+        found.sort(key=lambda item: item[0])
+        return found
+
+    def save_managed_snapshot(self, prefix, eid, content):
+        if not isinstance(content, bytes):
+            raise QAError("Estado de lote inválido.")
+        self.check_root()
+        objects = self.root / "objects"
+        objects.mkdir(mode=0o700, exist_ok=True)
+        digest = hashlib.sha256(content).hexdigest()
+        with self.connection(immediate=True) as conn:
+            if self._is_revoked_conn(conn, eid):
+                raise QAError("Finalidade bloqueada.")
+            existing = self._snapshot_rows(conn, prefix)
+            for _, row in existing:
+                if row[2] != eid:
+                    raise QAError("Lote pertence a outro ensaio.")
+            next_seq = existing[-1][0] + 1 if existing else 1
+            logical = f"{prefix}:{next_seq:012d}"
+            name = uuid.uuid4().hex
+            path = objects / name
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            registered = False
+            try:
+                stat = os.fstat(fd)
+                conn.execute(
+                    "INSERT INTO objects VALUES (?,?,?,?,?,?,0)",
+                    (name, logical, eid, digest, stat.st_dev, stat.st_ino),
+                )
+                conn.execute("COMMIT")
+                registered = True
+                with os.fdopen(fd, "wb", closefd=False) as stream:
+                    stream.write(content)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                conn.execute("BEGIN IMMEDIATE")
+                if self._is_revoked_conn(conn, eid):
+                    raise QAError("Finalidade bloqueada.")
+                conn.execute("UPDATE objects SET complete=1 WHERE name=?", (name,))
+                conn.execute("COMMIT")
+            except Exception:
+                os.close(fd)
+                if not registered and path.exists() and not path.is_symlink():
+                    path.unlink(missing_ok=True)
+                raise
+            os.close(fd)
+            for _, old_row in existing:
+                old_name, _, _, _, old_dev, old_ino, _ = old_row
+                old_path = objects / old_name
+                if old_path.exists() or old_path.is_symlink():
+                    self.check_owned(old_path, old_dev, old_ino)
+                    old_path.unlink()
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("DELETE FROM objects WHERE name=?", (old_name,))
+                conn.execute("COMMIT")
+        return {"seq": next_seq, "bytes": len(content), "sha256": digest}
+
+    def _is_revoked_conn(self, conn, eid):
+        row = conn.execute("SELECT revoked FROM grants WHERE eid=?", (eid,)).fetchone()
+        return row is not None and row[0] is not None
+
+    def load_managed_snapshot(self, prefix, *, cleanup_incomplete=False):
+        self.check_root()
+        objects = self.root / "objects"
+        with self.connection(immediate=cleanup_incomplete) as conn:
+            entries = self._snapshot_rows(conn, prefix)
+            if not entries:
+                return None
+            owners = {row[2] for _, row in entries}
+            if len(owners) != 1:
+                raise QAError("Lote com proprietários divergentes.")
+            owner_eid = next(iter(owners))
+            can_clean = cleanup_incomplete and not self._is_revoked_conn(conn, owner_eid)
+            complete = [(seq, row) for seq, row in entries if row[6] == 1]
+            incomplete = [(seq, row) for seq, row in entries if row[6] == 0]
+            if can_clean:
+                for _, row in incomplete:
+                    old_name, _, _, _, dev, ino, _ = row
+                    old_path = objects / old_name
+                    if old_path.exists() or old_path.is_symlink():
+                        self.check_owned(old_path, dev, ino)
+                        old_path.unlink()
+                    conn.execute("DELETE FROM objects WHERE name=?", (old_name,))
+            if not complete:
+                return None
+            _, latest = complete[-1]
+            superseded = complete[:-1]
+            name, _, owner, digest, dev, ino, _ = latest
+            path = objects / name
+            self.check_owned(path, dev, ino)
+            try:
+                data = path.read_bytes()
+            except OSError:
+                raise QAError("Estado do lote indisponível.") from None
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise QAError("Estado do lote alterado ou truncado.")
+            if can_clean:
+                for _, row in superseded:
+                    old_name, _, _, _, old_dev, old_ino, _ = row
+                    old_path = objects / old_name
+                    if old_path.exists() or old_path.is_symlink():
+                        self.check_owned(old_path, old_dev, old_ino)
+                        old_path.unlink()
+                    conn.execute("DELETE FROM objects WHERE name=?", (old_name,))
+            return owner, data
+
+    # F39-END
 
 
 # F38-END

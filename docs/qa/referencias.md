@@ -36,7 +36,7 @@ O XMP tem limite de 64 KiB e leitura sem declarações/entidades externas. Persi
 
 Finalidades: `receber`, `manter`, `inspecionar`, `medir`, `copiar_trabalho`, `descartar` e `calibrar`. Receber exige também manter e inspecionar antes da leitura. A finalidade `calibrar` é sempre recusada na reserva cega. `require` permite exigir a partição exata; as ferramentas consumidoras precisam conferir finalidade, partição e revogação antes de cada operação. A checagem não concede autorização para trabalhos posteriores nem controla cópias externas.
 
-`artifact` recebe bytes, sem caminho arbitrário, com finalidade `medir` ou `copiar_trabalho`, para registrar conteúdo gerido por ensaio. Ferramentas futuras devem usá-lo para medidas, perfis, caches e índices; não basta gravar um arquivo externo e presumir que a revogação o encontrará. A F38 prepara esse contrato e não executa a análise em lote da F39.
+`artifact` recebe bytes, sem caminho arbitrário, com finalidade `medir` ou `copiar_trabalho`, para registrar conteúdo gerido por ensaio. Ferramentas futuras devem usá-lo para medidas, perfis, caches e índices; não basta gravar um arquivo externo e presumir que a revogação o encontrará. A F38 prepara esse contrato; a análise em lote retomável (`photoqa batch`, [F39](../features/F39.md)) persiste snapshots versionados por par sob o mesmo registro `ownership.sqlite3` (`PRAGMA user_version = 3`, serializado por `journal.lock`), garantindo que `revoke` também os descarte e bloqueie novas execuções.
 
 ```sh
 uv run --frozen python -m photoqa references intake --destination DESTINO_PRIVADO --repository REPOSITORIO --source ORIGEM --manifest MANIFESTO

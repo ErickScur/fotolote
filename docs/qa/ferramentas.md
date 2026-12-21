@@ -5,7 +5,7 @@ pytest e pytest-cov para testes. Executar da raiz, após instalar o ambiente
 definido pelo projeto. Não lê diretórios nem procura fotos automaticamente.
 Use exclusivamente fixtures sintéticas ou arquivos autorizados.
 
-A recepção privada de pares usa `photoqa references`; consulte o [contrato F38](referencias.md) para manifesto, permissões, destino, retomada e revogação. Ela não autoriza coleta real nem substitui a futura análise em lote F39.
+A recepção privada de pares usa `photoqa references` ([contrato F38](referencias.md)) e a comparação retomável em lote sobre referências autorizadas usa `photoqa batch` ([F39](../features/F39.md)). Implementar as ferramentas não autoriza coleta real nem substitui avaliação visual humana.
 
 ```sh
 uv run --frozen python -m photoqa test ARQUIVO
@@ -66,3 +66,43 @@ throughput de lote, memória de pico, desempenho em 2000 fotos ou compatibilidad
 Windows. Validação visual continua a cargo da fotógrafa. Testes usam apenas
 imagens geradas em diretórios temporários, incluindo integração Pillow/LittleCMS
 real e E2E por subprocessos.
+
+## Análise em lote retomável (`photoqa batch` · F39)
+
+Opera sobre o repositório privado já ingerido e autorizado pela F38 (finalidades
+`inspecionar` e `medir`), mantendo `test`, `compare`, `benchmark` e `references`
+intactos. Identificador neutro de lote no formato `[bl][0-9]{3,12}` (ex.: `b001`).
+
+```sh
+uv run --frozen python -m photoqa batch plan b001 --ensaio e001 --workers 2 --register-local
+uv run --frozen python -m photoqa batch run b001
+uv run --frozen python -m photoqa batch resume b001
+uv run --frozen python -m photoqa batch report b001
+```
+
+- **Resolução do destino privado**: `--destination` explícito, variável local
+  `PHOTOQA_DESTINATION` ou registro local neutro em `local/photoqa/batches.json`
+  (ignorado pelo Git, criado sob demanda com `--register-local` no `plan`, com
+  trava própria, permissões privadas e recusa de colisão). Em sandboxes que
+  bloqueiam o cache do `uv`, usar `.venv/bin/python -m photoqa batch ...`.
+- **Subparsers dedicados**: `plan` aceita `--ensaio`, `--before-source auto|jpeg|nef`,
+  `--max-pixels`, `--max-mae`, `--max-rmse`, `--max-error`, `--workers`,
+  `--memory-budget-mb` e `--register-local`; `run`/`resume` aceitam `--workers`,
+  `--memory-budget-mb` e `--max-pairs`; `report` é somente leitura. Flags de uma
+  operação são recusadas nas demais (saída `2`).
+- **Adaptador separado de `core.py`**: NEF é revelado em memória com perfil neutro
+  versionado em `rawpy` (nunca passado diretamente ao comparador RGB8); JPEG aplica
+  orientação EXIF em memória e usa perfil ICC incorporado ou EXIF `ColorSpace = 1`
+  declarado. Perfil indeterminado, formato não suportado, dimensão acima do limite,
+  geometria incompatível ou fonte ausente ficam `pending`; falhas de decodificação
+  ou integridade ficam isoladas no par afetado como `error`.
+- **Persistência, retomada e revogação**: fila limitada em `ThreadPoolExecutor`,
+  trava exclusiva por lote (`batch-<id>.lock`) e escritor único persistindo JSON
+  versionado por par sob `ownership.sqlite3` (`batch:<id>:<seq>`), coberto por
+  `photoqa references revoke`. Reexecução sem mudanças valida integridade e
+  decodifica zero pares; mudanças isoladas invalidam apenas os pares afetados.
+- **Códigos de saída e interpretação**: `0` concluído/planejado sem erros nem
+  limites excedidos; `1` comparação `out_of_limits` (métricas mantidas em `data`)
+  ou execução interrompida (`SIGINT`/`SIGTERM`); `2` entrada inválida, permissão,
+  partição, revogação, trava, estado adulterado ou par em `error`. Métricas são
+  técnicas em sRGB 8 bits e não representam estilo, preferência ou aceite visual.

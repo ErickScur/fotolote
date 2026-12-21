@@ -15,6 +15,7 @@ SKILLS = [
     "photo-compare",
     "photo-benchmark",
     "photo-research",
+    "photoqa",
     "doc-sync",
 ]
 STATES = {"Hipótese", "Proposta", "Aprovada", "Em execução", "Em validação", "Aceita"}

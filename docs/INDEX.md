@@ -56,7 +56,7 @@ O responsável confirmou que o MVP está aprovado e em uso pela fotógrafa. O re
 | [F36](features/F36.md) | Aplicar ajustes ou modelo ao ensaio inteiro | F10, F21, F25, F28, F32 | Em validação |
 | [F37](features/F37.md) | Identidade visual, biblioteca e bancada | F29, F30, F31, F34, F35, F36 | Proposta |
 | [F38](features/F38.md) | Recepção privada de pares antes/depois | F01 | Em validação |
-| [F39](features/F39.md) | PhotoQA retomável em Claude Code, Codex e Antigravity | F38 | Proposta |
+| [F39](features/F39.md) | PhotoQA retomável em Claude Code, Codex e Antigravity | F38 | Em validação |
 | [F40](features/F40.md) | Mapa de estilo por ensaio, luz e tipo de foto | F39 | Proposta |
 | [F41](features/F41.md) | Prova cega de receitas por contexto | F10, F22, F40 | Proposta |
 

@@ -33,7 +33,7 @@ Use `uv run --frozen python -m harness` seguido dos argumentos abaixo. A operaç
 | Argumentos | Efeito |
 |---|---|
 | `status` | Catálogo, dependências, estados e diário |
-| `preflight` | Conferir índice, fichas, ciclos, links Markdown locais e correspondência das 12 skills nas duas cópias |
+| `preflight` | Conferir índice, fichas, ciclos, links Markdown locais e correspondência das 13 skills nas duas cópias |
 | `brief` | Consultar lote e próximo passo. O índice sempre decide o estado do produto |
 | `start F01 F02` | Criar diário após aprovação do lote e validação de ordem, sem implementar |
 | `extend F03 F04` | Acrescentar fichas aprovadas ao fim do lote aberto ou concluído, preservando o histórico |
@@ -90,22 +90,22 @@ Detalhes em [publicar versão](../publicar-versao.md). Regras: a versão sai por
 
 Ao fechar um lote, escrever a retrospectiva em `docs/agentic/retro/`, atualizar este protocolo e as skills se algo mudou, e abrir sessão nova para o lote seguinte. O estado mora nas fichas, no índice e no diário, não na conversa.
 
-Retrospectivas disponíveis: [L04–L05](retro/L04-L05.md), [L06](retro/L06.md) e [L07A](retro/L07A.md). Em migrações amplas, preferir executor com contexto novo; iniciar o gate somente após estabilizar código e testes. Conferir o diff de substituições em testes para não alterar expectativas alheias.
+Retrospectivas disponíveis: [L04–L05](retro/L04-L05.md), [L06](retro/L06.md), [L07A](retro/L07A.md) e [L07B](retro/L07B.md). Em migrações amplas, preferir executor com contexto novo; iniciar o gate somente após estabilizar código e testes. Conferir o diff de substituições em testes para não alterar expectativas alheias.
 
 ## Catálogo de skills
 
-A fonte é `skills/<nome>/SKILL.md`. As cópias em `.agents/skills/<nome>/SKILL.md` (Codex) e `.claude/skills/<nome>/SKILL.md` (Claude Code) permitem descoberta sem depender de links simbólicos no Windows. Editar a fonte primeiro e replicar somente a skill alterada. O preflight detecta divergências. Se o menu não listar uma skill, abra diretamente o arquivo canônico pelo nome e siga suas instruções.
+A fonte é `skills/<nome>/SKILL.md`. As cópias em `.agents/skills/<nome>/SKILL.md` (Codex e Antigravity) e `.claude/skills/<nome>/SKILL.md` (Claude Code) permitem descoberta sem depender de links simbólicos no Windows. Editar a fonte primeiro e replicar somente a skill alterada. O preflight detecta divergências. Se o menu não listar uma skill, abra diretamente o arquivo canônico pelo nome e siga suas instruções.
 
 Os exemplos com `$nome` usam a sintaxe do Codex. No Claude Code, chame `/nome`.
 
 - `$feature`, `$feature-loop`, `$feature-status` coordenam uma ficha, um lote e a consulta.
 - `$feature-plan`, `$feature-build`, `$feature-verify`, `$feature-review` conduzem etapas individuais.
-- `$photo-test`, `$photo-compare`, `$photo-benchmark` usam as [ferramentas de QA](../qa/ferramentas.md). `$photo-research` pesquisa fontes públicas sem enviar fotos.
+- `$photo-test`, `$photo-compare`, `$photo-benchmark` usam as [ferramentas de QA](../qa/ferramentas.md). `$photoqa` executa e retoma lotes `photoqa batch` (F39) sobre referências privadas da F38 sem abrir imagens ou manifestos na conversa. `$photo-research` pesquisa fontes públicas sem enviar fotos.
 - `$doc-sync` reconcilia fichas, índice e evidências.
 
-## Alternar entre Codex e Claude Code
+## Alternar entre Codex, Claude Code e Antigravity
 
-As duas ferramentas compartilham a árvore de trabalho e o diário. Usar uma por vez na mesma pasta. Ao assumir, seguir a retomada acima e conferir `git status`. Uma ferramenta pode revisar o que a outra implementou.
+As ferramentas compartilham a árvore de trabalho, o diário e o registro local neutro de lotes (`local/photoqa/batches.json`, quando habilitado com `--register-local`). Usar uma por vez na mesma pasta. Ao assumir, seguir a retomada acima e conferir `git status`. Uma ferramenta pode revisar o que outra implementou ou retomar lotes `photoqa batch` pelo identificador neutro.
 
 ## Testes e segurança
 

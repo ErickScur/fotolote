@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import sqlite3
 from pathlib import Path
 
 from photoqa.core import MAX_PIXELS, QAError, benchmark, compare, inspect
@@ -28,6 +29,29 @@ def main(argv=None):
     refs.add_argument("--partition")
     refs.add_argument("--date")
     # F38-END
+    # F39-BEGIN
+    batch = commands.add_parser("batch", add_help=False)
+    batch_ops = batch.add_subparsers(dest="operation", required=True)
+    for op in ("plan", "run", "resume", "report"):
+        bsub = batch_ops.add_parser(op, add_help=False)
+        bsub.add_argument("batch_id")
+        bsub.add_argument("--destination")
+        bsub.add_argument("--repository")
+        bsub.add_argument("--partition")
+        if op == "plan":
+            bsub.add_argument("--ensaio")
+            bsub.add_argument("--before-source", default="auto")
+            bsub.add_argument("--max-pixels", type=int, default=MAX_PIXELS)
+            for limit in ("mae", "rmse", "error"):
+                bsub.add_argument(f"--max-{limit}", type=float)
+            bsub.add_argument("--workers", type=int)
+            bsub.add_argument("--memory-budget-mb", type=int)
+            bsub.add_argument("--register-local", action="store_true")
+        elif op in ("run", "resume"):
+            bsub.add_argument("--workers", type=int)
+            bsub.add_argument("--memory-budget-mb", type=int)
+            bsub.add_argument("--max-pairs", type=int)
+    # F39-END
     for command in ("test", "compare", "benchmark"):
         sub = commands.add_parser(command, add_help=False)
         sub.add_argument("file")
@@ -52,19 +76,74 @@ def main(argv=None):
                 data = store.require(args.ensaio, args.purpose, args.partition)
             else:
                 data = store.revoke(args.ensaio, args.date)
+            code = 0 if data.get("within_limits", True) else 1
+            output = {"ok": code == 0, "data": data}
+        # F39-BEGIN
+        elif args.command == "batch":
+            from photoqa.batch import (
+                DEFAULT_MEMORY_BUDGET_MB,
+                execute_batch,
+                plan_batch,
+                report_batch,
+            )
+
+            if args.operation == "plan":
+                code, data = plan_batch(
+                    args.batch_id,
+                    destination=args.destination,
+                    repository=args.repository,
+                    ensaio=args.ensaio,
+                    partition=args.partition,
+                    before_source=args.before_source,
+                    max_pixels=args.max_pixels,
+                    max_mae=args.max_mae,
+                    max_rmse=args.max_rmse,
+                    max_error=args.max_error,
+                    workers=1 if args.workers is None else args.workers,
+                    memory_budget_mb=(
+                        DEFAULT_MEMORY_BUDGET_MB
+                        if args.memory_budget_mb is None
+                        else args.memory_budget_mb
+                    ),
+                    register_local=args.register_local,
+                )
+            elif args.operation in ("run", "resume"):
+                code, data = execute_batch(
+                    args.batch_id,
+                    mode=args.operation,
+                    destination=args.destination,
+                    repository=args.repository,
+                    partition=args.partition,
+                    workers=args.workers,
+                    memory_budget_mb=args.memory_budget_mb,
+                    max_pairs=args.max_pairs,
+                )
+            else:
+                code, data = report_batch(
+                    args.batch_id,
+                    destination=args.destination,
+                    repository=args.repository,
+                    partition=args.partition,
+                )
+            output = {"ok": code == 0, "data": data}
+        # F39-END
         elif args.command == "test":
             data = inspect(args.file, args.max_pixels)
+            code = 0 if data.get("within_limits", True) else 1
+            output = {"ok": code == 0, "data": data}
         elif args.command == "compare":
             data = compare(
                 args.file, args.other, args.max_mae, args.max_rmse, args.max_error, args.max_pixels
             )
+            code = 0 if data.get("within_limits", True) else 1
+            output = {"ok": code == 0, "data": data}
         else:
             data = benchmark(args.file, args.repetitions, args.max_pixels)
-        code = 0 if data.get("within_limits", True) else 1
-        output = {"ok": code == 0, "data": data}
+            code = 0 if data.get("within_limits", True) else 1
+            output = {"ok": code == 0, "data": data}
     except QAError as error:
         code, output = 2, {"ok": False, "error": str(error)}
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, sqlite3.Error):
         code, output = 2, {"ok": False, "error": "Entrada inválida ou acesso indisponível."}
     print(json.dumps(output, ensure_ascii=False, allow_nan=False))
     return code
