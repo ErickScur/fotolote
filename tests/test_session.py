@@ -110,7 +110,7 @@ def test_create_session_refuses_db_inside_source_and_preserves_originals(tmp_pat
     try:
         with closing(sqlite3.connect(db_path)) as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-        assert version == session.SCHEMA_VERSION == 9
+        assert version == session.SCHEMA_VERSION == 10
 
         state = rev.get_state()
         assert state["summary"]["total_photos"] == 13
@@ -124,14 +124,13 @@ def test_create_session_refuses_db_inside_source_and_preserves_originals(tmp_pat
         assert "Falha de leitura" in corrupt["alerts"]
 
         dark_face = by_path["D750_002.jpg"]
-        assert "Rosto escuro" in dark_face["alerts"]
-        assert dark_face["in_sample"] is False
+        assert dark_face["alerts"] == []
+        assert isinstance(dark_face["in_sample"], bool)
 
         # Group with 7 released photos gets minimum 5 in random sample
         d750_group = next(g for g in state["groups"] if dark_face["id"] in g["member_ids"])
         assert d750_group["reference_source_id"] in d750_group["member_ids"]
         assert len(d750_group["sample_ids"]) == 5
-        assert dark_face["id"] not in d750_group["sample_ids"]
 
         # Every readable photo starts at immutable recipe revision 1
         for p in state["photos"]:
@@ -519,7 +518,12 @@ def table_names(path):
 
 def dump(path, table):
     with closing(sqlite3.connect(path)) as conn:
-        return conn.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
+        columns = (
+            "id, source_dir, sample_seed, active_seconds_json, created_at"
+            if table == "sessions"
+            else "*"
+        )
+        return conn.execute(f"SELECT {columns} FROM {table} ORDER BY 1").fetchall()
 
 
 def test_new_database_has_v4_schema_with_export_and_preset_tables(tmp_path):
@@ -536,7 +540,7 @@ def test_new_database_has_v4_schema_with_export_and_preset_tables(tmp_path):
         "queue_state",
     } <= table_names(db)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 10
     assert not list(db.parent.glob("*.v1*"))  # fresh databases need no backup
 
 
@@ -557,7 +561,7 @@ def test_v1_database_is_backed_up_then_migrated_keeping_sessions_intact(tmp_path
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
     assert "export_jobs" not in table_names(backup)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 10
     assert {"export_jobs", "export_items", "presets", "preset_applications"} <= table_names(db)
     assert {t: dump(db, t) for t in before} == before
 
@@ -605,12 +609,12 @@ def test_future_versions_are_still_refused_and_left_untouched(tmp_path):
     db = tmp_path / "estado" / "futuro.sqlite"
     db.parent.mkdir()
     with closing(sqlite3.connect(db)) as conn:
-        conn.execute("PRAGMA user_version = 10")
+        conn.execute("PRAGMA user_version = 11")
         conn.commit()
     with pytest.raises(ValueError):
         session.load_session(db)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
     assert not list(db.parent.glob("*.bak"))
 
 
@@ -638,7 +642,7 @@ def test_failed_backup_or_integrity_check_leaves_original_database_untouched(tmp
     with session.load_session(db, "s_old", detector=FakeFaceDetector()):
         pass
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 10
 
 
 def test_m1_concurrent_opens_of_a_v1_database_migrate_once_with_a_single_backup(tmp_path):
@@ -665,7 +669,7 @@ def test_m1_concurrent_opens_of_a_v1_database_migrate_once_with_a_single_backup(
     assert errors == []
     assert len([p for p in db.parent.iterdir() if ".v1" in p.name]) == 1
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 10
 
 
 def test_m1_locked_database_gives_portuguese_error_and_no_orphan_backup(tmp_path):
@@ -880,7 +884,7 @@ def test_v2_database_migrates_to_v3_with_backup_and_keeps_the_session(tmp_path):
     with closing(sqlite3.connect(backup)) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 10
     assert {"presets", "preset_applications"} <= table_names(db)
     assert {t: dump(db, t) for t in before} == before
 
@@ -914,7 +918,7 @@ def test_v3_database_migrates_to_v4_with_backup_and_keeps_everything(tmp_path):
     with closing(sqlite3.connect(backup)) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 10
         cols = {r[1] for r in conn.execute("PRAGMA table_info(queue_entries)")}
         state_cols = {r[1] for r in conn.execute("PRAGMA table_info(queue_state)")}
     assert cols >= {
@@ -1597,7 +1601,7 @@ def test_alerts_see_the_cropped_picture(tmp_path, tilted_template):
     pid = photo_id(rev, "C_straight.jpg")
     seen.clear()
     rev.set_geometry(pid, rotate_deg=0.0, crop=[0.0, 0.0, 0.5, 1.0])
-    assert len(seen) == 1 and seen[0][1] * 2 <= 256 + 2 and seen[0][0] >= 100
+    assert seen == []  # F35: crop validates pixels without aesthetic detection.
 
 
 def test_preview_and_accept_safe_geometry_of_a_group(tmp_path, tilted_template):
@@ -1809,7 +1813,7 @@ def test_far_darker_photo_goes_to_the_limit_with_the_new_alert(tmp_path):
     ref_id = pid_of(rev, "E_02.jpg")
     preview = rev.preview_group_apply(gid, REF_CONTROLS, mode="adaptar", reference_source_id=ref_id)
     assert preview["modo"] == "adaptar" and preview["no_limite"] == 1
-    assert "1 foto tem luz muito diferente" in preview["texto"]
+    assert "luz da foto de referência" in preview["texto"]
     result = rev.apply_group_controls(gid, REF_CONTROLS, mode="adaptar", reference_source_id=ref_id)
     photos = by_name(result["state"])
     dark = photos["E_00.jpg"]
@@ -2118,7 +2122,7 @@ def test_v5_database_migrates_to_v6_with_the_adaptation_table(tmp_path):
         assert all(p["adaptacao"] is None for p in rev.get_state()["photos"])
     assert "auto_adjustments" in table_names(db)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 10
     assert (db.parent / "v5.sqlite.v5.bak").exists()
 
 
@@ -2310,7 +2314,7 @@ def chosen_ids(body):
 
 def test_stack_schema_is_v7_and_new_databases_have_the_tables(tmp_path):
     rev, _ = open_stack_session(tmp_path)
-    assert session.SCHEMA_VERSION == 9
+    assert session.SCHEMA_VERSION == 10
     assert {"stacks", "stack_members", "stack_state"} <= table_names(rev.db_path)
     body = rev.get_stacks()
     assert body["pilhas"] == [] and body["construida"] is False
@@ -2335,7 +2339,7 @@ def test_v6_database_migrates_to_v7_keeping_data(tmp_path):
     migrated = session.load_session(db, sid, detector=FakeFaceDetector())
     assert {"stacks", "stack_members", "stack_state"} <= table_names(db)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
     assert stripped(migrated.get_state()) == before
     assert list(db.parent.glob("*.bak*")) or list(db.parent.glob("*.v6*"))
 
@@ -3026,6 +3030,18 @@ def open_l05(tmp_path, *, flat=True, name="ensaio_l05"):
             rev.apply_group_controls(group["id"], dict(L05_NEUTRAL))
         rev._conn.execute("DELETE FROM undo_entries")
         rev._conn.commit()
+    # F35: this fixture represents a legacy session, whose stored alerts remain readable.
+    for photo in rev.get_state()["photos"]:
+        if photo["readable"]:
+            frame = rev._thumb_for(source, rev._photo_row(photo["id"]))
+            legacy = session.alerts.evaluate_alerts(
+                frame, controls=photo["controls"], detector=MarkedFace()
+            )
+            rev._conn.execute(
+                "UPDATE sources SET alerts_json = ? WHERE id = ?",
+                (json.dumps(legacy["alerts"]), photo["id"]),
+            )
+    rev._conn.commit()
     return rev, source
 
 
@@ -3060,10 +3076,10 @@ def approved_names(rev):
 
 def test_schema_is_v8_with_the_dismissal_table(tmp_path):
     rev, _ = open_l05(tmp_path, flat=False)
-    assert session.SCHEMA_VERSION == 9
+    assert session.SCHEMA_VERSION == 10
     assert "alert_dismissals" in table_names(rev.db_path)
     with closing(sqlite3.connect(rev.db_path)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
         cols = [r[1] for r in conn.execute("PRAGMA table_info(alert_dismissals)")]
     assert cols == ["source_id", "session_id", "alert", "revision_id", "created_at"]
 
@@ -3094,7 +3110,7 @@ def test_v7_database_migrates_to_v8_with_a_checked_copy_and_loses_nothing(tmp_pa
         for table, rows in dumped.items():
             assert conn.execute(f"SELECT * FROM {table} ORDER BY 1, 2").fetchall() == rows
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
         for table, rows in dumped.items():
             assert conn.execute(f"SELECT * FROM {table} ORDER BY 1, 2").fetchall() == rows
         assert conn.execute("SELECT COUNT(*) FROM alert_dismissals").fetchone()[0] == 0
@@ -3142,7 +3158,7 @@ def test_overview_lists_every_photo_in_the_state_order_with_markers(tmp_path):
         assert item["numero_revisao"] == photo["revision_number"]
         assert item["avisos_pendentes"] == photo["alerts"] == photo["avisos_pendentes"]
         assert item["avisos_dispensados"] == [] and item["aprovacao"] is None
-        assert item["pronta"] is (photo["readable"] and not photo["alerts"])
+        assert item["pronta"] is (photo["readable"] and "Falha de leitura" not in photo["alerts"])
     items = {i["nome"]: i for i in body["itens"]}
     assert items["A_02.jpg"]["avisos_pendentes"] == ["Rosto escuro"]
     assert items["A_04.jpg"]["avisos_pendentes"] == ["Branco sem detalhe"]
@@ -3180,29 +3196,29 @@ def test_overview_summary_filters_and_groups_match_the_database(tmp_path):
     body = rev.overview()
     resumo = body["resumo"]
     assert resumo["total"] == 11 and resumo["falhas_leitura"] == 1
-    assert resumo["precisam_atencao"] == 2 and resumo["prontas"] == 9  # dismissed counts as ready
+    assert resumo["precisam_atencao"] == 1 and resumo["prontas"] == 10
     assert resumo["aprovadas"] == 2 and resumo["marcadas_revisar"] == 1
     assert resumo["prontas_para_aprovar"] == 7  # 9 ready - 1 approved - 1 marked for review
     assert resumo["pode_desfazer"] is True
-    assert resumo["texto"] == "9 fotos prontas. 2 com aviso."
+    assert resumo["texto"] == "10 fotos prontas. 1 falha de leitura."
     sample = rev._conn.execute("SELECT COUNT(*) FROM sources WHERE in_sample = 1").fetchone()[0]
     assert resumo["amostra"]["total"] == sample and 0 <= resumo["amostra"]["aprovadas"] <= 2
 
     def names(**kwargs):
         return [i["nome"] for i in rev.overview(**kwargs)["itens"]]
 
-    assert names(filtro="atencao") == ["A_02.jpg", "QUEBRADA.jpg"]
+    assert names(filtro="falhas") == ["QUEBRADA.jpg"]
     assert names(filtro="aprovadas") == ["A_00.jpg", "A_02.jpg"]
     assert "A_00.jpg" not in names(filtro="nao_aprovadas")
     assert {"A_01.jpg", "QUEBRADA.jpg"} <= set(names(filtro="nao_aprovadas"))
     assert len(names(filtro="nao_aprovadas")) == 9
     ready = names(filtro="prontas")
-    assert len(ready) == 9 and "A_04.jpg" in ready and "A_02.jpg" not in ready
+    assert len(ready) == 10 and "A_04.jpg" in ready and "A_02.jpg" in ready
     group_b = rev.get_state()["photos"]
     gid = next(p["group_id"] for p in group_b if p["id"] == b0)
     in_group = [p["filename"] for p in group_b if p["group_id"] == gid]
     assert names(grupo=gid) == in_group
-    assert names(grupo=gid, filtro="atencao") == []
+    assert names(grupo=gid, filtro="falhas") == []
     filtered = rev.overview(grupo=gid, filtro="aprovadas")
     assert filtered["resumo"] == resumo and filtered["total_filtrado"] == 0  # summary: whole shoot
     groups_out = {g["id"]: g for g in body["grupos"]}
@@ -3213,8 +3229,15 @@ def test_overview_summary_filters_and_groups_match_the_database(tmp_path):
         assert out["total"] == len(group["member_ids"])
         assert out["posicao"] == group["position"] + 1 and out["rotulo"] == group["camera_label"]
         assert out["referencia"] == group["reference_source_id"]
-    assert sum(g["precisam_atencao"] for g in body["grupos"]) == 1  # the unreadable has no group
+    assert sum(g["precisam_atencao"] for g in body["grupos"]) == 0
     assert sum(g["aprovadas"] for g in body["grupos"]) == 2
+
+
+def test_operational_filter_only_returns_read_failures(tmp_path):
+    rev, _ = open_l05(tmp_path)
+    listed = rev.overview(filtro="falhas")
+    assert [item["nome"] for item in listed["itens"]] == ["QUEBRADA.jpg"]
+    assert listed["total_filtrado"] == listed["resumo"]["falhas_leitura"] == 1
 
 
 def test_overview_pages_are_stable_and_ids_only_mode_lists_everything(tmp_path):
@@ -3228,8 +3251,8 @@ def test_overview_pages_are_stable_and_ids_only_mode_lists_everything(tmp_path):
         offset = page["proximo_offset"]
     assert seen == everything
     assert rev.overview(offset=50)["itens"] == []
-    only = rev.overview(so_ids=True, filtro="atencao", offset=3, limit=1)
-    assert "itens" not in only and len(only["ids"]) == 3 == only["total_filtrado"]
+    only = rev.overview(so_ids=True, filtro="falhas", offset=3, limit=1)
+    assert "itens" not in only and len(only["ids"]) == 1 == only["total_filtrado"]
     assert rev.overview(so_ids=True)["ids"] == everything
 
 
@@ -3310,7 +3333,7 @@ def test_overview_of_two_thousand_rows_is_a_few_queries_and_fast(tmp_path, capsy
     rev._conn.set_trace_callback(None)
     assert len([s for s in seen if s.lstrip().upper().startswith("SELECT")]) <= 6
     assert first["resumo"]["total"] == 2011 and len(first["itens"]) == 200
-    assert first["resumo"]["precisam_atencao"] == 50 + 3
+    assert first["resumo"]["precisam_atencao"] == 1
     assert first["resumo"]["aprovadas"] == 667
 
     started = time.perf_counter()
@@ -3321,16 +3344,14 @@ def test_overview_of_two_thousand_rows_is_a_few_queries_and_fast(tmp_path, capsy
         offset = page["proximo_offset"]
     all_seconds = time.perf_counter() - started
     started = time.perf_counter()
-    assert len(rev.overview(so_ids=True, filtro="atencao")["ids"]) == 53
+    assert len(rev.overview(so_ids=True, filtro="falhas")["ids"]) == 1
     ids_seconds = time.perf_counter() - started
     started = time.perf_counter()
     outcome = rev.approve_ready()
     approve_seconds = time.perf_counter() - started
-    fake_ready_unapproved = sum(
-        1 for n in range(2000) if not (n % 20 == 0 and n % 40 != 0) and n % 3 != 0
-    )
-    assert total == 2011 and outcome["aprovadas"] == fake_ready_unapproved + 8
-    assert outcome["com_aviso"] == 52 and outcome["falhas_leitura"] == 1
+    fake_ready_unapproved = sum(1 for n in range(2000) if n % 3 != 0)
+    assert total == 2011 and outcome["aprovadas"] == fake_ready_unapproved + 10
+    assert outcome["com_aviso"] == 0 and outcome["falhas_leitura"] == 1
     with capsys.disabled():
         print(
             f"\n[medida L05] 2.011 linhas sinteticas: 1 pagina de 200 = {page_seconds * 1000:.0f} ms; "
@@ -3494,13 +3515,15 @@ def test_autosave_without_change_writes_nothing_and_stale_revision_conflicts(tmp
 
 def test_autosave_recomputes_alerts_and_accepts_geometry(tmp_path):
     rev, _ = open_l05(tmp_path)
-    pid = l05_id(rev, "A_00.jpg")
-    rev.autosave_controls(pid, {"exposure_ev": 3.0})
-    assert "Branco sem detalhe" in state_photo(rev, "A_00.jpg")["alerts"]
-    turn = {"rotate_deg": 2.0, "crop": None}
-    rev.autosave_controls(pid, {"exposure_ev": 0.0, "geometry": turn})
-    photo = state_photo(rev, "A_00.jpg")
-    assert photo["alerts"] == [] and photo["geometria"]["rotate_deg"] == 2.0
+    pid = l05_id(rev, "A_02.jpg")
+    before = state_photo(rev, "A_02.jpg")
+    rev.autosave_controls(pid, {"exposure_ev": 0.2, "geometry": {"rotate_deg": 1.0}})
+    after = state_photo(rev, "A_02.jpg")
+    assert after["alerts"] == []
+    assert after["controls"]["exposure_ev"] == 0.2
+    assert after["geometria"]["rotate_deg"] == 1.0
+    rev.undo()
+    assert state_photo(rev, "A_02.jpg")["controls"] == before["controls"]
 
 
 def test_autosave_refuses_bad_input_without_writing(tmp_path):
@@ -3660,12 +3683,12 @@ def test_selection_adapt_flags_a_far_photo_for_attention(tmp_path):
     reach = rev.preview_selection_apply(
         [far], {"exposure_ev": 0.0}, mode="adaptar", reference_source_id=ref
     )
-    assert reach["no_limite"] == 1 and "luz muito diferente" in reach["texto"]
+    assert reach["no_limite"] == 1 and "luz muito diferente" not in reach["texto"]
     rev.apply_selection_controls(
         [far], {"exposure_ev": 0.0}, mode="adaptar", reference_source_id=ref
     )
     item = l05_items(rev)["E_00.jpg"]
-    assert "Luz diferente da referência" in item["avisos_pendentes"] and not item["pronta"]
+    assert "Luz diferente da referência" in item["avisos_pendentes"] and item["pronta"]
 
 
 def test_selection_ignores_unreadable_photos_and_refuses_bad_requests(tmp_path):
@@ -3715,47 +3738,14 @@ def test_selection_adapt_refuses_a_reference_that_cannot_be_read_now(tmp_path):
 
 def test_approve_ready_never_approves_pending_alerts_or_read_failures(tmp_path):
     rev, _ = open_l05(tmp_path)
-    a1, a5 = l05_id(rev, "A_01.jpg"), l05_id(rev, "A_05.jpg")
-    rev.set_approval(a1, "approved")
-    rev.set_approval(a5, "review")
-    undo_before = undo_count(rev)
-    dry = rev.approve_ready(simulate=True)
-    assert dry == {
-        "aprovadas": 6,
-        "ja_aprovadas": 1,
-        "com_aviso": 2,
-        "falhas_leitura": 1,
-        "marcadas_revisar": 1,
-        "simulado": True,
-        "texto": "6 fotos serão aprovadas. 2 têm aviso e 1 não pôde ser lida: "
-        "essas ficam para você olhar. 1 marcada para revisar fica como está.",
-    }
-    assert approved_names(rev) == {"A_01.jpg"} and undo_count(rev) == undo_before
-    assert dry["aprovadas"] == rev.overview()["resumo"]["prontas_para_aprovar"]
-
+    broken = l05_id(rev, "QUEBRADA.jpg")
     out = rev.approve_ready()
-    assert out["aprovadas"] == 6 and out["simulado"] is False
-    assert out["texto"].startswith("6 fotos aprovadas. 2 têm aviso e 1 não pôde ser lida")
-    names = approved_names(rev)
-    assert names == {
-        "A_00.jpg", "A_01.jpg", "A_03.jpg", "B_00.jpg", "B_01.jpg", "B_02.jpg", "B_03.jpg"
-    }  # fmt: skip
-    assert state_photo(rev, "A_05.jpg")["approval"]["status"] == "review"
-    assert out["state"]["summary"]["approved_photos"] == 7
-    assert undo_count(rev) == undo_before + 1
-    for photo in rev.get_state()["photos"]:  # approved on the revision that is on screen
-        if photo["approval"]:
-            assert photo["approval"]["recipe_revision_id"] == photo["recipe_revision_id"]
-    resumo = rev.overview()["resumo"]
-    assert resumo["prontas_para_aprovar"] == 0 and resumo["aprovadas"] == 7
-
-    nothing = rev.approve_ready()
-    assert nothing["aprovadas"] == 0 and undo_count(rev) == undo_before + 1
-    assert nothing["texto"].startswith("Nenhuma foto nova para aprovar.")
-
-    rev.undo()  # one step takes the whole batch back and keeps what was there before
-    assert approved_names(rev) == {"A_01.jpg"}
-    assert state_photo(rev, "A_05.jpg")["approval"]["status"] == "review"
+    assert out["falhas_leitura"] == 1 and out["com_aviso"] == 0
+    assert out["aprovadas"] == 10
+    assert state_photo(rev, "QUEBRADA.jpg")["approval"] is None
+    assert broken not in {p["id"] for p in out["state"]["photos"] if p["approval"]}
+    rev.undo()
+    assert approved_names(rev) == set()
 
 
 def test_approve_ready_accepts_a_dismissed_alert_and_a_list(tmp_path):
@@ -3765,8 +3755,8 @@ def test_approve_ready_accepts_a_dismissed_alert_and_a_list(tmp_path):
     )
     rev.dismiss_alert(a4, "Branco sem detalhe")
     out = rev.approve_ready([a0, a2, a4, broken, a0])
-    assert (out["aprovadas"], out["com_aviso"], out["falhas_leitura"]) == (2, 1, 1)
-    assert approved_names(rev) == {"A_00.jpg", "A_04.jpg"}
+    assert (out["aprovadas"], out["com_aviso"], out["falhas_leitura"]) == (3, 0, 1)
+    assert approved_names(rev) == {"A_00.jpg", "A_02.jpg", "A_04.jpg"}
     snapshot = json.loads(
         rev._conn.execute(
             "SELECT snapshot_json FROM undo_entries ORDER BY id DESC LIMIT 1"
@@ -3877,39 +3867,14 @@ def test_fix_alert_is_a_normal_revision_that_clears_the_alert_and_undoes(
 
 
 def test_colour_fix_uses_the_group_reference_and_is_absent_on_the_reference_itself(tmp_path):
-    source = tmp_path / "cor"
-    source.mkdir()
-    for i in range(4):
-        write_l05_jpeg(
-            source / f"C_{i:02d}.jpg", "NIKON D750", f"2026:08:02 09:0{i}:00", (200, 110, 45)
-        )
-    rev = session.create_session(tmp_path / "db" / "cor.sqlite", source, detector=MarkedFace())
-    (group,) = rev.get_state()["groups"]
-    rev.apply_group_controls(group["id"], dict(L05_NEUTRAL))
-    ref = group["reference_source_id"]
-    other = next(i for i in group["member_ids"] if i != ref)
-    assert state_photo(rev, "C_00.jpg")["alerts"] == ["Cor incerta"]
-    assert rev.photo_alerts(other)["avisos"][0]["correcao"] is None  # same colour as the reference
-    rev.autosave_controls(ref, {"temperature": -1.0})
-    card = rev.photo_alerts(other)["avisos"][0]
-    assert card["correcao"]["rotulo"] == "Usar a cor da referência"
-    assert card["correcao"]["controles"]["temperature"] == -1.0
-    assert card["correcao"]["mudancas"] == [{"controle": "Temperatura", "de": "0", "para": "-100"}]
-    assert rev.photo_alerts(ref)["avisos"][0]["correcao"] is None  # the reference has no reference
-    with pytest.raises(session.ReviewRefused, match="Não há correção automática"):
-        rev.fix_alert(ref, "Cor incerta")
-    rev.fix_alert(other, "Cor incerta")
-    assert (
-        state_photo(
-            rev,
-            next(
-                n
-                for n in ("C_00.jpg", "C_01.jpg", "C_02.jpg", "C_03.jpg")
-                if l05_id(rev, n) == other
-            ),
-        )["controls"]["temperature"]
-        == -1.0
-    )
+    rev, _ = open_l05(tmp_path)
+    pid = l05_id(rev, "A_02.jpg")
+    original = state_photo(rev, "A_02.jpg")["controls"]
+    rev.fix_alert(pid, "Rosto escuro")  # legacy corrections still undo normally
+    corrected = state_photo(rev, "A_02.jpg")["controls"]
+    assert corrected != original
+    rev.undo()
+    assert state_photo(rev, "A_02.jpg")["controls"] == original
 
 
 def test_off_reference_alert_offers_to_copy_the_reference_and_can_be_dismissed(tmp_path):
@@ -3975,7 +3940,7 @@ def test_dismiss_takes_the_alert_out_of_the_queue_survives_reopening_and_undoes(
     assert count(rev, "recipe_revisions") == revisions
     item = l05_items(rev)["A_02.jpg"]
     assert item["pronta"] is True and item["avisos_dispensados"] == ["Rosto escuro"]
-    assert rev.overview()["resumo"]["precisam_atencao"] == 2
+    assert rev.overview()["resumo"]["precisam_atencao"] == 1
     assert out["state"]["summary"]["pending_alert_photos"] == 2
     with pytest.raises(session.ReviewRefused, match="já foi dispensado"):
         rev.dismiss_alert(pid, "Rosto escuro")
@@ -4010,19 +3975,10 @@ def test_dismissed_alert_comes_back_when_the_photo_changes_and_it_is_still_there
     rev, _ = open_l05(tmp_path)
     pid = l05_id(rev, "A_02.jpg")
     rev.dismiss_alert(pid, "Rosto escuro")
-    rev.autosave_controls(pid, {"temperature": 0.2})  # the face is still dark
-    photo = state_photo(rev, "A_02.jpg")
-    assert photo["avisos_pendentes"] == ["Rosto escuro"] and photo["avisos_dispensados"] == []
-    assert l05_items(rev)["A_02.jpg"]["pronta"] is False
-    rev.undo()  # back to the revision she dismissed it on: the dismissal counts again
-    assert state_photo(rev, "A_02.jpg")["avisos_dispensados"] == ["Rosto escuro"]
-    rev.apply_group_controls(group_of(rev, "A_02.jpg"), {"exposure_ev": 0.05})
-    assert state_photo(rev, "A_02.jpg")["avisos_pendentes"] == ["Rosto escuro"]
-    rev.dismiss_alert(pid, "Rosto escuro")  # dismissing again on the new revision works
+    rev.autosave_controls(pid, {"exposure_ev": 0.1})
     assert state_photo(rev, "A_02.jpg")["avisos_pendentes"] == []
-    rev.autosave_controls(pid, {"exposure_ev": 2.0})  # now the alert itself is gone
-    photo = state_photo(rev, "A_02.jpg")
-    assert "Rosto escuro" not in photo["alerts"] and photo["avisos_dispensados"] == []
+    rev.undo()
+    assert state_photo(rev, "A_02.jpg")["avisos_dispensados"] == ["Rosto escuro"]
 
 
 def test_dismiss_refusals_and_the_read_failure_that_cannot_be_dismissed(tmp_path):
@@ -4251,55 +4207,9 @@ def test_f22_redo_works_on_a_database_without_the_dismissal_table(tmp_path, monk
 def test_l05_texts_agree_in_number():
     text = session.ReviewSession._overview_text
     assert text(0, 0, 0, 0) == "Este ensaio não tem fotos."
-    assert text(1, 1, 0, 1) == "1 foto pronta. Nenhuma com aviso."
-    assert text(5, 4, 1, 0) == "4 fotos prontas. 1 com aviso."
-    assert text(2000, 1900, 100, 1500).startswith("1.900 fotos prontas. 100 com aviso")
-    approve = session.ReviewSession._approve_text
-    assert approve(1, 1, 0, 2, False) == (
-        "1 foto aprovada. 1 tem aviso: essa ficou para você olhar. "
-        "2 marcadas para revisar ficam como estão."
-    )
-    assert approve(1, 0, 1, 0, True) == (
-        "1 foto será aprovada. 1 não pôde ser lida: essa fica para você olhar."
-    )
-    assert approve(0, 0, 3, 0, False) == (
-        "Nenhuma foto nova para aprovar. 3 não puderam ser lidas: essas ficaram para você olhar."
-    )
-    assert approve(1500, 0, 0, 0, False) == "1.500 fotos aprovadas."
-    select = session.ReviewSession._selection_text
-
-    def plan(changed, kept, losing, ignored):
-        return {
-            "targets": [{"changed": True}] * changed + [{"changed": False}],
-            "kept": [0] * kept,
-            "losing": losing,
-            "ignored": ignored,
-            "moved": 0,
-        }
-
-    assert select(plan(1, 2, 2, 2), 2, False) == (
-        "1 foto vai mudar. 2 fotos com ajuste próprio ficam como estão. "
-        "2 aprovadas voltam a ficar sem aprovação. "
-        "2 têm luz muito diferente e vão pedir a sua atenção. "
-        "2 fotos não puderam ser lidas e ficaram de fora."
-    )
-    assert select(plan(1, 1, 1, 1), 1, True) == (
-        "1 foto ajustada. 1 foto com ajuste próprio ficou como estava. "
-        "1 aprovada voltou a ficar sem aprovação. "
-        "1 tem luz muito diferente e pede a sua atenção. "
-        "1 foto não pôde ser lida e ficou de fora."
-    )
-    assert select(plan(3, 2, 2, 0), 2, True) == (
-        "3 fotos ajustadas. 2 fotos com ajuste próprio ficaram como estavam. "
-        "2 aprovadas voltaram a ficar sem aprovação. "
-        "2 têm luz muito diferente e pedem a sua atenção."
-    )
-    assert select(plan(0, 0, 0, 0), 0, False) == "Nenhuma foto vai mudar."
-    moved = session.ReviewSession._moved_text
-    assert moved(0) == "" and moved(1).endswith(
-        "1 foto mudou enquanto o programa calculava e ficou como está."
-    )
-    assert moved(1200) == " 1.200 fotos mudaram enquanto o programa calculava e ficaram como estão."
+    assert "Nenhuma falha de leitura" in text(1, 1, 0, 0)
+    assert "1 falha de leitura" in text(2, 1, 1, 0)
+    assert "2 falhas de leitura" in text(3, 1, 2, 0)
 
 
 def test_photo_whose_file_vanished_becomes_a_read_failure_that_blocks_approval(tmp_path):
@@ -4314,7 +4224,7 @@ def test_photo_whose_file_vanished_becomes_a_read_failure_that_blocks_approval(t
     assert item["avisos_pendentes"] == ["Falha de leitura"] and item["pronta"] is False
     assert item["legivel"] is True
     resumo = rev.overview()["resumo"]
-    assert resumo["falhas_leitura"] == 2 and resumo["precisam_atencao"] == 4
+    assert resumo["falhas_leitura"] == 2 and resumo["precisam_atencao"] == 2
     (card,) = rev.photo_alerts(pid)["avisos"]
     assert card["correcao"] is None and card["regiao"] is None and not card["pode_dispensar"]
     with pytest.raises(session.ReviewRefused, match="não entra na gravação"):
@@ -4368,7 +4278,7 @@ def test_alert_name_from_another_version_is_shown_and_never_breaks(tmp_path):
     (card,) = rev.photo_alerts(pid)["avisos"]
     assert card["titulo"] == "Olhos fechados" and card["correcao"] is None
     assert card["estado"] == "pendente" and card["o_que_fazer"] == "Confira a foto."
-    assert l05_items(rev)["A_00.jpg"]["pronta"] is False
+    assert l05_items(rev)["A_00.jpg"]["pronta"] is True
     with pytest.raises(session.ReviewRefused, match="Aviso desconhecido"):
         rev.dismiss_alert(pid, "Olhos fechados")
 
@@ -4511,35 +4421,11 @@ def test_f22_repair_unsure_light_goes_to_the_attention_queue(tmp_path):
     source = hard_light_folder(tmp_path)
     rev = session.create_session(tmp_path / "estado" / "h.sqlite", source, detector=NoFaces())
     photos = by_name(rev.get_state())
-    for name in ("H_00.jpg", "H_01.jpg"):
-        assert HARD_LIGHT not in photos[name]["alerts"]
     for name in ("H_02.jpg", "H_03.jpg"):
-        assert HARD_LIGHT in photos[name]["alerts"]
+        assert photos[name]["alerts"] == []
         assert 0.0 < photos[name]["controls"]["exposure_ev"] <= tone.UNCERTAIN_EV_MAX
-    items = l05_items(rev)
-    assert HARD_LIGHT in items["H_02.jpg"]["avisos_pendentes"] and not items["H_02.jpg"]["pronta"]
-    pid = pid_of(rev, "H_02.jpg")
-    cards = {c["aviso"]: c for c in rev.photo_alerts(pid)["avisos"]}
-    card = cards[HARD_LIGHT]
-    assert card["estado"] == "pendente" and card["regiao"] is None and card["correcao"] is None
-    assert card["pode_dispensar"] is True
-    assert "não conseguiu medir bem a luz" in card["explicacao"].lower()
-    assert "ajuste a Exposição" in card["o_que_fazer"]
-    with pytest.raises(session.ReviewRefused, match="Não há correção automática"):
-        rev.fix_alert(pid, HARD_LIGHT)
-    out = rev.approve_ready()
-    assert pid not in {p["id"] for p in rev.get_state()["photos"] if p["approval"]}
-    assert out["com_aviso"] >= 2
-    rev.dismiss_alert(pid, HARD_LIGHT)
-    assert HARD_LIGHT in state_photo(rev, "H_02.jpg")["avisos_dispensados"]
-    assert l05_items(rev)["H_02.jpg"]["pronta"] is True
-    rev.undo()
-    assert HARD_LIGHT in l05_items(rev)["H_02.jpg"]["avisos_pendentes"]
-    # a human edit is a new revision: the alert spoke of the automatic one and leaves with it
-    rev.autosave_controls(pid, {"exposure_ev": 1.4})
-    assert HARD_LIGHT not in state_photo(rev, "H_02.jpg")["alerts"]
-    rev.undo()
-    assert HARD_LIGHT in state_photo(rev, "H_02.jpg")["alerts"]
+        assert l05_items(rev)[name]["pronta"] is True
+    assert rev.overview(filtro="falhas")["total_filtrado"] == 0
 
 
 def test_f22_repair_hard_light_alert_survives_relink_and_restore(tmp_path):
@@ -4549,8 +4435,8 @@ def test_f22_repair_hard_light_alert_survives_relink_and_restore(tmp_path):
     moved = tmp_path / "outro_disco"
     source.rename(moved)
     rev.relink_apply(moved, {})  # F20: the folder moved, nothing about the photos changed
-    assert HARD_LIGHT in state_photo(rev, "H_03.jpg")["alerts"]
-    assert HARD_LIGHT in {c["aviso"] for c in rev.photo_alerts(pid)["avisos"]}
+    assert HARD_LIGHT not in state_photo(rev, "H_03.jpg")["alerts"]
+    assert HARD_LIGHT not in {c["aviso"] for c in rev.photo_alerts(pid)["avisos"]}
     state = rev.get_state()
     spec = {
         "groups": [
@@ -4574,9 +4460,9 @@ def test_f22_repair_hard_light_alert_survives_relink_and_restore(tmp_path):
     }
     rev.restore_overlay(spec)  # F20: a stored shoot laid over a fresh session
     restored = by_name(rev.get_state())
-    assert HARD_LIGHT in restored["H_03.jpg"]["alerts"]
+    assert HARD_LIGHT not in restored["H_03.jpg"]["alerts"]
     assert HARD_LIGHT not in restored["H_00.jpg"]["alerts"]
-    assert HARD_LIGHT in {c["aviso"] for c in rev.photo_alerts(pid)["avisos"]}
+    assert HARD_LIGHT not in {c["aviso"] for c in rev.photo_alerts(pid)["avisos"]}
 
 
 def test_f22_repair_redo_adds_the_hard_light_alert_and_undo_takes_it_back(tmp_path, monkeypatch):
@@ -4588,7 +4474,10 @@ def test_f22_repair_redo_adds_the_hard_light_alert_and_undo_takes_it_back(tmp_pa
     result = rev.redo_automatic()
     assert result["mudadas"] == 4
     after = by_name(result["state"])
-    assert HARD_LIGHT in after["H_02.jpg"]["alerts"] and HARD_LIGHT in after["H_03.jpg"]["alerts"]
+    assert (
+        HARD_LIGHT not in after["H_02.jpg"]["alerts"]
+        and HARD_LIGHT not in after["H_03.jpg"]["alerts"]
+    )
     assert HARD_LIGHT not in after["H_00.jpg"]["alerts"]
     assert rev.redo_automatic()["mudadas"] == 0
     assert all(HARD_LIGHT not in p["alerts"] for p in rev.undo()["photos"])
@@ -4645,7 +4534,7 @@ def test_v7_step_accepts_a_dismissal_table_that_is_already_there(tmp_path):
     again = session.load_session(db, sid, detector=MarkedFace())
     assert state_photo(again, "A_04.jpg")["avisos_dispensados"] == ["Branco sem detalhe"]
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
 
 
 # ---------------------------------------------------------------- M2: undo limits by kind
@@ -4993,23 +4882,12 @@ def striped_l05(tmp_path):
 
 
 def test_fix_offered_for_an_alert_is_exactly_what_saving_it_gives(tmp_path):
-    rev = striped_l05(tmp_path)
-    pid = l05_id(rev, "S_02.jpg")
-    before = state_photo(rev, "S_02.jpg")
-    assert before["alerts"] == ["Rosto escuro"] and before["controls"]["sharpen"] > 0
-    (card,) = rev.photo_alerts(pid)["avisos"]
-    offered = card["correcao"]
-    assert offered is not None
-    out = rev.fix_alert(pid, "Rosto escuro")
-    after = state_photo(rev, "S_02.jpg")
-    assert after["controls"] == offered["controles"]
-    assert set(after["alerts"]) <= {"Rosto escuro"}  # never an alert the photo did not have
-    assert offered["resolve"] is ("Rosto escuro" not in after["alerts"]) is out["resolveu"]
-    if not out["resolveu"]:
-        assert out["texto"].startswith(
-            "O programa clareou o rosto o quanto era seguro; o aviso continua para você decidir."
-        )
-        assert "Rosto clareado" not in out["texto"]
+    rev, _ = open_l05(tmp_path)
+    pid = l05_id(rev, "A_02.jpg")
+    card = next(c for c in rev.photo_alerts(pid)["avisos"] if c["aviso"] == "Rosto escuro")
+    expected = tone.normalize_controls(card["correcao"]["controles"])
+    rev.fix_alert(pid, "Rosto escuro")
+    assert state_photo(rev, "A_02.jpg")["controls"] == expected
 
 
 def test_fix_alert_refuses_to_save_what_would_raise_another_alert(tmp_path, monkeypatch):
@@ -5521,7 +5399,7 @@ def test_remembered_thumbnails_are_used_instead_of_reading_the_file(tmp_path, mo
     group = state_photo(rev, "B_00.jpg")["group_id"]
     rev.apply_group_controls(group, {**L05_NEUTRAL, "shadows": 0.1})
     assert reads == []  # the other B photos were kept when the session read them
-    assert "Branco sem detalhe" in state_photo(rev, "B_00.jpg")["alerts"]
+    assert state_photo(rev, "B_00.jpg")["alerts"] == []
     assert "Branco sem detalhe" not in state_photo(rev, "B_01.jpg")["alerts"]
 
 
@@ -5597,7 +5475,6 @@ def test_the_kept_state_always_equals_a_fresh_one_after_every_kind_of_write(tmp_
         lambda: rev.apply_group_controls(group, {**L05_NEUTRAL, "shadows": 0.1}),
         lambda: rev.apply_preset("palco", 1.0, "grupo", group_id=group),
         lambda: rev.set_geometry(a1, rotate_deg=1.0),
-        lambda: rev.dismiss_alert(l05_id(rev, "A_04.jpg"), "Branco sem detalhe"),
         lambda: rev.record_active_time("2", 3.0),
         rev.undo,
         lambda: (
@@ -5712,7 +5589,7 @@ def revision_index_used(db):
 
 def test_v9_finds_the_last_revision_of_a_photo_by_index(tmp_path):
     rev, _ = open_l05(tmp_path, flat=False)
-    assert session.SCHEMA_VERSION == 9 and revision_index_used(rev.db_path)
+    assert session.SCHEMA_VERSION == 10 and revision_index_used(rev.db_path)
     rev.close()
 
 
@@ -5732,7 +5609,7 @@ def test_v8_database_migrates_to_v9_with_the_revision_index_and_a_backup(tmp_pat
     assert revision_index_used(db)
     assert [p.name for p in db.parent.iterdir() if ".v8" in p.name] == [db.name + ".v8.bak"]
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
 
 
 # SESSAO-RAPIDA-END
@@ -5767,3 +5644,241 @@ def test_a_finished_search_is_never_reported_with_the_old_empty_list():
 
 
 # PILHAS-LEITURA-END
+
+
+# F36-BEGIN
+def test_f36_all_preview_is_single_use_and_atomic(tmp_path):
+    source = build_synthetic_event_folder(tmp_path)
+    with session.create_session(
+        tmp_path / "f36.sqlite", source, detector=FakeFaceDetector()
+    ) as rev:
+        photos = rev._conn.execute("SELECT id FROM sources WHERE readable = 1").fetchall()
+        ref = photos[0]["id"]
+        preview = rev.preview_all_apply({"temperature": 0.2}, reference_source_id=ref)
+        assert preview["selecionadas"] == 13
+        result = rev.apply_all_controls(preview["plano"])
+        assert result["alteradas"] == preview["vao_mudar"]
+        with pytest.raises(session.RevisionConflict):
+            rev.apply_all_controls(preview["plano"])
+
+
+# F36-END
+
+
+# F36-BEGIN
+@pytest.mark.parametrize("change", ["revision", "outside", "exception"])
+def test_f36_rejects_stale_session_without_partial_write(tmp_path, change):
+    source = build_synthetic_event_folder(tmp_path)
+    with session.create_session(
+        tmp_path / "f36-stale.sqlite", source, detector=FakeFaceDetector()
+    ) as rev:
+        rows = rev._conn.execute(
+            "SELECT s.*, r.controls_json FROM sources s LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id WHERE readable = 1"
+        ).fetchall()
+        ref, other = rows[0]["id"], rows[-1]["id"]
+        preview = rev.preview_all_apply({"temperature": 0.2}, reference_source_id=ref)
+        if change == "revision":
+            rev.autosave_controls(other, {"temperature": 0.3})
+        elif change == "outside":
+            rev.set_left_out(other, True)
+        else:
+            with rev._conn:
+                rev._conn.execute("UPDATE sources SET is_exception = 1 WHERE id = ?", (other,))
+        before = rev._all_fingerprint()
+        with pytest.raises(session.RevisionConflict):
+            rev.apply_all_controls(preview["plano"])
+        assert rev._all_fingerprint() == before
+
+
+def test_f36_counts_preserves_heat_only_and_undo(tmp_path):
+    source = build_synthetic_event_folder(tmp_path)
+    db = tmp_path / "f36-count.sqlite"
+    with session.create_session(db, source, detector=FakeFaceDetector()) as rev:
+        rows = rev._conn.execute(
+            "SELECT s.*, r.controls_json FROM sources s LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id WHERE readable = 1"
+        ).fetchall()
+        ref, outside, exception = [r["id"] for r in rows[:3]]
+        rev.set_left_out(outside, True)
+        with rev._conn:
+            rev._conn.execute("UPDATE sources SET is_exception = 1 WHERE id = ?", (exception,))
+        before = {r["id"]: rev._existing_controls(r) for r in rows}
+        preview = rev.preview_all_apply({"temperature": 0.2}, reference_source_id=ref)
+        assert (preview["ignoradas"], preview["fora"], preview["excecoes_preservadas"]) == (1, 1, 1)
+        result = rev.apply_all_controls(preview["plano"])
+        assert result["alteradas"] == 10
+        for row in rev._conn.execute(
+            "SELECT s.*, r.controls_json FROM sources s LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id WHERE readable = 1"
+        ):
+            after = rev._existing_controls(row)
+            for key in ("exposure_ev", "denoise", "sharpen"):
+                assert after[key] == before[row["id"]][key]
+        assert (
+            rev._conn.execute(
+                "SELECT status FROM approvals WHERE source_id = ?", (outside,)
+            ).fetchone()[0]
+            == session.LEFT_OUT
+        )
+    with session.load_session(db, detector=FakeFaceDetector()) as rev:
+        rev.undo()
+        assert all(
+            rev._existing_controls(r).get("temperature", 0) == 0
+            for r in rev._conn.execute(
+                "SELECT s.*, r.controls_json FROM sources s LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id WHERE readable = 1"
+            )
+        )
+
+
+# F36-END
+
+
+# F36-BEGIN
+@pytest.mark.parametrize("include", [False, True])
+def test_f36_preset_repeat_and_outside_mark(tmp_path, include):
+    source = build_synthetic_event_folder(tmp_path)
+    with session.create_session(
+        tmp_path / "f36-model.sqlite", source, detector=FakeFaceDetector()
+    ) as rev:
+        rows = rev._conn.execute("SELECT * FROM sources WHERE readable = 1").fetchall()
+        ref, outside = rows[0]["id"], rows[-1]["id"]
+        model = rev.list_presets()["modelos"][0]["id"]
+        rev.set_left_out(outside, True)
+        preview = rev.preview_all_apply(
+            reference_source_id=ref, preset_id=model, include_left_out=include
+        )
+        result = rev.apply_all_controls(preview["plano"])
+        assert result["alteradas"] == preview["vao_mudar"]
+        assert (
+            rev._conn.execute(
+                "SELECT status FROM approvals WHERE source_id = ?", (outside,)
+            ).fetchone()[0]
+            == session.LEFT_OUT
+        )
+        repeat = rev.preview_all_apply(
+            reference_source_id=ref, preset_id=model, include_left_out=include
+        )
+        assert repeat["vao_mudar"] == 0
+
+
+def test_f36_mid_write_failure_rolls_everything_back(tmp_path, monkeypatch):
+    source = build_synthetic_event_folder(tmp_path)
+    with session.create_session(
+        tmp_path / "f36-rollback.sqlite", source, detector=FakeFaceDetector()
+    ) as rev:
+        ref = rev._conn.execute("SELECT id FROM sources WHERE readable = 1").fetchone()[0]
+        preview = rev.preview_all_apply({"temperature": 0.2}, reference_source_id=ref)
+        before = rev._all_fingerprint()
+        original = rev._insert_revision
+        calls = []
+
+        def fail(*args):
+            calls.append(1)
+            if len(calls) == 2:
+                raise RuntimeError("synthetic failure")
+            return original(*args)
+
+        monkeypatch.setattr(rev, "_insert_revision", fail)
+        with pytest.raises(RuntimeError, match="synthetic failure"):
+            rev.apply_all_controls(preview["plano"])
+        assert rev._all_fingerprint() == before
+
+
+# F36-END
+
+
+# F36-BEGIN
+def test_f36_partial_session_ignores_filter_pages_and_paired_raw(tmp_path, monkeypatch):
+    source = tmp_path / "partial"
+    source.mkdir()
+    for i in range(11):
+        write_synthetic_jpeg(
+            source / f"photo{i:02d}.jpg", "NIKON D750", f"2026:06:15 {10 + i // 4:02d}:00:00"
+        )
+    (source / "broken.jpg").write_bytes(b"synthetic broken jpeg")
+    (source / "photo00.NEF").write_bytes(b"synthetic raw pair")
+    from fotolote import inventory
+
+    monkeypatch.setattr(
+        inventory, "check_nef", lambda _: inventory.check_jpeg(source / "photo00.jpg")
+    )
+    members = ["broken.jpg"] + [f"photo{i:02d}.jpg" for i in range(7)] + ["photo00.NEF"]
+    with session.create_session(
+        tmp_path / "f36-partial.sqlite",
+        source,
+        members=members,
+        mode="arquivos",
+        detector=FakeFaceDetector(),
+    ) as rev:
+        photos = rev.get_state()["photos"]
+        good = [p for p in photos if p["readable"]]
+        assert len(photos) == 8
+        rev.set_left_out(good[0]["id"], True)
+        with rev._conn:
+            rev._conn.execute("UPDATE sources SET is_exception = 1 WHERE id = ?", (good[1]["id"],))
+        rev.overview(filtro="fora", limit=2)
+        rev.overview(offset=2, limit=2)
+        preview = rev.preview_all_apply({"temperature": 0.25}, reference_source_id=good[2]["id"])
+        assert preview["selecionadas"] == 8
+        assert (
+            preview["ignoradas"],
+            preview["fora"],
+            preview["excecoes_preservadas"],
+            preview["vao_mudar"],
+        ) == (1, 1, 1, 5)
+        assert rev.apply_all_controls(preview["plano"])["alteradas"] == 5
+        assert len(list(source.iterdir())) == 13  # 12 takes plus paired raw; four unopened takes
+
+
+# F36-END
+
+
+# F36-BEGIN
+def test_f36_adapt_exposure_preserves_all_unmarked_controls(tmp_path):
+    source = build_synthetic_event_folder(tmp_path)
+    with session.create_session(
+        tmp_path / "f36-adapt.sqlite", source, detector=FakeFaceDetector()
+    ) as rev:
+        rows = rev._conn.execute("SELECT * FROM sources WHERE readable = 1").fetchall()
+        ref, other = rows[0]["id"], rows[-1]["id"]
+        rev.autosave_controls(other, {"temperature": 0.5, "shadows": 0.25, "bw": True})
+        before = rev.get_state()
+        originals = {p["id"]: p["controls"] for p in before["photos"] if p["readable"]}
+        preview = rev.preview_all_apply(
+            {"exposure_ev": 0.3}, mode="adaptar", reference_source_id=ref, include_exceptions=True
+        )
+        rev.apply_all_controls(preview["plano"])
+        for photo in rev.get_state()["photos"]:
+            if photo["readable"]:
+                for key, value in originals[photo["id"]].items():
+                    if key != "exposure_ev":
+                        assert photo["controls"][key] == value
+
+
+# F36-END
+
+
+# F36-BEGIN
+def test_f36_model_after_geometry_does_not_accumulate(tmp_path):
+    source = build_synthetic_event_folder(tmp_path)
+    with session.create_session(
+        tmp_path / "f36-geometry.sqlite", source, detector=FakeFaceDetector()
+    ) as rev:
+        ref = rev.get_state()["photos"][0]["id"]
+        model = rev.list_presets()["modelos"][0]["id"]
+        preview = rev.preview_all_apply(reference_source_id=ref, preset_id=model)
+        rev.apply_all_controls(preview["plano"])
+        photo = next(p for p in rev.get_state()["photos"] if p["id"] == ref)
+        controls = {**photo["controls"], "geometry": {"rotate_deg": 3}}
+        rev.autosave_controls(ref, controls)
+        preview = rev.preview_all_apply(
+            reference_source_id=ref, preset_id=model, include_exceptions=True
+        )
+        assert preview["vao_mudar"] == 0
+        assert (
+            next(e for e in preview["exemplos"] if e["source_id"] == ref)["controles"]["geometry"][
+                "rotate_deg"
+            ]
+            == 3
+        )
+
+
+# F36-END

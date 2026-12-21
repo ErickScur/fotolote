@@ -120,6 +120,8 @@ function harness(opts = {}) {
     removeAttribute(k) {
       if (k === "src") this.src = "";
     }
+    replaceChildren(...items) { this.children = items; }
+    append(...items) { this.children.push(...items); }
     appendChild(x) {
       this.children.push(x);
     }
@@ -213,6 +215,7 @@ function harness(opts = {}) {
             : q === ".pan-viewport"
               ? viewports /* VIEWER-ZOOM-TESTS: the three photo viewports */
               : [],
+      createTextNode: (text) => ({textContent: text}),
       createElement: (tag) => {
         const made = new Element();
         made.tagName = String(tag).toUpperCase();
@@ -308,12 +311,16 @@ function harness(opts = {}) {
         const out = await stacksApi(short, method, body);
         return { ok: out.status < 400, status: out.status, json: async () => out.body };
       }
+      if (path === "/api/selection/open") path = "/api/sessions";
       if (extraApi) {
         // F25/L05 routes (overview, selection, approve-ready, autosave): see l05Server below.
         const method = (opts && opts.method) || "GET";
         const body = opts && opts.body ? JSON.parse(opts.body) : undefined;
         const out = await extraApi(path, method, body);
         if (out) return { ok: out.status < 400, status: out.status, json: async () => out.body };
+      }
+      if (path === "/api/selection") {
+        return {ok: true, status: 200, json: async () => ({token: "choice", total: 1, offset: 0, itens: []})};
       }
       if (groupApi && /\/groups\/[^/]+\/(preview-apply|apply)$/.test(path)) {
         const out = await groupApi(path.split("/").pop(), JSON.parse(opts.body));
@@ -1018,6 +1025,8 @@ test("network failures read in plain Portuguese on step 4 and in the folder step
   h.el("folder-input").value = "/x";
   await h.el("folder-form").emit("submit");
   await settle();
+  await h.el("selection-all").emit("click");
+  await settle();
   assert.match(h.el("status-banner").textContent, /Não foi possível falar com o programa/);
 });
 
@@ -1131,6 +1140,8 @@ test("D-A: opening another folder resets the whole step 4 state of the previous 
   assert.equal(h.pendingTimers(), 1);
   h.el("folder-input").value = "/fotos/novas";
   await h.el("folder-form").emit("submit");
+  await settle();
+  await h.el("selection-all").emit("click");
   await settle();
   await h.goStep4();
   assert.equal(h.el("export-dest-input").value, "");
@@ -1273,6 +1284,8 @@ test("B-1: late answers from the previous session never touch the new session sc
   h.el("folder-input").value = "/fotos/novas";
   await h.el("folder-form").emit("submit");
   await settle();
+  await h.el("selection-all").emit("click");
+  await settle();
   late.resolve({ status: 202, body: running(1, 2, { destino: "/Volumes/ANTIGO" }) });
   await clicking;
   await settle();
@@ -1301,6 +1314,8 @@ test("B-1: late estimate and late pause answers from the old session are dropped
   h.el("folder-input").value = "/fotos/novas";
   await h.el("folder-form").emit("submit");
   await settle();
+  await h.el("selection-all").emit("click");
+  await settle();
   lateEstimate.resolve({ status: 200, body: fits });
   await checking;
   await settle();
@@ -1320,6 +1335,8 @@ test("B-1: late estimate and late pause answers from the old session are dropped
   await settle();
   live.el("folder-input").value = "/fotos/novas";
   await live.el("folder-form").emit("submit");
+  await settle();
+  await live.el("selection-all").emit("click");
   await settle();
   latePause.resolve({ status: 200, body: status("pausada", { motivo_pausa: "velho" }) });
   await pausing;
@@ -1590,7 +1607,7 @@ test("presets: the code no longer has the preview strip, the applied alert or th
   const js = fs.readFileSync("fotolote/static/app.js", "utf8");
   const block = js.split("PRESETS-SIMPLE-BEGIN")[1].split("PRESETS-SIMPLE-END")[0];
   assert.doesNotMatch(block, /\/preview|\/apply|\/favorite|\/duplicate|\/import|\/export/);
-  assert.doesNotMatch(js, /Modelo aplicado em|Confirmar aplicação do modelo|em prévia/);
+  assert.doesNotMatch(js, /Modelo aplicado em|Confirmar aplicação do modelo|\bem prévia/);
   assert.doesNotMatch(js, /closest\("#presets-panel"\)/);
 });
 
@@ -2924,6 +2941,8 @@ test("F20: changing session during the check stops polling", async () => {
   h.el("folder-input").value = "/fotos";
   await h.el("folder-form").emit("submit");
   await settle();
+  await h.el("selection-all").emit("click");
+  await settle();
   assert.equal(h.pendingTimers(), 0);
   assert.equal(hasClass(h, "relink-progress"), true);
 });
@@ -3266,33 +3285,9 @@ test("F21: after applying, the state is ingested and the server text is shown", 
   await settle();
   assert.equal(h.el("status-banner").textContent, "2 fotos ajustadas pela referência.");
   assert.equal(h.el("btn-apply-group").disabled, false);
-  assert.equal(h.el("apply-limit-link").classList.contains("hidden"), true);
+  assert.doesNotMatch(PAGE, /id="apply-limit-link"/);
 });
 
-test("F21: the shortcut to the flagged photos exists only with photos at the limit", async () => {
-  const h = harness();
-  await f21(h, async (kind) =>
-    kind === "apply"
-      ? { status: 200, body: { modo: "adaptar", ajustadas: 2, no_limite: 3,
-          texto: "37 fotos ajustadas pela referência. 3 ficaram no limite e foram para a revisão.",
-          state: h.data } }
-      : null);
-  await h.el("btn-apply-group").emit("click");
-  await settle();
-  await h.el("btn-modal-confirm").emit("click");
-  await settle();
-  const link = h.el("apply-limit-link");
-  assert.equal(link.classList.contains("hidden"), false);
-  assert.match(
-    fs.readFileSync("fotolote/static/index.html", "utf8"),
-    /id="apply-limit-link"[^>]*>Ver essas fotos</,
-  );
-  await link.emit("click");
-  await settle();
-  assert.equal(h.el("step-3").classList.contains("hidden"), true, "the attention filter, not a step");
-  assert.equal(h.el("step-2").classList.contains("hidden"), false);
-  assert.equal(h.el("ov-filter-atencao").getAttribute("aria-pressed"), "true");
-});
 
 test("F21: an adapted photo shows its line, with and without the limit warning, and it vanishes without adaptation", async () => {
   const h = harness();
@@ -3310,7 +3305,7 @@ test("F21: an adapted photo shows its line, with and without the limit warning, 
   await settle();
   assert.equal(
     h.el("adapt-line").textContent,
-    "Esta foto foi ajustada pela referência (exposição -1,50). A luz dela é muito diferente da referência: confira.",
+    "Esta foto foi ajustada pela referência (exposição -1,50).",
   );
   h.data.photos[0].adaptacao = null;
   await stripGo(h, "p2");
@@ -3320,18 +3315,6 @@ test("F21: an adapted photo shows its line, with and without the limit warning, 
   assert.equal(h.el("adapt-line").textContent, "");
 });
 
-test("F21: the new warning appears on the open photo like the others", async () => {
-  const h = harness();
-  h.data.photos[0].alerts = ["Luz diferente da referência"];
-  await settle();
-  await h.step.emit("click");
-  await settle();
-  const names = nodes(h.el("step2-photo-badges")).map((n) => n.textContent);
-  assert.ok(names.includes("Luz diferente da referência"), names.join("|"));
-  assert.ok(nodes(h.el("alerts-card-2")).some((n) => /Luz diferente da referência/.test(n.textContent || "")));
-  const mark = nodes(stripThumbs(h)[0]).find((n) => /film-mark-alert/.test(n.className || ""));
-  assert.match(mark.getAttribute("aria-label"), /aviso/i);
-});
 
 test("F21: opening another session brings the choice back to adapt", async () => {
   const h = harness();
@@ -3340,6 +3323,8 @@ test("F21: opening another session brings the choice back to adapt", async () =>
   await h.el("apply-mode-copiar").emit("change");
   h.el("folder-input").value = "/fotos";
   await h.el("folder-form").emit("submit");
+  await settle();
+  await h.el("selection-all").emit("click");
   await settle();
   assert.equal(h.el("apply-mode-adaptar").checked, true);
   assert.equal(h.el("apply-mode-copiar").checked, false);
@@ -3499,6 +3484,8 @@ test("F11: it also stops polling when switching ensaio and when the program clos
   assert.equal(h.pendingTimers(), 1);
   h.el("folder-input").value = "/fotos";
   await h.el("folder-form").emit("submit");
+  await settle();
+  await h.el("selection-all").emit("click");
   await settle();
   assert.equal(h.pendingTimers(), 0);
   const before = poll(h).length;
@@ -4055,7 +4042,7 @@ test("F23: the groups panel is compact and choosing a group fills the strip", as
   assert.equal(items.length, 2);
   assert.match(textsOf(items[0]).join(" "), /Grupo 1/);
   assert.match(textsOf(items[0]).join(" "), /3 fotos/);
-  assert.match(textsOf(items[0]).join(" "), /1 aviso\b/);
+  assert.doesNotMatch(textsOf(items[0]).join(" "), /aviso/);
   assert.equal(items[0].getAttribute("aria-current"), "true");
   await items[1].emit("click");
   await settle();
@@ -4302,23 +4289,22 @@ test("F23: each thumbnail shows discreet marks for reference, warning, own adjus
     Object.assign(hh.data.photos[2], { left_out: true, proposta_geometria: "olhar" });
   });
   const [a, b, c] = stripThumbs(h);
-  assert.deepEqual(marksOf(a), ["film-mark-ref", "film-mark-alert"]);
+  assert.deepEqual(marksOf(a), ["film-mark-ref"]);
   assert.deepEqual(marksOf(b), ["film-mark-single"]);
   assert.deepEqual(marksOf(c), ["film-mark-out"]);
   const label = (thumb, cls) => nodes(thumb).find((n) => (n.className || "").includes(cls)).getAttribute("aria-label");
   assert.equal(label(a, "film-mark-ref"), "Foto de referência do grupo");
-  assert.equal(label(a, "film-mark-alert"), "Tem aviso para conferir");
   assert.equal(label(b, "film-mark-single"), "Tem ajuste só dela");
   assert.equal(label(c, "film-mark-out"), "Fora da gravação");
   assert.match(c.className, /left-out/);
   assert.match(a.getAttribute("aria-label"), /^p1\.jpg/);
   assert.match(a.getAttribute("aria-label"), /referência/);
-  assert.match(a.title, /Rosto escuro/);
+  assert.doesNotMatch(a.title, /Rosto escuro/);
   await h.el("btn-strip-group-next").emit("click");
   await settle();
-  assert.deepEqual(marksOf(stripThumbs(h)[1]), ["film-mark-alert"]);
+  assert.deepEqual(marksOf(stripThumbs(h)[1]), []);
   const legend = PAGE23().split('id="filmstrip-bar"')[1].split("</section>")[0].replace(/<[^>]+>/g, " ");
-  for (const word of [/referência/, /aviso/, /ajuste só dela/, /fora da gravação/]) assert.match(legend, word);
+  for (const word of [/referência/, /ajuste só dela/, /fora da gravação/]) assert.match(legend, word);
 });
 
 test("F23: thumbnails load on demand, once, and a photo that cannot be read asks for nothing", async () => {
@@ -4394,6 +4380,8 @@ test("F23: opening another folder forgets the old strip", async () => {
   h.el("folder-input").value = "/fotos/outra";
   await h.el("folder-form").emit("submit");
   await settle();
+  await h.el("selection-all").emit("click");
+  await settle();
   await goBench(h);
   await settle();
   assert.deepEqual(stripIds(h), ["p1", "p2"]);
@@ -4423,7 +4411,7 @@ test("F23: a double click on the name of a slider brings only that one back to z
 test("F23: the editing bench keeps its buttons in a fixed footer after the sections", async () => {
   const html = PAGE23();
   const footer2 = html.split('id="step2-actions"')[1].split("</div>\n        </aside>")[0];
-  for (const id of ["apply-mode", "btn-apply-group", "btn-apply-single", "apply-limit-link"])
+  for (const id of ["apply-mode", "btn-apply-group", "btn-apply-single"])
     assert.ok(footer2.includes(`id="${id}"`), id);
   assert.match(html, /id="step2-actions"[^>]*class="[^"]*panel-footer/);
   assert.ok(html.indexOf('id="step2-actions"') > html.indexOf('id="crop-panel"'), "the footer comes after the sections");
@@ -4576,427 +4564,29 @@ const SIX = () => ({
   p5: [aCard("Luz diferente da referência", { correcao: aFix({ rotulo: "Copiar a referência" }) })],
 });
 
-test("F24: every kind of alert shows what the program saw, what to do and its own actions", async () => {
-  const h = await alertBench(2, SIX());
-  const expected = [
-    ["p1", "Rosto escuro", "Clarear o rosto"],
-    ["p2", "Branco sem detalhe", "Recuperar os claros"],
-    ["p3", "Cor incerta", "Usar a cor da referência"],
-    ["p4", "Corte próximo", null],
-    ["p5", "Luz diferente da referência", "Copiar a referência"],
-  ];
-  assert.deepEqual(stripIds(h), ["p1", "p2", "p3"], "the strip holds the photos of the open group");
-  for (const [pid, name, label] of expected) {
-    if (!stripIds(h).includes(pid)) await h.el("btn-strip-group-next").emit("click");
-    await stripGo(h, pid);
-    await settle();
-    const card = alertCardOf(h, name);
-    assert.ok(card, `card of ${name}`);
-    const text = textsOf(card).join(" | ");
-    assert.match(text, new RegExp(`Explicação de ${name}\\.`));
-    assert.match(text, new RegExp(`O que fazer com ${name}\\.`));
-    assert.match(text, /O que fazer:/);
-    const labels = labelsOf(card);
-    assert.ok(labels.includes("Está bom assim"), labels.join(","));
-    if (label) assert.ok(labels.includes(label), labels.join(","));
-    else assert.deepEqual(labels, ["Está bom assim"], "no one-click fix for this kind");
-    assert.equal(alertCards(h).length, 1);
-    assert.equal(h.el("sec-alerts-2").open, true, "open by itself when there is something pending");
-    assert.match(h.el("alerts-title-2").textContent, /Avisos desta foto \(1\)/);
-  }
-  assert.equal(alertPosts(h, "fix").length + alertPosts(h, "dismiss").length, 0, "nothing is solved without a click");
-});
 
-test("F24: the one-click fix shows the result first and only saves after an explicit yes", async () => {
-  const h = await alertBench(2, SIX());
-  const before = h.drafts.length;
-  await press(alertCardOf(h, "Rosto escuro"), "Clarear o rosto");
-  assert.equal(alertPosts(h, "fix").length, 0, "the first click saves nothing");
-  assert.equal(h.drafts.length, before + 1);
-  assert.equal(h.drafts.at(-1).path, "/api/sessions/s/preview/p1");
-  assert.deepEqual(h.drafts.at(-1).body, { controls: { exposure_ev: 0.7, shadows: 0.2 } });
-  assert.match(h.el("img-after").src, /^blob:/);
-  const card = alertCardOf(h, "Rosto escuro");
-  assert.deepEqual(labelsOf(card), ["Usar esta correção", "Cancelar"]);
-  assert.match(textsOf(card).join(" | "), /Veja na foto como fica/);
-  assert.match(textsOf(card).join(" | "), /Exposição de \+0,20 para \+0,70\./);
-  await press(card, "Usar esta correção");
-  assert.equal(alertPosts(h, "fix").length, 1);
-  assert.deepEqual(alertPosts(h, "fix")[0].body, { aviso: "Rosto escuro", recipe_revision_id: 1 });
-  assert.equal(alertPosts(h, "fix")[0].full, "/api/sessions/s/photos/p1/alerts/fix");
-  assert.equal(h.bodies.some((b) => /\/controls$/.test(b.path)), false, "only the fix route saves it");
-  assert.equal(alertCards(h).length, 0);
-  assert.match(alertText(h), /Rosto clareado\. Exposição de \+0,20 para \+0,70\./);
-  assert.ok(findButton(alertBox(h), "Desfazer"), "undo is offered right there");
-  assert.equal(h.el("step2-photo-name").textContent, "p1.jpg", "the photo stays open after the fix");
-  assert.equal(hasAlertMark(h, "p1"), false);
-  assert.equal(h.el("ctrl-exposure").value, "0.7", "the sliders follow the saved correction");
-  assert.equal(alertGets(h, "p1").length, 1, "the answer of the fix already brings the new card");
-  await stripGo(h, "p2");
-  await settle();
-  assert.equal(h.el("step2-photo-name").textContent, "p2.jpg", "she can go on to the next photo");
-});
 
-test("F24: cancelling a fix preview saves nothing and brings the saved photo back", async () => {
-  const h = await alertBench(2, SIX());
-  await press(alertCardOf(h, "Rosto escuro", 2), "Clarear o rosto");
-  assert.equal(h.drafts.at(-1).path, "/api/sessions/s/preview/p1");
-  assert.deepEqual(labelsOf(alertCardOf(h, "Rosto escuro", 2)), ["Usar esta correção", "Cancelar"]);
-  /* TELA-RAPIDA: the saved picture used to be asked from the server again; it now comes back
-     from the page memory (same photo, revision and controls), so the check is on the screen. */
-  const fixShown = h.el("img-after").src;
-  const drafts = h.drafts.length;
-  await press(alertCardOf(h, "Rosto escuro", 2), "Cancelar");
-  assert.equal(alertPosts(h, "fix").length, 0);
-  assert.match(h.el("img-after").src, /^blob:/);
-  assert.notEqual(h.el("img-after").src, fixShown, "the saved picture is back on screen");
-  assert.equal(h.drafts.length, drafts, "no new draft");
-  assert.deepEqual(labelsOf(alertCardOf(h, "Rosto escuro", 2)), ["Clarear o rosto", "Está bom assim"]);
-  assert.equal(h.el("status-banner").textContent, "");
-});
 
-test("F24: a fix preview is dropped when she opens another photo or moves a slider", async () => {
-  const h = await alertBench(2, SIX());
-  await press(alertCardOf(h, "Rosto escuro", 2), "Clarear o rosto");
-  await stripGo(h, "p2");
-  await settle();
-  await stripGo(h, "p1");
-  await settle();
-  assert.deepEqual(labelsOf(alertCardOf(h, "Rosto escuro", 2)), ["Clarear o rosto", "Está bom assim"]);
-  await press(alertCardOf(h, "Rosto escuro", 2), "Clarear o rosto");
-  h.el("ctrl-shadows").value = "30";
-  await h.el("ctrl-shadows").emit("input");
-  await settle();
-  assert.deepEqual(labelsOf(alertCardOf(h, "Rosto escuro", 2)), ["Clarear o rosto", "Está bom assim"]);
-  assert.equal(alertPosts(h, "fix").length, 0);
-});
 
-test("F24: a fix that only improves says so before she accepts it", async () => {
-  const h = await alertBench(2, { p1: [aCard("Rosto escuro", { correcao: aFix({ resolve: false }) })] });
-  assert.match(textsOf(alertCardOf(h, "Rosto escuro")).join(" "), /melhora.*confira/i);
-});
 
-test("F24: Está bom assim calls the route, clears the mark, updates the counts and can be restored", async () => {
-  const h = await alertBench(2, SIX());
-  assert.equal(h.el("attention-indicator").textContent, "5 fotos com aviso");
-  assert.equal(hasAlertMark(h, "p1"), true);
-  await press(alertCardOf(h, "Rosto escuro"), "Está bom assim");
-  assert.deepEqual(alertPosts(h, "dismiss")[0].body, { aviso: "Rosto escuro", resposta: "curta" });
-  assert.equal(alertPosts(h, "dismiss")[0].full, "/api/sessions/s/photos/p1/alerts/dismiss");
-  assert.equal(hasAlertMark(h, "p1"), false);
-  assert.equal(h.el("attention-indicator").textContent, "4 fotos com aviso");
-  assert.equal(alertCards(h).length, 0);
-  assert.match(alertText(h), /Aviso dispensado nesta foto\./);
-  assert.match(alertText(h), /Avisos que você dispensou \(1\)/);
-  assert.equal(h.el("step2-photo-name").textContent, "p1.jpg", "she stays on the photo to be able to undo");
-  assert.equal(h.el("btn-undo").disabled, false);
-  assert.equal(h.el("sec-alerts-2").open, true);
-  assert.equal(alertGets(h, "p1").length, 1, "no extra reading: the answer brings the card");
-  await press(alertBox(h), "Voltar a avisar");
-  assert.deepEqual(alertPosts(h, "restore")[0].body, { aviso: "Rosto escuro", resposta: "curta" });
-  assert.equal(hasAlertMark(h, "p1"), true);
-  assert.equal(h.el("attention-indicator").textContent, "5 fotos com aviso");
-  assert.ok(alertCardOf(h, "Rosto escuro"));
-  assert.doesNotMatch(alertText(h), /Avisos que você dispensou/);
-});
 
-test("F24: Desfazer in the card undoes the dismissal through the usual undo", async () => {
-  const h = await alertBench(2, SIX());
-  await press(alertCardOf(h, "Rosto escuro"), "Está bom assim");
-  h.srv.cards.p1[0].estado = "pendente";
-  h.srv.sync("p1");
-  await press(alertBox(h), "Desfazer");
-  assert.equal(h.calls.filter((p) => p.endsWith("/undo")).length, 1);
-  assert.ok(alertCardOf(h, "Rosto escuro"), "the alert is pending again");
-  assert.equal(hasAlertMark(h, "p1"), true);
-  assert.doesNotMatch(alertText(h), /Aviso dispensado nesta foto/);
-});
 
-test("F24: dismissing on step 2 keeps what she was adjusting", async () => {
-  const h = await alertBench(2, SIX());
-  h.el("ctrl-exposure").value = "1.5";
-  await h.el("ctrl-exposure").emit("input");
-  await press(alertCardOf(h, "Rosto escuro", 2), "Está bom assim");
-  assert.equal(alertPosts(h, "dismiss").length, 1);
-  assert.equal(h.el("ctrl-exposure").value, "1.5");
-  assert.equal(hasAlertMark(h, "p1"), false);
-  assert.match(textsOf(h.el("groups-list").children[0]).join(" "), /2 avisos/);
-});
 
-test("F24: an adjustment on its way is saved before the alert is answered", async () => {
-  const h = await alertBench(2, SIX());
-  const saving = deferred();
-  const saves = [];
-  h.extra(async (path, method, body) => {
-    if (!/\/photos\/p1\/autosave$/.test(path)) return null;
-    saves.push(body);
-    await saving.promise;
-    h.data.photos[0].recipe_revision_id = 50;
-    return OK({ gravou: true, fundiu: false, photo: { ...h.data.photos[0] }, summary: h.data.summary });
-  });
-  h.el("ctrl-exposure").value = "0.4";
-  await h.el("ctrl-exposure").emit("input");
-  await h.el("ctrl-exposure").emit("change");
-  await settle();
-  assert.equal(saves.length, 1, "the control saved itself");
-  const click = findButton(alertCardOf(h, "Rosto escuro", 2), "Está bom assim").emit("click");
-  await settle();
-  assert.equal(alertPosts(h, "dismiss").length, 0, "the answer waits for the save on its way");
-  saving.resolve();
-  await click;
-  await settle();
-  assert.equal(alertPosts(h, "dismiss").length, 1);
-  assert.equal(hasAlertMark(h, "p1"), false);
-  assert.equal(h.el("ctrl-exposure").value, "0.4", "her adjustment stays as she left it");
-});
 
-test("F24: a dismissed alert marks nothing: strip, filter, group card and indicator count only pending ones", async () => {
-  const h = await alertBench(2, {
-    p1: [aCard("Rosto escuro", { estado: "dispensado" })],
-    p2: [aCard("Corte próximo")],
-  });
-  assert.equal(hasAlertMark(h, "p1"), false);
-  assert.equal(hasAlertMark(h, "p2"), true);
-  assert.match(textsOf(h.el("groups-list").children[0]).join(" "), /1 aviso\b/);
-  assert.match(textsOf(h.el("groups-list").children[1]).join(" "), /sem avisos/);
-  assert.equal(h.el("attention-indicator").textContent, "1 foto com aviso");
-  assert.equal(nodes(h.el("step2-photo-badges")).some((n) => n.textContent === "Rosto escuro"), false);
-  assert.equal(h.el("sec-alerts-2").open, false, "nothing pending: the card stays out of the way");
-  assert.match(alertText(h, 2), /Sem avisos pendentes nesta foto/);
-  assert.match(alertText(h, 2), /Avisos que você dispensou \(1\)/);
-});
 
-test("F24: a photo without alerts shows a discreet closed card and asks the program nothing", async () => {
-  const h = await alertBench(2, { p2: [aCard("Corte próximo")] });
-  assert.equal(h.el("step2-photo-name").textContent, "p1.jpg");
-  assert.equal(h.el("sec-alerts-2").open, false);
-  assert.equal(h.el("alerts-title-2").textContent, "Avisos desta foto");
-  assert.match(alertText(h, 2), /Sem avisos nesta foto\./);
-  assert.equal(alertCards(h, 2).length, 0);
-  assert.equal(h.alertCalls.length, 0);
-  await stripGo(h, "p2");
-  await settle();
-  assert.equal(h.el("sec-alerts-2").open, true);
-  assert.equal(alertGets(h, "p2").length, 1);
-  assert.match(h.el("alerts-title-2").textContent, /\(1\)/);
-});
 
-test("F24: pointing at an alert outlines where it is on the photo, only on the fitted single view", async () => {
-  const where = { x: 0.25, y: 0.1, w: 0.5, h: 0.4 };
-  const h = await alertBench(2, { p1: [aCard("Rosto escuro", { regiao: where })], p2: [aCard("Cor incerta")] });
-  Object.assign(h.el("img-after"), { offsetLeft: 100, offsetTop: 20, offsetWidth: 600, offsetHeight: 400 });
-  const region = h.el("alert-region-2");
-  assert.equal(hasClass(h, "alert-region-2"), true);
-  const card = alertCardOf(h, "Rosto escuro");
-  assert.match(textsOf(card).join(" "), /onde na foto/);
-  await card.emit("mouseenter");
-  assert.equal(hasClass(h, "alert-region-2"), false);
-  assert.deepEqual(
-    [region.style.left, region.style.top, region.style.width, region.style.height],
-    ["250.0px", "60.0px", "300.0px", "160.0px"],
-  );
-  await card.emit("mouseleave");
-  assert.equal(hasClass(h, "alert-region-2"), true);
-  await card.emit("focusin");
-  assert.equal(hasClass(h, "alert-region-2"), false);
-  await card.emit("focusout");
-  assert.equal(hasClass(h, "alert-region-2"), true);
-  h.el("zoom-range").value = "200";
-  await h.el("zoom-range").emit("input");
-  await card.emit("mouseenter");
-  assert.equal(hasClass(h, "alert-region-2"), true, "not drawn over an enlarged photo");
-  h.el("zoom-range").value = "100";
-  await h.el("zoom-range").emit("input");
-  await h.el("btn-toggle-compare").emit("click");
-  await settle();
-  await alertCardOf(h, "Rosto escuro").emit("mouseenter");
-  assert.equal(hasClass(h, "alert-region-2"), true, "not drawn over the original");
-  await h.el("btn-toggle-compare").emit("click");
-  await settle();
-  await alertCardOf(h, "Rosto escuro").emit("mouseenter");
-  assert.equal(hasClass(h, "alert-region-2"), false);
-  await stripGo(h, "p2");
-  await settle();
-  assert.equal(hasClass(h, "alert-region-2"), true, "the outline never follows to another photo");
-  assert.doesNotMatch(textsOf(alertCardOf(h, "Cor incerta")).join(" "), /onde na foto/);
-});
 
-test("F24: one indicator counts the photos that ask for attention and leads to the attention filter", async () => {
-  const h = await alertBench(2, { p1: [aCard("Rosto escuro")], p5: [aCard("Cor incerta")] });
-  const pill = h.el("attention-indicator");
-  assert.equal(hasClass(h, "attention-indicator"), false);
-  assert.equal(pill.textContent, "2 fotos com aviso");
-  await h.el("btn-strip-group-next").emit("click");
-  await settle();
-  await pill.emit("click");
-  await settle();
-  assert.equal(hasClass(h, "step-3"), true, "no step of its own: the overview filter shows them");
-  assert.equal(hasClass(h, "step-2"), false);
-  assert.equal(h.el("ov-filter-atencao").getAttribute("aria-pressed"), "true");
-  const page = PAGE23();
-  assert.match(page, /<button[^>]*id="attention-indicator"/);
-  assert.doesNotMatch(page, /stat-label">Fotos com aviso/, "no other alert totals spread over the page");
-  assert.doesNotMatch(page, /id="(sum|exp)-alerts"/);
-});
 
-test("F24: the indicator reads well with zero and one photo and hides without a session", async () => {
-  const empty = harness();
-  empty.data.session_id = "";
-  await settle();
-  assert.equal(hasClass(empty, "attention-indicator"), true);
-  const h = await alertBench(2, {});
-  assert.equal(h.el("attention-indicator").textContent, "Nenhum aviso");
-  const one = await alertBench(2, { p3: [aCard("Cor incerta")] });
-  assert.equal(one.el("attention-indicator").textContent, "1 foto com aviso");
-});
 
-test("F24: a refusal from the program becomes a plain message and the card keeps working", async () => {
-  let refuse = true;
-  const h = await alertBench(2, SIX(), {
-    handler: async (path, method) =>
-      method === "POST" && refuse ? { status: 400, body: { erro: "Este aviso já foi dispensado." } } : null,
-  });
-  await press(alertCardOf(h, "Rosto escuro"), "Está bom assim");
-  assert.match(alertText(h), /Este aviso já foi dispensado\./);
-  assert.ok(alertCardOf(h, "Rosto escuro"), "the card is still there");
-  assert.equal(hasAlertMark(h, "p1"), true);
-  await press(alertCardOf(h, "Rosto escuro"), "Clarear o rosto");
-  await press(alertCardOf(h, "Rosto escuro"), "Usar esta correção");
-  assert.match(alertText(h), /Este aviso já foi dispensado\./);
-  assert.deepEqual(labelsOf(alertCardOf(h, "Rosto escuro")), ["Clarear o rosto", "Está bom assim"]);
-  refuse = false;
-  await press(alertCardOf(h, "Rosto escuro"), "Está bom assim");
-  assert.equal(hasAlertMark(h, "p1"), false);
-  assert.doesNotMatch(alertText(h), /já foi dispensado/);
-});
 
-test("F24: a changed photo (409) asks to reload instead of saving the fix", async () => {
-  const h = await alertBench(2, SIX(), {
-    handler: async (path, method) =>
-      method === "POST" ? { status: 409, body: { erro: "A foto mudou. Recarregue a página." } } : null,
-  });
-  await press(alertCardOf(h, "Rosto escuro"), "Clarear o rosto");
-  await press(alertCardOf(h, "Rosto escuro"), "Usar esta correção");
-  assert.match(alertText(h), /A foto mudou\. Recarregue a página\./);
-});
 
-test("F24: when the explanation cannot be read the card says so and offers to try again", async () => {
-  let fail = true;
-  const h = await alertBench(2, SIX(), {
-    handler: async (path, method) =>
-      method === "GET" && fail ? { status: 400, body: { erro: "Não foi possível concluir a operação solicitada." } } : null,
-  });
-  assert.match(alertText(h), /Rosto escuro/, "the name of the alert still shows");
-  assert.match(alertText(h), /Não foi possível concluir a operação solicitada\./);
-  assert.equal(alertCards(h).length, 1);
-  fail = false;
-  await press(alertBox(h), "Tentar de novo");
-  assert.match(textsOf(alertCardOf(h, "Rosto escuro")).join(" "), /Explicação de Rosto escuro\./);
-  assert.ok(findButton(alertCardOf(h, "Rosto escuro"), "Clarear o rosto"));
-});
 
-test("F24: with the program unreachable the card explains and nothing breaks", async () => {
-  const h = await alertBench(2, SIX());
-  h.netFail(true);
-  await press(alertCardOf(h, "Rosto escuro"), "Está bom assim");
-  assert.match(alertText(h), /Não foi possível falar com o programa/);
-  h.netFail(false);
-  await press(alertCardOf(h, "Rosto escuro"), "Está bom assim");
-  assert.equal(hasAlertMark(h, "p1"), false);
-});
 
-test("F24: a late answer about the previous photo never fills the card of the open one", async () => {
-  const slow = deferred();
-  const h = await alertBench(2, SIX(), {
-    handler: async (path, method) => (method === "GET" && path === "/photos/p1/alerts" ? slow.promise : null),
-  });
-  assert.match(alertText(h), /Buscando a explicação/);
-  await stripGo(h, "p2");
-  await settle();
-  assert.ok(alertCardOf(h, "Branco sem detalhe"));
-  slow.resolve(OK(h.srv.bodyOf("p1")));
-  await settle();
-  assert.equal(alertCardOf(h, "Rosto escuro"), undefined);
-  assert.match(textsOf(alertCardOf(h, "Branco sem detalhe")).join(" "), /Explicação de Branco sem detalhe\./);
-  assert.deepEqual(labelsOf(alertCardOf(h, "Branco sem detalhe")), ["Recuperar os claros", "Está bom assim"]);
-});
 
-test("F24: a late answer to Está bom assim never touches the card of another photo", async () => {
-  const slow = deferred();
-  const h = await alertBench(2, SIX(), {
-    handler: async (path, method) => (method === "POST" && path === "/photos/p1/alerts/dismiss" ? slow.promise : null),
-  });
-  const click = findButton(alertCardOf(h, "Rosto escuro"), "Está bom assim").emit("click");
-  await settle();
-  await stripGo(h, "p2");
-  await settle();
-  h.srv.cards.p1[0].estado = "dispensado";
-  h.srv.sync("p1");
-  slow.resolve(OK({ texto: "Aviso dispensado nesta foto.", avisos: h.srv.bodyOf("p1"), photo: { ...h.data.photos[0] }, summary: h.data.summary }));
-  await click;
-  await settle();
-  assert.equal(h.el("step2-photo-name").textContent, "p2.jpg");
-  assert.ok(alertCardOf(h, "Branco sem detalhe"));
-  assert.doesNotMatch(alertText(h), /Aviso dispensado nesta foto/);
-  assert.equal(h.el("attention-indicator").textContent, "4 fotos com aviso", "the counts still follow");
-});
 
-test("F24: a refusal of the program when leaving a photo out is said in plain words", async () => {
-  const h = await alertBench(2, SIX());
-  h.extra(async (path) =>
-    path.endsWith("/left-out")
-      ? { status: 400, body: { erro: "Esta foto não foi lida, então não entra na gravação." } }
-      : null,
-  );
-  await h.key("x");
-  assert.match(h.el("status-banner").textContent, /não foi lida, então não entra na gravação/);
-  assert.equal(alertPosts(h, "dismiss").length + alertPosts(h, "fix").length, 0);
-});
 
-test("F24: a small help lists what each alert means, closed until she asks", async () => {
-  const h = await alertBench(2, SIX());
-  const help = walk(alertBox(h)).find((n) => /alerts-help/.test(n.className || ""));
-  assert.ok(help);
-  assert.notEqual(help.open, true);
-  const text = textsOf(help).join(" | ");
-  assert.match(text, /O que significam os avisos\?/);
-  for (const name of ["Rosto escuro", "Branco sem detalhe", "Cor incerta", "Corte próximo", "Luz diferente da referência", "Luz difícil de medir", "Falha de leitura"])
-    assert.match(text, new RegExp(name));
-  assert.match(text, /Explicação de Rosto escuro\./, "the words that came from the program replace the short ones");
-  assert.match(text, /não entra na gravação/);
-});
 
-test("F24: the page carries the card on both steps, the outline over the photo and plain words", () => {
-  const html = PAGE23();
-  for (const step of [2]) {
-    assert.match(html, new RegExp(`<details[^>]*id="sec-alerts-${step}"[^>]*class="[^"]*panel-section`));
-    assert.match(html, new RegExp(`id="alerts-card-${step}"`));
-    assert.match(html, new RegExp(`id="alert-region-${step}"[^>]*class="[^"]*hidden[^"]*"[^>]*aria-hidden="true"`));
-  }
-  const step2 = html.split('id="step-2"')[1].split('id="step-3"')[0];
-  assert.ok(step2.indexOf('id="sec-alerts-2"') < step2.indexOf('id="sec-light"'), "the card comes first on step 2");
-  assert.ok(step2.indexOf('id="sec-alerts-2"') < step2.indexOf('id="step2-actions"'));
-  const css = CSS23();
-  assert.ok(/\.alert-region\s*\{[^}]*pointer-events:\s*none/.test(css));
-  assert.ok(/\.alert-region\.hidden\s*\{[^}]*display:\s*none/.test(css));
-  const code = APP23().split("ALERTS-UI-BEGIN")[1].split("ALERTS-UI-END")[0];
-  const strings = (code.match(/"(?:[^"\\\n]|\\.)*"/g) || []).filter((t) => /\s/.test(t) && t.length >= 10).join(" ");
-  assert.ok(strings.length > 300);
-  assert.doesNotMatch(strings, /\bjson\b|\bapi\b|\btoken\b|\bcache\b|endpoint|servidor|\bpreview\b|overlay|\bdismiss|revis[aã]o \d|\bid\b/i);
-});
 
-test("F24: opening another folder forgets the card of the previous one", async () => {
-  const h = await alertBench(2, SIX());
-  assert.ok(alertCardOf(h, "Rosto escuro"));
-  const seen = h.alertCalls.length;
-  h.el("folder-input").value = "/fotos/outra";
-  await h.el("folder-form").emit("submit");
-  await settle();
-  await h.step.emit("click");
-  await settle();
-  assert.ok(h.alertCalls.length > seen, "the card is asked again for the new folder");
-  assert.match(h.alertCalls.at(-1).full, /^\/api\/sessions\/s2\//);
-});
 /* ALERTS-UI-TESTS-END */
 
 /* OVERVIEW-TESTS-BEGIN (F25): visão geral em grade, seleção, ações em massa e gravação automática */
@@ -5044,7 +4634,7 @@ function l05Server(h, over = {}) {
   });
   const filters = {
     todas: () => true,
-    atencao: (p) => !ready(p),
+    falhas: (p) => !p.readable,
     prontas: ready,
     aprovadas: (p) => status(p) === "approved",
     nao_aprovadas: (p) => status(p) !== "approved",
@@ -5285,14 +4875,14 @@ test("F25: the editing step opens on a grid with every photo, already edited, an
   assert.equal(img("x1"), undefined);
   assert.match(textsOf(cellOf(h, "x1")).join(" "), /não foi possível ler/);
   assert.match(textsOf(cellOf(h, "x1")).join(" "), /Tentar ler de novo/);
-  assert.deepEqual(marksOf(cellOf(h, "p1")), ["film-mark-ref", "film-mark-alert"]);
+  assert.deepEqual(marksOf(cellOf(h, "p1")), ["film-mark-ref"]);
   assert.deepEqual(marksOf(cellOf(h, "p2")), ["film-mark-single"]);
   assert.deepEqual(marksOf(cellOf(h, "p5")), []);
   assert.deepEqual(marksOf(cellOf(h, "p6")), [], "a warning she dismissed does not mark the photo");
   assert.deepEqual(marksOf(cellOf(h, "p7")), ["film-mark-ref", "film-mark-out"]);
   assert.match(cellOf(h, "p7").className, /left-out/, "the photo is dimmed on the grid");
   assert.match(cellOf(h, "p7").attrs["aria-label"], /fora da gravação/);
-  assert.deepEqual(marksOf(cellOf(h, "x1")), ["film-mark-alert"]);
+  assert.deepEqual(marksOf(cellOf(h, "x1")), []);
   const groupTag = (id) => nodes(cellOf(h, id)).filter((n) => /ov-cell-group/.test(n.className || "")).map((n) => n.textContent);
   assert.deepEqual(groupTag("p1"), ["Grupo 1"]);
   assert.deepEqual(groupTag("p2"), [], "the group name shows once, where the group starts");
@@ -5304,11 +4894,11 @@ test("F25: the editing step opens on a grid with every photo, already edited, an
 
 test("F25: the summary says in words what is done and offers the next step", async () => {
   const { h } = await overview();
-  assert.equal(h.el("ov-summary").textContent, "O programa editou 8 fotos. 2 têm aviso para você olhar, se quiser. 1 fica fora da gravação.");
+  assert.equal(h.el("ov-summary").textContent, "O programa editou 8 fotos. 1 fica fora da gravação.");
   assert.match(h.el("ov-guide").textContent, /dois cliques/);
   assert.match(h.el("ov-guide").textContent, /olhe as fotos.*grave/);
   assert.doesNotMatch(h.el("ov-guide").textContent, /aprov|revis/i);
-  assert.equal(h.el("btn-ov-attention").textContent, "Ver as 2 com aviso");
+  assert.equal(h.el("btn-ov-attention").textContent, "Falhas de leitura (1)");
   assert.equal(h.el("btn-ov-export").textContent, "Ir para Gravar (7 fotos)");
   assert.equal(hasClass(h, "btn-ov-export", "btn-primary"), true, "the main button of the moment");
   assert.equal(hasClass(h, "btn-ov-attention", "btn-primary"), false);
@@ -5316,15 +4906,15 @@ test("F25: the summary says in words what is done and offers the next step", asy
   await h.el("btn-ov-attention").emit("click");
   await settle();
   assert.equal(hasClass(h, "step-3"), true, "the attention queue is a filter of the overview, not a step");
-  assert.equal(h.el("ov-filter-atencao").getAttribute("aria-pressed"), "true");
-  assert.deepEqual(cellIds(h), ["p1", "x1"]);
+  assert.equal(h.el("ov-filter-falhas").getAttribute("aria-pressed"), "true");
+  assert.deepEqual(cellIds(h), ["x1"]);
 
   const done = await overview({}, (hh) => {
     ovData(hh);
     hh.data.photos = hh.data.photos.filter((p) => p.id !== "x1" && p.id !== "p1");
     hh.data.groups[0].member_ids = ["p2", "p3"];
   });
-  assert.equal(done.h.el("ov-summary").textContent, "O programa editou 7 fotos. Nenhuma tem aviso. 1 fica fora da gravação.");
+  assert.equal(done.h.el("ov-summary").textContent, "O programa editou 7 fotos. 1 fica fora da gravação.");
   assert.equal(hasClass(done.h, "btn-ov-export", "btn-primary"), true);
   assert.equal(hasClass(done.h, "btn-ov-attention"), true, "nothing asks for attention: the button is gone");
   assert.equal(done.h.el("btn-ov-export").textContent, "Ir para Gravar (6 fotos)");
@@ -5336,16 +4926,16 @@ test("F25: the summary says in words what is done and offers the next step", asy
 test("F25: filters show their counts and ask the program for that list", async () => {
   const { h, srv } = await overview();
   const count = (name) => h.el(`ov-count-${name}`).textContent;
-  assert.deepEqual(["todas", "atencao", "fora"].map(count), ["9", "2", "1"]);
+  assert.deepEqual(["todas", "falhas", "fora"].map(count), ["9", "1", "1"]);
   assert.equal(h.el("ov-filter-todas").getAttribute("aria-pressed"), "true");
   assert.equal(h.el("ov-count").textContent, "9 fotos");
-  await h.el("ov-filter-atencao").emit("click");
+  await h.el("ov-filter-falhas").emit("click");
   await settle();
-  assert.deepEqual(cellIds(h), ["p1", "x1"]);
-  assert.equal(srv.lists().at(-1).q.filtro, "atencao");
-  assert.equal(h.el("ov-filter-atencao").getAttribute("aria-pressed"), "true");
+  assert.deepEqual(cellIds(h), ["x1"]);
+  assert.equal(srv.lists().at(-1).q.filtro, "falhas");
+  assert.equal(h.el("ov-filter-falhas").getAttribute("aria-pressed"), "true");
   assert.equal(h.el("ov-filter-todas").getAttribute("aria-pressed"), "false");
-  assert.equal(h.el("ov-count").textContent, "2 fotos");
+  assert.equal(h.el("ov-count").textContent, "1 foto");
   await h.el("ov-filter-fora").emit("click");
   await settle();
   assert.deepEqual(cellIds(h), ["p7"]);
@@ -5362,8 +4952,8 @@ test("F25: filters show their counts and ask the program for that list", async (
   await settle();
   assert.deepEqual(cellIds(h), ["p4", "p5", "p6"]);
   assert.deepEqual(srv.lists().at(-1).q, { filtro: "todas", grupo: "g2", offset: "0", limit: "200" });
-  assert.deepEqual(["todas", "atencao", "fora"].map(count), ["3", "0", "0"], "counts follow the chosen group");
-  await h.el("ov-filter-atencao").emit("click");
+  assert.deepEqual(["todas", "falhas", "fora"].map(count), ["3", "0", "0"], "counts follow the chosen group");
+  await h.el("ov-filter-falhas").emit("click");
   await settle();
   assert.deepEqual(cellIds(h), []);
   assert.equal(hasClass(h, "ov-empty"), false);
@@ -5482,12 +5072,12 @@ test("F25: click, Shift and Ctrl select photos in the grid, and Esc clears", asy
   assert.deepEqual(picked(h), []);
   assert.equal(hasClass(h, "selection-bar"), true);
   assert.equal(hasClass(h, "overview"), false, "Esc only cleared the selection");
-  await h.el("ov-filter-atencao").emit("click");
+  await h.el("ov-filter-falhas").emit("click");
   await settle();
   await keyWith(h, "a", { ctrlKey: true });
-  assert.deepEqual(picked(h), ["p1", "x1"], "Ctrl+A takes the whole filter");
+  assert.deepEqual(picked(h), ["x1"], "Ctrl+A takes the whole filter");
   assert.equal(h.approvals.length, 0, "Ctrl+A is never the A of approving");
-  assert.deepEqual(srv.of(/^overview$/).at(-1).q, { filtro: "atencao", so_ids: "1" });
+  assert.deepEqual(srv.of(/^overview$/).at(-1).q, { filtro: "falhas", so_ids: "1" });
   await h.el("btn-sel-clear").emit("click");
   await settle();
   assert.deepEqual(picked(h), []);
@@ -5635,7 +5225,7 @@ test("F26: Não gravar leaves the marked photos out in one step and Voltar a gra
   await settle();
   assert.deepEqual(srv.of(/^left-out$/).map((e) => e.body), [{ source_ids: ["p2", "p3"], fora: true }]);
   assert.match(h.el("bulk-result-text").textContent, /2 fotos ficam fora da gravação\./);
-  assert.equal(h.el("ov-summary").textContent, "O programa editou 8 fotos. 2 têm aviso para você olhar, se quiser. 3 ficam fora da gravação.");
+  assert.equal(h.el("ov-summary").textContent, "O programa editou 8 fotos. 3 ficam fora da gravação.");
   assert.equal(h.el("btn-ov-export").textContent, "Ir para Gravar (5 fotos)");
   for (const id of ["p2", "p3"]) {
     assert.ok(marksOf(cellOf(h, id)).includes("film-mark-out"), id);
@@ -5708,12 +5298,12 @@ test("F25: a late list from the previous filter never replaces the current one",
   hold = true;
   await h.el("ov-filter-aprovadas").emit("click");
   await settle();
-  await h.el("ov-filter-atencao").emit("click");
+  await h.el("ov-filter-falhas").emit("click");
   await settle();
-  assert.deepEqual(cellIds(h), ["p1", "x1"]);
+  assert.deepEqual(cellIds(h), ["x1"]);
   late.resolve({ status: 200, body: { total_filtrado: 1, itens: [{ id: "p5", nome: "p5.jpg", legivel: true, avisos_pendentes: [], revisao: 1, miniatura: "/m" }] } });
   await settle();
-  assert.deepEqual(cellIds(h), ["p1", "x1"]);
+  assert.deepEqual(cellIds(h), ["x1"]);
 });
 
 /* ---- gravação automática do ajuste da foto ---- */
@@ -5934,6 +5524,8 @@ test("F25: from the folder to the recording without opening a single group", asy
   h.el("folder-input").value = "/fotos/evento";
   await h.el("folder-form").emit("submit");
   await settle();
+  await h.el("selection-all").emit("click");
+  await settle();
   const before = h.calls.length;
   await h.el("btn-go-step2").emit("click");
   await settle();
@@ -5951,11 +5543,13 @@ test("F25: from the folder to the recording without opening a single group", asy
 
 test("F25: opening another folder forgets the selection, the filter and the old list", async () => {
   const { h, srv } = await overview();
-  await h.el("ov-filter-atencao").emit("click");
+  await h.el("ov-filter-falhas").emit("click");
   await settle();
-  await cellClick(h, "p1");
+  await cellClick(h, "x1");
   h.el("folder-input").value = "/fotos/outra";
   await h.el("folder-form").emit("submit");
+  await settle();
+  await h.el("selection-all").emit("click");
   await settle();
   await h.el("btn-go-step2").emit("click");
   await settle();
@@ -6000,7 +5594,7 @@ test("F25: the grid lives inside the window and its words are plain", () => {
   const visible = part.replace(/<[^>]+>/g, " ") + (part.match(/(?:aria-label|title|placeholder)="[^"]*"/g) || []).join(" ");
   const bad = /filmstrip|thumbnail|\bslot\b|virtual|\bcache\b|\bjson\b|\bapi\b|\btoken\b|scroll|layout|sidebar|toggle|default|autosave|overview|\bgrid\b|\bbatch\b|\bundo\b/i;
   assert.doesNotMatch(visible, bad);
-  for (const word of [/Grade/, /Foto/, /\(G\)/, /\(E\)/, /Com aviso/, /Fora da gravação/, /Fotos parecidas/, /Todas/, /Tamanho/]) assert.match(visible, word);
+  for (const word of [/Grade/, /Foto/, /\(G\)/, /\(E\)/, /Falhas de leitura/, /Fora da gravação/, /Fotos parecidas/, /Todas/, /Tamanho/]) assert.match(visible, word);
   const js = APP25();
   const code = js.split("OVERVIEW-UI-BEGIN")[1].split("OVERVIEW-UI-END")[0] + js.split("AUTOSAVE-UI-BEGIN")[1].split("AUTOSAVE-UI-END")[0];
   const strings = (code.match(/"(?:[^"\\\n]|\\.)*"/g) || []).filter((t) => /\s/.test(t) && t.length >= 10).join(" ");
@@ -6075,36 +5669,13 @@ test("L05: the three steps are called Fotos, Editar as fotos and Gravar everywhe
   assert.doesNotMatch(words, /\bno passo [1-4]\b|\bao passo [1-4]\b/i, "steps are called by their names");
 });
 
-test("L05: the new alert Luz difícil de medir is explained, and an alert of the future shows what the program sends", async () => {
-  const h = await alertBench(2, {
-    p1: [aCard("Luz difícil de medir", { explicacao: HARD_LIGHT_TEXT })],
-    p2: [aCard("Aviso que ainda não existe", { explicacao: "Texto que veio do programa.", o_que_fazer: "Faça como o programa diz." })],
-  });
-  const helpOf = () => textsOf(walk(alertBox(h)).find((n) => /alerts-help/.test(n.className || ""))).join(" | ");
-  assert.match(helpOf(), /Luz difícil de medir/);
-  assert.match(helpOf(), /não conseguiu medir bem a luz do assunto/);
-  assert.match(textsOf(alertCardOf(h, "Luz difícil de medir")).join(" "), /clareou com cuidado/);
-  assert.ok(findButton(alertCardOf(h, "Luz difícil de medir"), "Está bom assim"));
-  await stripGo(h, "p2");
-  await settle();
-  const card = alertCardOf(h, "Aviso que ainda não existe");
-  assert.ok(card, "an unknown name is drawn like any other");
-  assert.match(textsOf(card).join(" "), /Texto que veio do programa\./);
-  assert.match(textsOf(card).join(" "), /Faça como o programa diz\./);
-  assert.match(helpOf(), /Aviso que ainda não existe/);
-  assert.match(helpOf(), /Texto que veio do programa\./);
-  assert.equal(h.el("attention-indicator").textContent, "2 fotos com aviso");
-  const fresh = await alertBench(2, { p1: [aCard("Rosto escuro")] });
-  const quiet = textsOf(walk(alertBox(fresh)).find((n) => /alerts-help/.test(n.className || ""))).join(" | ");
-  assert.ok(quiet.includes(HARD_LIGHT_TEXT), "the short text is the one of the program");
-});
 
 test("L05: the overview offers to read again every photo that failed, and says what happened", async () => {
   let answer = null;
   const { h, srv } = await overview({}, ovData, { "retry-read": () => answer() });
   const button = h.el("btn-ov-retry-read");
   assert.equal(hasClass(h, "btn-ov-retry-read"), false);
-  assert.equal(button.textContent, "Tentar ler de novo a foto que falhou");
+  assert.equal(button.textContent, "Tentar novamente");
   answer = () => ({ status: 200, body: { lidas: 0, continuam: 1, texto: "1 foto continua sem leitura: confira se o arquivo abre no computador.", state: h.data } });
   await button.emit("click");
   await settle();
@@ -6121,12 +5692,12 @@ test("L05: the overview offers to read again every photo that failed, and says w
   await settle();
   assert.equal(h.el("bulk-result-text").textContent, "1 foto voltou a ser lida.");
   assert.equal(hasClass(h, "btn-ov-retry-read"), true, "nothing left to read again");
-  assert.equal(h.el("attention-indicator").textContent, "1 foto com aviso");
+  assert.equal(hasClass(h, "attention-indicator"), true);
   const two = await overview({}, (hh) => {
     ovData(hh);
     hh.data.photos.push({ id: "x2", filename: "x2.jpg", readable: false, group_id: null, controls: {}, alerts: ["Falha de leitura"], avisos_pendentes: ["Falha de leitura"], recipe_revision_id: null });
   }, { "retry-read": () => ({ status: 400, body: { erro: GONE_FOLDER } }) });
-  assert.equal(two.h.el("btn-ov-retry-read").textContent, "Tentar ler de novo as 2 fotos que falharam");
+  assert.equal(two.h.el("btn-ov-retry-read").textContent, "Tentar novamente (2)");
   await two.h.el("btn-ov-retry-read").emit("click");
   await settle();
   assert.equal(two.h.el("status-banner").textContent, GONE_FOLDER);
@@ -6134,47 +5705,7 @@ test("L05: the overview offers to read again every photo that failed, and says w
   assert.equal(hasClass(two.h, "origin-notice"), false, "the place to show where the folder is opens by itself");
 });
 
-test("L05: a fix that only helps says so with the words of the program and keeps the alert on the card", async () => {
-  const partial = "O programa clareou o rosto o quanto era seguro; o aviso continua para você decidir. Exposição de +0,20 para +0,70.";
-  const h = await alertBench(2, SIX(), {
-    handler: async (path, method) => {
-      if (method !== "POST" || !path.endsWith("/fix")) return null;
-      h.data.photos[0].recipe_revision_id += 10;
-      h.data.summary = { ...h.data.summary, can_undo: true };
-      h.srv.cards.p1 = [aCard("Rosto escuro")];
-      return OK({ texto: partial, resolveu: false, avisos: h.srv.bodyOf("p1"), state: h.data });
-    },
-  });
-  await press(alertCardOf(h, "Rosto escuro"), "Clarear o rosto");
-  await press(alertCardOf(h, "Rosto escuro"), "Usar esta correção");
-  assert.ok(alertText(h).includes(partial));
-  const card = alertCardOf(h, "Rosto escuro");
-  assert.ok(card, "the alert is still there for her to decide");
-  assert.deepEqual(labelsOf(card), ["Está bom assim"]);
-  assert.equal(hasAlertMark(h, "p1"), true);
-  assert.equal(h.el("attention-indicator").textContent, "5 fotos com aviso");
-  assert.ok(findButton(alertBox(h), "Desfazer"));
-  const note = walk(alertBox(h)).find((n) => /alerts-note/.test(n.className || ""));
-  assert.match(note.className, /alerts-note-partial/, "it does not look like a plain success");
-});
 
-test("L05: a fix refused because it would create another alert is said on the card, and the card is read again", async () => {
-  const refusal = 'Esta correção criaria outro aviso nesta foto, então não foi aplicada. Ajuste à mão ou clique em "Está bom assim".';
-  const h = await alertBench(2, SIX(), {
-    handler: async (path, method) => {
-      if (method !== "POST" || !path.endsWith("/fix")) return null;
-      h.srv.cards.p1[0].correcao = null;
-      return { status: 400, body: { erro: refusal } };
-    },
-  });
-  await press(alertCardOf(h, "Rosto escuro"), "Clarear o rosto");
-  await press(alertCardOf(h, "Rosto escuro"), "Usar esta correção");
-  assert.ok(alertText(h).includes(refusal));
-  assert.equal(alertGets(h, "p1").length, 2, "what the program now offers is read again");
-  assert.deepEqual(labelsOf(alertCardOf(h, "Rosto escuro")), ["Está bom assim"], "the fix that cannot be used is not offered again");
-  assert.ok(alertText(h).includes(refusal), "the reason stays on the card after the reading");
-  assert.equal(h.el("status-banner").textContent, "");
-});
 
 test("L05: photos that changed while the program was working are counted for her, in the selection and in the group", async () => {
   const { h } = await overview({}, ovData, {
@@ -6290,82 +5821,9 @@ test("L05: with the folder away, applying to the selection and fixing an alert r
   assert.deepEqual(picked(h), ["p2", "p3"]);
   assert.equal(srv.of(/^selection\/apply$/).length, 0);
   assert.equal(hasClass(h, "origin-notice"), false);
-  const fix = await alertBench(2, SIX(), {
-    handler: async (path, method) => (method === "POST" && path.endsWith("/fix") ? { status: 400, body: { erro: GONE_FOLDER } } : null),
-  });
-  await press(alertCardOf(fix, "Rosto escuro", 2), "Clarear o rosto");
-  await press(alertCardOf(fix, "Rosto escuro", 2), "Usar esta correção");
-  assert.ok(alertText(fix, 2).includes(GONE_FOLDER));
-  assert.ok(findButton(alertCardOf(fix, "Rosto escuro", 2), "Clarear o rosto"), "the card is as it was");
-  assert.equal(hasClass(fix, "origin-notice"), false);
 });
 
-test("L05: the top indicator, the button and the filter of the overview show one same number of photos asking for attention", async () => {
-  const stale = await overview({}, ovData, {
-    overview: (entry) =>
-      entry.q.so_ids
-        ? null
-        : {
-            status: 200,
-            body: {
-              filtro: entry.q.filtro || "todas", grupo: null, offset: 0, limit: 200, total_filtrado: 0, proximo_offset: null, itens: [],
-              resumo: { total: 9, prontas: 2, precisam_atencao: 7, aprovadas: 0, falhas_leitura: 1, fora_da_gravacao: 1, a_gravar: 7, amostra: { total: 0, aprovadas: 0 }, pode_desfazer: false, texto: "" },
-              grupos: [],
-            },
-          },
-  });
-  assert.equal(stale.h.el("attention-indicator").textContent, "2 fotos com aviso");
-  assert.equal(stale.h.el("btn-ov-attention").textContent, "Ver as 2 com aviso");
-  assert.equal(stale.h.el("ov-count-atencao").textContent, "2");
-  assert.match(stale.h.el("ov-summary").textContent, /2 têm aviso para você olhar/);
 
-  const h = harness();
-  ovData(h);
-  const srv = l05Server(h);
-  h.srv = alertServer(h, { p1: [aCard("Rosto escuro")], x1: [aCard("Falha de leitura")] });
-  await settle();
-  await h.el("btn-go-step2").emit("click");
-  await settle();
-  const three = () => [h.el("attention-indicator").textContent, h.el("btn-ov-attention").textContent, h.el("ov-count-atencao").textContent];
-  assert.deepEqual(three(), ["2 fotos com aviso", "Ver as 2 com aviso", "2"]);
-  await cellOf(h, "p1").emit("dblclick");
-  await settle();
-  await press(alertCardOf(h, "Rosto escuro", 2), "Está bom assim");
-  assert.equal(h.el("attention-indicator").textContent, "1 foto com aviso");
-  await h.key("g");
-  assert.deepEqual(three(), ["1 foto com aviso", "Ver a foto com aviso", "1"], "no reload needed");
-  await cellClick(h, "p2");
-  await h.el("btn-sel-leave").emit("click");
-  await settle();
-  assert.deepEqual(three(), ["1 foto com aviso", "Ver a foto com aviso", "1"]);
-  assert.equal(h.el("ov-count-fora").textContent, "2");
-  await h.el("ov-group").emit("change", { target: Object.assign(h.el("ov-group"), { value: "g" }) });
-  await settle();
-  assert.equal(h.el("ov-count-atencao").textContent, "0", "with a group chosen the filter counts that group");
-  assert.equal(h.el("attention-indicator").textContent, "1 foto com aviso");
-  assert.ok(srv.lists().length > 1);
-});
-
-test("L05: the top indicator filters the grid, from the grid and from one open photo", async () => {
-  const { h, srv } = await overview();
-  await h.el("ov-group").emit("change", { target: Object.assign(h.el("ov-group"), { value: "g2" }) });
-  await settle();
-  await h.el("attention-indicator").emit("click");
-  await settle();
-  assert.equal(hasClass(h, "step-2"), false, "she stays on the grid");
-  assert.equal(hasClass(h, "overview"), false);
-  assert.equal(h.el("ov-filter-atencao").getAttribute("aria-pressed"), "true");
-  assert.deepEqual(srv.lists().at(-1).q, { filtro: "atencao", offset: "0", limit: "200" }, "every group, only the ones asking for attention");
-  assert.deepEqual(cellIds(h), ["p1", "x1"]);
-  assert.match(PAGE25(), /id="attention-indicator"[^>]*title="[^"]*Olhar é opcional/);
-  await h.step.emit("click");
-  await settle();
-  await h.el("attention-indicator").emit("click");
-  await settle();
-  assert.equal(hasClass(h, "step-2"), false, "from one photo it goes back to the grid of the photos that ask for attention");
-  assert.equal(hasClass(h, "step-3"), true);
-  assert.equal(h.el("ov-filter-atencao").getAttribute("aria-pressed"), "true");
-});
 
 test("L05: every Desfazer on the screen is off when there is nothing to undo", async () => {
   const { h } = await overview({}, ovData, {
@@ -6398,7 +5856,7 @@ test("L05: the guide of the overview names the way: look, fix what she wants, re
     hh.data.groups = [];
   });
   assert.equal(none.h.el("ov-summary").textContent, "O programa não conseguiu ler a foto. Confira se a pasta das fotos está ligada e tente ler de novo.");
-  assert.equal(none.h.el("btn-ov-retry-read").textContent, "Tentar ler de novo a foto que falhou");
+  assert.equal(none.h.el("btn-ov-retry-read").textContent, "Tentar novamente");
   assert.equal(none.h.el("ov-guide").textContent, "", "nothing to record: no guide for the way on");
   assert.equal(hasClass(none.h, "btn-ov-export"), true);
   const done = await overview({}, (hh) => {
@@ -6798,26 +6256,6 @@ test("REPARO 5: copying to the marked photos is refused while the last adjustmen
   assert.equal(again.of(/^selection\/preview-apply$/).length, 1, "once it is saved the copy goes on");
 });
 
-test("REPARO 6: each alert is one short row, its explanation opens on demand, and the footer of the panel is low", async () => {
-  const h = await alertBench(2, { p1: [aCard("Rosto escuro", { correcao: aFix() }), aCard("Corte próximo")] });
-  const card = alertCardOf(h, "Rosto escuro", 2);
-  const head = card.children[0];
-  assert.match(head.className, /alert-head/);
-  assert.deepEqual(labelsOf(head), ["Clarear o rosto", "Está bom assim"], "title and buttons share one row");
-  assert.equal(textsOf(head)[0], "Rosto escuro");
-  const more = card.children.find((c) => c.tagName === "DETAILS");
-  assert.ok(more, "the explanation lives in a part that opens");
-  assert.notEqual(more.open, true);
-  assert.match(textsOf(more).join(" "), /Explicação de Rosto escuro\./);
-  assert.match(textsOf(more).join(" "), /O que fazer com Rosto escuro\./);
-  const css = CSS25();
-  assert.match(css, /\.alerts-card\s*\{[^}]*max-height:[^}]*overflow-y:\s*auto/);
-  const html = PAGE25();
-  const footer = html.split('id="step2-actions"')[1].split("</aside>")[0];
-  assert.match(footer, /id="apply-mode-adaptar-help"[^>]*class="[^"]*\bsr-only\b/);
-  assert.match(footer, /id="apply-mode-copiar-help"[^>]*class="[^"]*\bsr-only\b/);
-  assert.match(css, /\.apply-mode\s*\{[^}]*display:\s*flex/);
-});
 
 test("REPARO 7: adjustments still waiting go out when the page is closed, and every save survives the closing", async () => {
   const gate = deferred();
@@ -7004,16 +6442,6 @@ test("REPARO 16/17: the way of copying in the selection bar is its own, and the 
   assert.match(modalText(h), /Os ajustes vêm da foto p2\.jpg/);
 });
 
-test("REPARO 18: an alert without a one-click fix never tells her to use one", async () => {
-  const todo = "Use a cor da foto de referência do grupo. Se a luz do lugar era colorida mesmo, clique em \"Está bom assim\".";
-  const h = await alertBench(2, { p1: [aCard("Cor incerta", { o_que_fazer: todo, correcao: null })] });
-  const text = alertText(h);
-  assert.doesNotMatch(text, /Use a cor da foto de referência/);
-  assert.match(text, /ajuste à mão/);
-  assert.match(text, /Se a luz do lugar era colorida mesmo, clique em "Está bom assim"\./);
-  const fix = await alertBench(2, { p1: [aCard("Cor incerta", { o_que_fazer: todo, correcao: aFix({ rotulo: "Usar a cor da referência" }) })] });
-  assert.match(alertText(fix), /Use a cor da foto de referência do grupo\./);
-});
 
 test("REPARO 19/21: the legend of the marks is reachable by keyboard, and Ctrl+A marks every photo even from a slider", async () => {
   const html = PAGE25();
@@ -8299,25 +7727,6 @@ test("F26 repair: Cortar e girar is on the bar above the photo, models come firs
   assert.match(CSS25(), /\.bench \.presets-list\s*\{[^}]*flex-direction:\s*row/);
 });
 
-test("F26 repair: the top indicator says 'com aviso', is optional in words and leaves when there is none", async () => {
-  const { h } = await overview();
-  const pill = h.el("attention-indicator");
-  assert.equal(pill.textContent, "2 fotos com aviso");
-  assert.equal(pill.classList.contains("hidden"), false);
-  assert.match(PAGE25(), /id="attention-indicator"[^>]*title="Olhar é opcional: as fotos com aviso também são gravadas\."/);
-  assert.match(CSS25(), /\.attention-pill\s*\{[^}]*(?!color:\s*#f)/);
-  const quiet = await overview({}, (hh) => {
-    ovData(hh);
-    for (const p of hh.data.photos) {
-      p.avisos_pendentes = [];
-      p.alerts = [];
-      p.readable = true;
-    }
-  });
-  assert.equal(quiet.h.el("attention-indicator").classList.contains("hidden"), true);
-  assert.match(quiet.h.el("ov-summary").textContent, /Nenhuma tem aviso\./);
-  assert.match(PAGE25(), /Com aviso \(<span id="ov-count-atencao">/);
-});
 
 test("F26 repair: 'Aplicar a este grupo' goes away with the crop tool open and in a group of one photo", async () => {
   const { h } = await cropBench({ id: "p3" });
@@ -8473,6 +7882,8 @@ async function startOpening(h, folder = "D:\\Fotos\\Casamento Ana") {
   h.el("folder-input").value = folder;
   await h.el("folder-form").emit("submit");
   await settle();
+  await h.el("selection-all").emit("click");
+  await settle();
 }
 const POLL_WAIT = 760;
 
@@ -8481,7 +7892,7 @@ test("TELA-RAPIDA: opening a folder shows a progress panel with the folder name,
   await settle();
   const srv = openServer(h, { post: { status: 202, body: openState("lendo") }, polls: [{ status: 200, body: openState("lendo") }] });
   await startOpening(h);
-  assert.equal(srv.seen[0].body.source_dir, "D:\\Fotos\\Casamento Ana");
+  assert.equal(srv.seen[0].body.token, "choice");
   assert.equal(hasClass(h, "open-progress"), false, "the panel is on show");
   assert.equal(hasClass(h, "folder-form"), true, "the form waits behind the panel");
   assert.equal(h.el("open-progress-title").textContent, "Abrindo a pasta Casamento Ana");
@@ -8882,3 +8293,105 @@ test("PRESENCA: the page says it is there every 30 s for as long as it is open, 
   assert.doesNotMatch(block[0], /clearInterval|document\.hidden/, "never stops while the page is open");
 });
 /* PRESENCA-END */
+
+// F35-BEGIN
+test("F35: aesthetic controls and requests disappear", async () => {
+  const h = harness();
+  await settle();
+  assert.equal(h.el("attention-indicator").classList.contains("hidden"), true);
+  assert.equal(h.alertCalls.length, 0);
+  const html = fs.readFileSync("fotolote/static/index.html", "utf8");
+  assert.doesNotMatch(html, /Avisos desta foto|Tem aviso para você olhar|Com aviso \(/);
+});
+// F35-END
+
+// F29-BEGIN
+test("F29: temperature is labeled as relative heat with an accessible reset", () => {
+  const html = fs.readFileSync("fotolote/static/index.html", "utf8");
+  const css = fs.readFileSync("fotolote/static/styles.css", "utf8");
+  const app = fs.readFileSync("fotolote/static/app.js", "utf8");
+  assert.match(html, /Temperatura \(Calor\)/);
+  assert.match(html, /Frio/);
+  assert.match(html, /Quente/);
+  assert.match(html, /aria-label="Voltar Temperatura ao zero"/);
+  assert.match(css, /temperature-track/);
+  assert.match(app, /temperature: \(parseInt\(byId\("ctrl-temperature"\)\.value, 10\) \|\| 0\) \/ 100/);
+  const reset = app.match(/byId\("btn-temperature-zero"\)[\s\S]*?\/\/ F29-END/);
+  assert.ok(reset);
+  assert.match(reset[0], /dispatchEvent\(new Event\("change"/);
+  assert.match(app, /input\.addEventListener\("change", function \(\) \{ autosaveCommit\(saveKey\); \}\)/);
+});
+// F29-END
+
+// F32-BEGIN
+test("F32: folder submission shows the selection before opening and cancel discards it", async () => {
+  const h = harness();
+  await settle();
+  const seen = [];
+  h.extra(async (path, method, body) => {
+    seen.push({path, body});
+    if (path === "/api/selection") return {status: 200, body: {
+      token: "selection1", total: 1, offset: 0,
+      itens: [{id: "file1", nome: "foto.jpg", formato: "JPG"}]
+    }};
+    if (path === "/api/selection/cancel") return {status: 200, body: {cancelado: true}};
+  });
+  h.el("folder-input").value = "/synthetic";
+  await h.el("folder-form").emit("submit");
+  await settle();
+  assert.equal(h.el("selection-panel").classList.contains("hidden"), false);
+  assert.equal(h.el("selection-grid").children.length, 1);
+  assert.equal(seen.some(x => x.path === "/api/sessions"), false);
+  const label = h.el("selection-grid").children[0];
+  label.children[1].onerror();
+  assert.equal(label.children[3].textContent, "Não foi possível ler a prévia");
+  await h.el("selection-cancel").emit("click");
+  assert.equal(h.el("selection-panel").classList.contains("hidden"), true);
+  assert.equal(h.el("selection-grid").children.length, 0);
+  assert.equal(seen.some(x => x.path === "/api/selection/cancel"), true);
+});
+// F32-END
+
+// F36-BEGIN
+test("F36: whole session destination exposes fields, direct preset and transactional preview", () => {
+  const app = fs.readFileSync("fotolote/static/app.js", "utf8");
+  const html = fs.readFileSync("fotolote/static/index.html", "utf8");
+  assert.match(html, /id="all-fields"/);
+  assert.match(html, /id="all-preset"/);
+  assert.match(html, /id="all-intensity"/);
+  const all = app.slice(app.indexOf("/* F36-BEGIN"), app.indexOf("/* F36-END"));
+  assert.match(all, /await autosaveIdle\(\)/);
+  assert.match(all, /\/all\/preview-apply/);
+  assert.match(all, /\/all\/apply/);
+  assert.match(all, /plano: reach.plano/);
+  assert.match(all, /if \(allCancelled\) return/);
+  assert.match(all, /requestDraftBlob\(example.source_id, example.controles\)/);
+  assert.match(all, /Todas as/);
+  assert.doesNotMatch(all, /source_ids:|sel\.ids/);
+});
+// F36-END
+
+// F36-BEGIN
+test("F36: preview reads current slider after save and stale confirmation offers new preview", async () => {
+  const h = harness();
+  await settle();
+  h.el("all-fields").querySelectorAll = () => [{checked: true, dataset: {field: "temperature", value: "0.2"}}];
+  h.el("ctrl-temperature").value = "60";
+  h.el("all-preset").value = "";
+  let sent;
+  h.extra(async (url, method, body) => {
+    if (url.endsWith("/all/preview-apply")) {
+      sent = body;
+      return {status: 200, body: {plano: "frozen", exemplos: [], ignoradas: 0, fora: 0,
+        excecoes_preservadas: 0, sem_mudanca: 0, vao_mudar: 2}};
+    }
+    if (url.endsWith("/all/apply")) return {status: 409, body: {erro: "Nova prévia necessária."}};
+  });
+  await h.el("btn-all-preview").emit("click");
+  await settle();
+  assert.equal(sent.controls.temperature, 0.6);
+  await h.el("btn-modal-confirm").emit("click");
+  await settle();
+  assert.match(h.el("status-banner").textContent, /nova prévia/i);
+});
+// F36-END

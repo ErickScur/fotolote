@@ -182,3 +182,70 @@ def _run_chooser(platform, run, timeout, extra):
         chosen = _clean(done.stdout)
         return chosen if chosen and os.path.isdir(chosen) else None
     raise PickerUnavailable("Nenhum seletor de pastas disponível")
+
+
+# F32-BEGIN
+FILES_SCRIPT = """
+import json
+import tkinter as tk
+from tkinter import filedialog
+root = tk.Tk()
+root.withdraw()
+try:
+    files = filedialog.askopenfilenames(title="Escolher fotos", parent=root,
+        filetypes=[("Fotos", "*.jpg *.jpeg *.JPG *.JPEG *.nef *.NEF *.mpo"), ("Todos", "*")])
+    print(json.dumps(list(files), ensure_ascii=False))
+finally:
+    root.destroy()
+"""
+
+
+def pick_files(*, platform=sys.platform, run=subprocess.run, timeout=300):
+    """Native multiple selection on macOS and Windows; injectable process boundary."""
+    import json
+    from pathlib import Path
+
+    if platform not in ("darwin", "win32", "linux"):
+        return []
+    try:
+        command = [sys.executable, "-c", FILES_SCRIPT]
+        if platform == "darwin":
+            script = (
+                "const a = Application.currentApplication(); a.includeStandardAdditions = true; "
+                'JSON.stringify(a.chooseFile({withPrompt: "Escolher fotos", '
+                "multipleSelectionsAllowed: true}).map(String));"
+            )
+            command = ["osascript", "-l", "JavaScript", "-e", script]
+        elif platform == "win32":
+            script = (
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                "$d = New-Object System.Windows.Forms.OpenFileDialog; "
+                '$d.Multiselect = $true; $d.Title = "Escolher fotos"; '
+                'if ($d.ShowDialog() -eq "OK") { '
+                'ConvertTo-Json -Compress -InputObject @($d.FileNames) } else { "[]" }'
+            )
+            command = ["powershell.exe", "-NoProfile", "-STA", "-Command", script]
+        done = run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+            shell=False,
+        )
+        if done.returncode:
+            return []
+        values = json.loads(done.stdout)
+        if not isinstance(values, list) or not all(isinstance(p, str) for p in values):
+            return []
+        paths = [Path(p) for p in values]
+        if any(not p.is_absolute() or not p.is_file() for p in paths):
+            return []
+        return paths
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return []
+
+
+# F32-END

@@ -229,6 +229,45 @@ def test_default_export_is_srgb_with_embedded_icc_full_resolution_and_valid(tmp_
         assert image.getexif().get(274) in (None, 1)
 
 
+# F29-BEGIN
+@pytest.mark.parametrize("temperature", [-1.0, -0.5, 0.0, 0.5, 1.0])
+def test_temperature_preview_and_export_keep_the_same_recipe_and_srgb_icc(tmp_path, temperature):
+    from fotolote import preview
+
+    rev, source, dest = build(tmp_path, names=("carta.jpg",), size=(320, 240))
+    photo = rev.get_state()["photos"][0]
+    controls = {**tone.neutral(), "temperature": temperature}
+    rev.apply_individual_controls(photo["id"], controls)
+    digest = hashlib.sha256((source / "carta.jpg").read_bytes()).hexdigest()
+    cache = preview.ProxyCache(tmp_path / "proxies")
+    preview_path = cache.get_preview(
+        source, "carta.jpg", "jpeg", digest, controls=controls, variant="after"
+    )
+    result = export.run_export(rev, dest)
+    output_path = dest / "carta.jpg"
+    assert result["state"] == "concluida"
+    assert qa_inspect(preview_path)["icc_valid"] is True
+    assert qa_inspect(output_path)["icc_valid"] is True
+    with Image.open(preview_path) as preview_image, Image.open(output_path) as output_image:
+        assert output_image.info.get("icc_profile")
+        p = np.asarray(preview_image.convert("RGB"), dtype=np.int16)
+        o = np.asarray(output_image.convert("RGB"), dtype=np.int16)
+        # Proxy and full-size output use the same rendered controls and ICC target.
+        assert (
+            np.max(
+                np.abs(
+                    p[preview_image.height // 2, preview_image.width // 2]
+                    - o[output_image.height // 2, output_image.width // 2]
+                )
+            )
+            <= 4
+        )
+        assert rev.get_state()["photos"][0]["controls"]["temperature"] == temperature
+
+
+# F29-END
+
+
 def test_banlek_profile_is_smaller_than_pen_drive_and_both_pass_qa(tmp_path):
     rev, _source, dest = build(tmp_path, names=("a.jpg",))
     other = tmp_path / "destino_banlek"

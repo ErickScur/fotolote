@@ -90,6 +90,8 @@ Detalhes em [publicar versão](../publicar-versao.md). Regras: a versão sai por
 
 Ao fechar um lote, escrever a retrospectiva em `docs/agentic/retro/`, atualizar este protocolo e as skills se algo mudou, e abrir sessão nova para o lote seguinte. O estado mora nas fichas, no índice e no diário, não na conversa.
 
+Retrospectivas disponíveis: [L04–L05](retro/L04-L05.md) e [L06](retro/L06.md). Em migrações amplas, preferir executor com contexto novo; iniciar o gate somente após estabilizar código e testes. Conferir o diff de substituições em testes para não alterar expectativas alheias.
+
 ## Catálogo de skills
 
 A fonte é `skills/<nome>/SKILL.md`. As cópias em `.agents/skills/<nome>/SKILL.md` (Codex) e `.claude/skills/<nome>/SKILL.md` (Claude Code) permitem descoberta sem depender de links simbólicos no Windows. Editar a fonte primeiro e replicar somente a skill alterada. O preflight detecta divergências. Se o menu não listar uma skill, abra diretamente o arquivo canônico pelo nome e siga suas instruções.

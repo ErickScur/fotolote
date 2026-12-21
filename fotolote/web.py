@@ -97,8 +97,8 @@ SUMMARY_KEYS = ("total", "exportadas", "a_exportar", "pendentes", "falhas", "ver
 # L05 (F24 + F25): overview, selection, approve the ready ones, autosave, thumbnail, alerts
 L05_ROUTE = re.compile(
     r"/api/sessions/([A-Za-z0-9_]+)/(overview|approve-ready|left-out|retry-read|"
-    r"selection/(?:preview-apply|apply)|"
-    r"photos/([A-Za-z0-9_]+)/(thumb|autosave|retry-read|alerts(?:/(?:fix|dismiss|restore))?))"
+    r"(?:selection|all)/(?:preview-apply|apply)|"
+    r"photos/([A-Za-z0-9_]+)/(thumb|autosave|retry-read))"
 )
 THUMB_SITES = ("same-origin", "none")  # Sec-Fetch-Site values a thumbnail is served to
 THUMB_FAILED_TEXT = "Não consegui montar a miniatura desta foto."
@@ -763,7 +763,7 @@ class OpenJobManager:
         self._current = None
         self._closing = False
 
-    def start(self, source_dir):
+    def start(self, source_dir, *, members=None, mode="pasta"):
         """Quick checks here (ValueError/OSError become a 400); the slow part in a thread."""
         src_path = self.server.check_source(source_dir)
         with self._lock:
@@ -776,13 +776,15 @@ class OpenJobManager:
                 del self._jobs[old]
             self._jobs[job.id] = self._current = job
             job.thread = threading.Thread(
-                target=self._work, args=(job, src_path), name=f"fotolote-abrir-{job.id}"
+                target=self._work,
+                args=(job, src_path, members, mode),
+                name=f"fotolote-abrir-{job.id}",
             )
             job.thread.daemon = True  # a stuck decoder never keeps the program from closing
             job.thread.start()
             return job.view(self.clock())
 
-    def _work(self, job, src_path):
+    def _work(self, job, src_path, members=None, mode="pasta"):
         def progress(stage, done, total, name):
             with self._lock:
                 job.progress(stage, done, total, name)
@@ -794,6 +796,8 @@ class OpenJobManager:
                 detector=self.server.detector,
                 progress=progress,
                 cancel=job.cancel,
+                members=members,
+                mode=mode,
             )
         except session.OpenCancelled:
             with self._lock:
@@ -891,6 +895,10 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         queue_options=None,
     ):
         super().__init__(server_address, handler_cls)
+        from .selection import SelectionManager
+
+        self.selections = SelectionManager()
+        self.files_picker = folderpicker.pick_files
         self.folder_picker = folder_picker or folderpicker.pick_folder
         self.picker_lock = threading.Lock()
         self.diagnostics_builder = diagnostics_builder
@@ -967,9 +975,11 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
             self._latest_session_id = created.session_id
             return True
 
-    def open_new_session(self, source_dir):
+    def open_new_session(self, source_dir, *, members=None, mode="pasta"):
         src_path = self.check_source(source_dir)
-        created = session.create_session(self.db_path, src_path, detector=self.detector)
+        created = session.create_session(
+            self.db_path, src_path, detector=self.detector, members=members, mode=mode
+        )
         if not self.register_session(created):
             created.close()
             raise ValueError(OPEN_CLOSING_TEXT)
@@ -1144,6 +1154,10 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             by_cookie = L05_THUMB_ROUTE.fullmatch(path) and self._has_valid_cookie_or_query_token(
                 {}
             )
+            selection_image = re.fullmatch(r"/api/selection/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", path)
+            by_cookie = by_cookie or (
+                selection_image and self._has_valid_cookie_or_query_token(query)
+            )
             if not self._has_valid_header_token() and not by_cookie:
                 self._send_json(403, {"erro": "Acesso local não autorizado."})
                 return
@@ -1186,6 +1200,14 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_api_get(self, path, query):
         try:
+            match = re.fullmatch(r"/api/selection/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)", path)
+            if match:
+                thumb = self.server.selections.thumbnail(*match.groups())
+                if thumb is None:
+                    self._send_json(404, {"erro": "Prévia indisponível."})
+                else:
+                    self._send_bytes(200, "image/jpeg", thumb)
+                return
             if path == "/api/sessions/latest":
                 try:
                     rev = self.server.get_session(None)
@@ -1298,6 +1320,44 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_api_post(self, path, payload):
         try:
+            # F32-BEGIN
+            if path == "/api/selection":
+                root = self.server.check_source(payload.get("source_dir", ""))
+                self._send_json(200, self.server.selections.start(root))
+                return
+            if path == "/api/selection/files":
+                with self.server.picker_lock:
+                    files = self.server.files_picker()
+                if not files:
+                    self._send_json(200, {"cancelado": True})
+                    return
+                roots = {Path(p).parent.resolve() for p in files}
+                if len(roots) != 1:
+                    raise ValueError("Escolha fotos de uma única pasta.")
+                root = roots.pop()
+                self.server.check_source(root)
+                view = self.server.selections.start(root, [Path(p).name for p in files], "arquivos")
+                self._send_json(200, view)
+                return
+            if path == "/api/selection/page":
+                self._send_json(
+                    200,
+                    self.server.selections.page(
+                        payload.get("token"), payload.get("offset", 0), payload.get("limit", 60)
+                    ),
+                )
+                return
+            if path == "/api/selection/cancel":
+                self.server.selections.cancel(payload.get("token"))
+                self._send_json(200, {"cancelado": True})
+                return
+            if path == "/api/selection/open":
+                root, mode, members = self.server.selections.take(
+                    payload.get("token"), payload.get("ids")
+                )
+                self._send_json(202, self.server.open_jobs.start(root, members=members, mode=mode))
+                return
+            # F32-END
             if path == "/api/sessions":
                 source_dir = str(payload.get("source_dir") or "").strip()
                 if not source_dir:
@@ -1797,7 +1857,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         if not m_route:
             return False
         sid, what, pid, part = m_route.groups()
-        gets = what == "overview" or part in ("thumb", "alerts")
+        gets = what == "overview" or part == "thumb"
         if (method == "GET") != gets:
             return False
         try:
@@ -1810,8 +1870,6 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 self._l05_thumb(rev, pid, query)
             elif what == "overview":
                 self._l05_overview(rev, query)
-            elif part == "alerts":
-                self._send_json(200, rev.photo_alerts(pid))
             elif what == "approve-ready":
                 self._send_json(
                     200,
@@ -1823,6 +1881,22 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(
                     200, rev.set_left_out_many(payload.get("source_ids"), payload.get("fora"))
                 )
+            # F36-BEGIN
+            elif what.startswith("all/"):
+                if what.endswith("preview-apply"):
+                    result = rev.preview_all_apply(
+                        payload.get("controls"),
+                        mode=payload.get("modo", "copiar"),
+                        reference_source_id=payload.get("reference_source_id"),
+                        include_exceptions=self._l05_flag(payload, "incluir_excecoes"),
+                        include_left_out=self._l05_flag(payload, "incluir_fora"),
+                        preset_id=payload.get("preset_id"),
+                        intensity=payload.get("intensidade", 1.0),
+                    )
+                else:
+                    result = rev.apply_all_controls(payload.get("plano"))
+                self._send_json(200, result)
+            # F36-END
             elif what.startswith("selection/"):
                 self._l05_selection(rev, what.split("/", 1)[1], payload)
             elif what == "retry-read":  # every read failure of the shoot
@@ -1836,16 +1910,8 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                         key=payload.get("chave"),
                         expected_revision=self._l05_revision(payload),
                     )
-                elif part == "alerts/fix":
-                    result = rev.fix_alert(
-                        pid, payload.get("aviso"), expected_revision=self._l05_revision(payload)
-                    )
-                elif part == "retry-read":
+                else:  # retry-read is the only other per-photo command
                     result = rev.retry_read(pid)
-                elif part == "alerts/dismiss":
-                    result = rev.dismiss_alert(pid, payload.get("aviso"))
-                else:
-                    result = rev.restore_alert(pid, payload.get("aviso"))
                 self._send_json(200, self._l05_reply(result, pid, short))
         except session.RevisionConflict:
             self._send_json(409, {"erro": "A foto mudou. Recarregue a página."})

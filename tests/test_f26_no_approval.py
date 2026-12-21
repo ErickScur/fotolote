@@ -295,3 +295,33 @@ def test_marks_from_the_old_screen_are_told_apart_from_the_ones_of_this_version(
     rev.set_left_out(ids["a.jpg"], False)
     rev.set_left_out(ids["a.jpg"], True)  # leaving it out again is a mark of this version
     assert rev.get_state()["summary"]["left_out_old_photos"] == 0
+
+
+# F35-BEGIN
+def test_f35_open_edit_and_redo_skip_aesthetic_evaluation(tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("aesthetic evaluation called")
+
+    monkeypatch.setattr(session.alerts, "evaluate_alerts", forbidden)
+    rev, _source, _dest = build(tmp_path, approve=False)
+    pid = next(iter(ids_of(rev).values()))
+    rev.autosave_controls(pid, {"exposure_ev": 0.2})
+    rev.redo_automatic()
+    assert len(export.build_plan(rev)["items"]) == 3
+    rev.close()
+
+
+# F35-END
+
+
+# F35-LEGACY-BEGIN
+def test_f35_old_attention_filter_migrates_to_all(tmp_path):
+    rev, _source, _dest = build(tmp_path, approve=False)
+    old = rev.overview(filtro="atencao")
+    assert old["filtro"] == "todas"
+    assert old["total_filtrado"] == rev.overview()["total_filtrado"] == 3
+    assert rev.overview(filtro="falhas")["total_filtrado"] == 0
+    rev.close()
+
+
+# F35-LEGACY-END

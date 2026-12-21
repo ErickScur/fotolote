@@ -33,7 +33,7 @@ from . import (
 )
 from .preview import validate_outside_source
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 LENS_NOTE = {
     "ligada": False,
     "texto": "Correção de lente desligada: não há perfil confiável para esta lente.",
@@ -321,7 +321,7 @@ CREATE TABLE IF NOT EXISTS alert_dismissals (
 )
 """,
 )
-OVERVIEW_FILTERS = ("todas", "atencao", "prontas", "aprovadas", "nao_aprovadas", "fora")
+OVERVIEW_FILTERS = ("todas", "atencao", "falhas", "prontas", "aprovadas", "nao_aprovadas", "fora")
 LEFT_OUT_MARK = "|f26"  # written after the time of a "left out" mark made by this version
 LEFT_OUT = "review"  # F26: the old "marked to review" state now means "left out of the export"
 DROP_APPROVAL = "DELETE FROM approvals WHERE source_id = ? AND status = 'approved'"
@@ -553,6 +553,32 @@ def _step_v8_to_v9(conn):
 # SESSAO-RAPIDA-END
 
 
+# F32-BEGIN
+MEMBERS_SQL = """CREATE TABLE IF NOT EXISTS session_members (
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    position INTEGER NOT NULL, rel_path TEXT NOT NULL,
+    PRIMARY KEY(session_id, position), UNIQUE(session_id, rel_path))"""
+
+
+def _step_v9_to_v10(conn):
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
+    if "source_mode" not in cols:
+        conn.execute("ALTER TABLE sessions ADD COLUMN source_mode TEXT NOT NULL DEFAULT 'pasta'")
+    conn.execute(MEMBERS_SQL)
+    for row in conn.execute("SELECT id FROM sessions").fetchall():
+        names = conn.execute(
+            "SELECT rel_path FROM sources WHERE session_id = ? ORDER BY position, rel_path",
+            (row[0],),
+        ).fetchall()
+        conn.executemany(
+            "INSERT OR IGNORE INTO session_members VALUES (?, ?, ?)",
+            [(row[0], i, name[0]) for i, name in enumerate(names)],
+        )
+
+
+# F32-END
+
+
 # Each step upgrades the schema from `key` to `key + 1`; add one step per new SCHEMA_VERSION.
 MIGRATIONS = {
     1: _step_v1_to_v2,
@@ -563,6 +589,7 @@ MIGRATIONS = {
     6: _step_v6_to_v7,
     7: _step_v7_to_v8,
     8: _step_v8_to_v9,
+    9: _step_v9_to_v10,
 }
 
 
@@ -623,6 +650,8 @@ def _open_db(db_path):
                 *REVISION_INDEX_SQL,  # SESSAO-RAPIDA
             ):
                 conn.execute(statement)
+            if SCHEMA_VERSION >= 10:
+                _step_v9_to_v10(conn)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             conn.commit()
         elif version < SCHEMA_VERSION:
@@ -766,6 +795,18 @@ class ReviewSession:
 
     def __exit__(self, exc_type, exc, tb):
         self.close()
+
+    # F32-BEGIN
+    def source_scope(self):
+        with self._lock:
+            mode = self._session_row()["source_mode"]
+            rows = self._conn.execute(
+                "SELECT rel_path FROM session_members WHERE session_id = ? ORDER BY position",
+                (self.session_id,),
+            ).fetchall()
+        return {"modo": mode, "membros": [r[0] for r in rows]}
+
+    # F32-END
 
     def _session_row(self):
         row = self._conn.execute(
@@ -915,9 +956,9 @@ class ReviewSession:
             else:
                 thumb = self._thumb_for(source_dir, row)
         except Exception:  # noqa: BLE001 - safe fallback if source became unreadable
-            return alerts.evaluate_alerts(None, read_error=True)
+            return {"alerts": [alerts.ALERT_READ_FAILURE], "detector_status": "not_evaluated"}
         thumb = geometry.apply(thumb, (controls or {}).get("geometry"))  # "Corte próximo" is
-        return alerts.evaluate_alerts(thumb, controls=controls, detector=self._detector)
+        return {"alerts": [], "detector_status": "not_evaluated"}
 
     # SESSAO-RAPIDA-BEGIN: one way in to the photo's linear thumbnail (C3)
 
@@ -1302,6 +1343,7 @@ class ReviewSession:
 
             summary = {
                 "total_photos": len(photos),
+                "source_scope": self.source_scope(),
                 "readable_photos": sum(1 for p in photos if p["readable"]),
                 "read_failures": sum(1 for p in photos if not p["readable"]),
                 "groups_count": len(groups_out),
@@ -1390,7 +1432,7 @@ class ReviewSession:
         ):
             self._conn.execute(f"DELETE FROM {table} WHERE source_id = ?", (source_id,))
 
-    def restore_overlay(self, spec, approvals=True):
+    def restore_overlay(self, spec, approvals=True, pending=None):
         """Replace a freshly created session's decisions by stored ones, in one transaction.
 
         `spec` = {"groups": [{"label", "reference", "members": [source ids in order]}],
@@ -1429,10 +1471,21 @@ class ReviewSession:
             )
             with self._conn:
                 sid = self.session_id
-                for source_id in current:
+                for source_id, row in current.items():
                     self._drop_decisions_of(source_id)
                     if source_id not in spec["photos"]:
-                        self._conn.execute("DELETE FROM sources WHERE id = ?", (source_id,))
+                        if (
+                            pending is not None
+                            and row["rel_path"] in self.source_scope()["membros"]
+                        ):
+                            checksum = pending.get(row["rel_path"], row["sha256"])
+                            self._conn.execute(
+                                "UPDATE sources SET readable = 0, group_id = NULL, current_revision_id = NULL, "
+                                "sha256 = ?, error_reason = 'Fonte ausente ou alterada', alerts_json = ? WHERE id = ?",
+                                (checksum, json.dumps([alerts.ALERT_READ_FAILURE]), source_id),
+                            )
+                        else:
+                            self._conn.execute("DELETE FROM sources WHERE id = ?", (source_id,))
                 for table in ("undo_entries", "groups"):
                     self._conn.execute(f"DELETE FROM {table} WHERE session_id = ?", (sid,))
                 now = _now_iso()
@@ -1521,6 +1574,24 @@ class ReviewSession:
             self._session_row()
             self._conn.execute(
                 "UPDATE sessions SET source_dir = ? WHERE id = ?", (str(new_dir), self.session_id)
+            )
+            scope = self.source_scope()["membros"]
+            old_names = {
+                r["id"]: r["rel_path"]
+                for r in self._conn.execute(
+                    "SELECT id, rel_path FROM sources WHERE session_id = ?", (self.session_id,)
+                )
+            }
+            replacements = {
+                old_names[key]: name for key, name in new_paths.items() if key in old_names
+            }
+            frozen = list(dict.fromkeys(replacements.get(name, name) for name in scope))
+            self._conn.execute(
+                "DELETE FROM session_members WHERE session_id = ?", (self.session_id,)
+            )
+            self._conn.executemany(
+                "INSERT INTO session_members VALUES (?, ?, ?)",
+                [(self.session_id, i, name) for i, name in enumerate(frozen)],
             )
             for source_id, rel_path in new_paths.items():
                 self._conn.execute(
@@ -1733,9 +1804,7 @@ class ReviewSession:
             changed = merged != existing
             ev = None
             if changed:
-                ev = alerts.evaluate_alerts(
-                    got[0], controls=merged, detector=self._detector, face_result=got[1]
-                )
+                ev = {"alerts": [], "detector_status": "not_evaluated"}
             return {
                 "row": row,
                 "merged": merged,
@@ -1776,10 +1845,6 @@ class ReviewSession:
                 else f"Cada uma das {count} fotos será ajustada para ficar com a luz "
                 "da foto de referência."
             )
-        if limit == 1:
-            text += " 1 foto tem luz muito diferente e vai para a revisão."
-        elif limit:
-            text += f" {limit} fotos têm luz muito diferente e vão para a revisão."
         return {"modo": "adaptar", "medida": medida, "no_limite": limit, "texto": text}
 
     def apply_group_controls(self, group_id, controls, *, mode="copiar", reference_source_id=None):
@@ -1889,6 +1954,7 @@ class ReviewSession:
                         )
                         self._conn.execute(DROP_APPROVAL, (sid,))
                         self._drop_model_mark(t["row"], t["merged"])
+
                         self._conn.execute(
                             "INSERT OR REPLACE INTO auto_adjustments (source_id, session_id, "
                             "revision_id, medida, no_limite, exposicao, updated_at) "
@@ -2183,10 +2249,8 @@ class ReviewSession:
             controls = tone.normalize_controls(proposal["controls"])
             if controls == tone.normalize_controls(json.loads(row["controls_json"])):
                 return None
-            found = alerts.evaluate_alerts(
-                entries[row["id"]][0], controls=controls, detector=self._detector
-            )
-            names = [*found["alerts"], *alerts.light_alerts(proposal["review"])]
+            found = {"detector_status": "not_evaluated"}
+            names = []
             return (row, controls, names, found["detector_status"])
 
         plan = [item for item in _parallel(proposed, untouched) if item is not None]
@@ -2343,7 +2407,11 @@ class ReviewSession:
                     "failed": not readable or alerts.ALERT_READ_FAILURE in found,
                     "approval": approval,
                     "left_out": r["approval_status"] == LEFT_OUT,
-                    "ready": readable and r["current_revision_id"] is not None and not pending,
+                    "ready": (
+                        readable
+                        and alerts.ALERT_READ_FAILURE not in found
+                        and r["current_revision_id"] is not None
+                    ),
                 }
             )
         return out
@@ -2381,9 +2449,11 @@ class ReviewSession:
             return "Este ensaio não tem fotos."
         text = "1 foto pronta." if ready == 1 else f"{_count_pt(ready)} fotos prontas."
         if attention == 0:
-            text += " Nenhuma com aviso."
+            text += " Nenhuma falha de leitura."
+        elif attention == 1:
+            text += " 1 falha de leitura."
         else:
-            text += f" {_count_pt(attention)} com aviso."
+            text += f" {_count_pt(attention)} falhas de leitura."
         return text
 
     def _overview_summary(self, entries):
@@ -2398,7 +2468,7 @@ class ReviewSession:
         return {
             "total": total,
             "prontas": ready,
-            "precisam_atencao": total - ready,
+            "precisam_atencao": sum(1 for e in entries if e["failed"]),
             "aprovadas": approved,
             "falhas_leitura": sum(1 for e in entries if e["failed"]),
             "fora_da_gravacao": left_out,
@@ -2411,11 +2481,15 @@ class ReviewSession:
             },
             "pode_desfazer": undo_count > 0,
             "passos_desfazer": undo_count,
-            "texto": self._overview_text(total, ready, total - ready, approved),
+            "texto": self._overview_text(
+                total, ready, sum(1 for e in entries if e["failed"]), approved
+            ),
         }
 
     def overview(self, filtro="todas", grupo=None, offset=0, limit=OVERVIEW_LIMIT, so_ids=False):
         """Paged, filterable listing of every photo plus whole-shoot counts; reads no pixels."""
+        if filtro == "atencao":  # F35: migrate the retired aesthetic filter.
+            filtro = "todas"
         if not isinstance(filtro, str) or filtro not in OVERVIEW_FILTERS:
             raise ReviewRefused("Filtro desconhecido.")
         for number, low, high in ((offset, 0, None), (limit, 1, OVERVIEW_MAX_LIMIT)):
@@ -2445,11 +2519,12 @@ class ReviewSession:
                 group = groups_out.get(e["row"]["group_id"])
                 if group is not None:
                     group["total"] += 1
-                    group["precisam_atencao"] += 0 if e["ready"] else 1
+                    group["precisam_atencao"] += 1 if e["failed"] else 0
                     group["aprovadas"] += 1 if e["approval"] == "approved" else 0
             keep = {
                 "todas": lambda e: True,
-                "atencao": lambda e: not e["ready"],
+                # Compatibility for older clients: this filter now means operational failures.
+                "falhas": lambda e: e["failed"],
                 "prontas": lambda e: e["ready"],
                 "aprovadas": lambda e: e["approval"] == "approved",
                 "nao_aprovadas": lambda e: e["approval"] != "approved",
@@ -2615,8 +2690,8 @@ class ReviewSession:
     def _evaluate_cached(self, sess, row, controls):
         frame = self._photo_frame(sess, row, controls)
         if frame is None:
-            return alerts.evaluate_alerts(None, read_error=True)
-        return alerts.evaluate_alerts(frame, controls=controls, detector=self._detector)
+            return {"alerts": [alerts.ALERT_READ_FAILURE], "detector_status": "not_evaluated"}
+        return {"alerts": [], "detector_status": "not_evaluated"}
 
     def _merge_request(self, row, key):
         """The undo entry a new autosave of this photo may join, or None."""
@@ -3271,14 +3346,6 @@ class ReviewSession:
                 + ("voltaram" if applied else "voltam")
                 + " a ficar sem aprovação."
             )
-        if limit == 1:
-            text += " 1 tem luz muito diferente e " + (
-                "pede a sua atenção." if applied else "vai pedir a sua atenção."
-            )
-        elif limit:
-            text += f" {_count_pt(limit)} têm luz muito diferente e " + (
-                "pedem a sua atenção." if applied else "vão pedir a sua atenção."
-            )
         if ignored == 1:
             text += " 1 foto não pôde ser lida e ficou de fora."
         elif ignored:
@@ -3342,6 +3409,7 @@ class ReviewSession:
         reference_source_id=None,
         include_exceptions=False,
         plan_token=None,
+        _all_plan=None,
     ):
         """Copy or adapt (F21) the reference photo's adjustments to a selection: one undo step.
 
@@ -3354,15 +3422,24 @@ class ReviewSession:
         if plan_token is not None and not isinstance(plan_token, str):
             raise ReviewRefused(BAD_REQUEST_TEXT)
         with self._lock:
-            prep = self._selection_prepare(
-                source_ids, controls, mode, reference_source_id, include_exceptions
+            prep = (
+                _all_plan["request"]
+                if _all_plan
+                else self._selection_prepare(
+                    source_ids, controls, mode, reference_source_id, include_exceptions
+                )
             )
-            plan = None if plan_token is None else self._take_plan(plan_token, prep["signature"])
+            plan = _all_plan or (
+                None if plan_token is None else self._take_plan(plan_token, prep["signature"])
+            )
         if plan is None:
             plan = self._selection_compute(prep)
-        plan = self._selection_alerts(plan)
+        if not _all_plan:
+            plan = self._selection_alerts(plan)
         with self._lock:
             sess = self._session_row()
+            if _all_plan and plan["all_fingerprint"] != self._all_fingerprint():
+                raise RevisionConflict
             plan = self._selection_current(plan)
             changed = [t for t in plan["targets"] if t["changed"]]
             adapting = plan["mode"] == "adaptar"
@@ -3375,6 +3452,13 @@ class ReviewSession:
                     )
                     for t in changed:
                         sid, ev = t["row"]["id"], t["alerts"]
+                        if "model" in plan and t["model_base"] is None:
+                            t = {
+                                **t,
+                                "model_base": self._insert_revision(
+                                    sid, tone.neutral(), "modelo_base"
+                                ),
+                            }
                         rev_id = self._insert_revision(
                             sid, t["merged"], ADAPT_AUTHOR if adapting else SELECTION_AUTHOR
                         )
@@ -3390,6 +3474,24 @@ class ReviewSession:
                         )
                         self._conn.execute(DROP_APPROVAL, (sid,))
                         self._drop_model_mark(t["row"], t["merged"])
+                        if "model" in plan:
+                            model = plan["model"]
+                            self._conn.execute(
+                                "INSERT OR REPLACE INTO preset_applications "
+                                "(source_id, session_id, preset_id, preset_revision, intensity, "
+                                "base_revision_id, result_revision_id, updated_at) "
+                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                (
+                                    sid,
+                                    self.session_id,
+                                    model["id"],
+                                    model["revisao"],
+                                    plan["strength"],
+                                    t["model_base"],
+                                    rev_id,
+                                    now,
+                                ),
+                            )
                         if adapting:
                             self._conn.execute(
                                 "INSERT OR REPLACE INTO auto_adjustments (source_id, session_id, "
@@ -3409,7 +3511,198 @@ class ReviewSession:
                         t["row"]["group_id"] for t in changed if t["row"]["group_id"]
                     ):
                         self._refresh_group_sample(gid, int(sess["sample_seed"]))
+                    if _all_plan:
+                        for approval in plan["left_out"]:
+                            self._conn.execute(
+                                "INSERT OR REPLACE INTO approvals "
+                                "(source_id, session_id, status, recipe_revision_id, updated_at) "
+                                "VALUES (?, ?, ?, ?, ?)",
+                                tuple(
+                                    approval[k]
+                                    for k in (
+                                        "source_id",
+                                        "session_id",
+                                        "status",
+                                        "recipe_revision_id",
+                                        "updated_at",
+                                    )
+                                ),
+                            )
             return {**self._selection_reach(plan, True), "state": self.get_state()}
+
+    # F36-BEGIN: frozen whole-session plans, independent of pages and filters
+    def _all_fingerprint(self):
+        tables = ("sources", "approvals", "preset_applications")
+        state = [
+            [
+                tuple(r)
+                for r in self._conn.execute(
+                    f"SELECT * FROM {table} WHERE session_id = ? ORDER BY 1", (self.session_id,)
+                )
+            ]
+            for table in tables
+        ]
+        state.append(
+            [tuple(r) for r in self._conn.execute("SELECT id, revision FROM presets ORDER BY id")]
+        )
+        return repr(state)
+
+    def preview_all_apply(
+        self,
+        controls=None,
+        *,
+        mode="copiar",
+        reference_source_id=None,
+        include_exceptions=False,
+        include_left_out=False,
+        preset_id=None,
+        intensity=1.0,
+    ):
+        if type(include_left_out) is not bool:
+            raise ReviewRefused(BAD_REQUEST_TEXT)
+        allowed = set(alerts.LIGHT_KEYS) - {"wb"} | {"denoise", "sharpen"}
+        if preset_id is None and (
+            type(controls) is not dict or not controls or set(controls) - allowed
+        ):
+            raise ReviewRefused("Marque ao menos um ajuste permitido.")
+        with self._lock:
+            fingerprint = self._all_fingerprint()
+            rows = self._conn.execute(
+                "SELECT s.*, a.status AS approval_status FROM sources s "
+                "LEFT JOIN approvals a ON a.source_id = s.id WHERE s.session_id = ? "
+                "ORDER BY s.position, s.id",
+                (self.session_id,),
+            ).fetchall()
+            failures = [
+                r
+                for r in rows
+                if not r["readable"]
+                or alerts.ALERT_READ_FAILURE in json.loads(r["alerts_json"] or "[]")
+            ]
+            outside = [
+                r
+                for r in rows
+                if r not in failures and r["approval_status"] == LEFT_OUT and not include_left_out
+            ]
+            ids = [r["id"] for r in rows if r not in outside and r not in failures]
+            # The reference may be the only eligible photo; empty plans still have a preview.
+            prep_ids = ids or [reference_source_id]
+            prep = self._selection_prepare(
+                prep_ids, controls, mode, reference_source_id, include_exceptions
+            )
+            prep = {
+                **prep,
+                "rows": [r for r in prep["rows"] if r["id"] in ids],
+                "kept": [sid for sid in prep["kept"] if sid in ids],
+                "ignored": len(failures),
+            }
+            model_plan = None
+            if preset_id is not None:
+                model_plan = self._preset_plan(
+                    preset_id,
+                    intensity,
+                    "selecao" if prep["rows"] else "ensaio",
+                    None,
+                    None,
+                    [r["id"] for r in prep["rows"]],
+                )
+        if model_plan is None:
+            plan = self._selection_compute(prep)
+        else:
+            kept = prep["kept"]
+            targets = [
+                {
+                    "row": t["row"],
+                    "merged": t["new"],
+                    "changed": t["changed"],
+                    "medida": None,
+                    "no_limite": False,
+                    "alerts": None,
+                    "model_base": t["base_id"],
+                }
+                for t in model_plan["targets"]
+                if t["row"]["id"] in ids and t["row"]["id"] not in kept
+            ]
+            plan = {
+                "sess": prep["sess"],
+                "mode": "copiar",
+                "selected": len(rows),
+                "kept": kept,
+                "signature": prep["signature"],
+                "targets": targets,
+                "ignored": prep["ignored"],
+                "model": model_plan["model"],
+                "strength": model_plan["strength"],
+            }
+        if model_plan is None:
+            for target in plan["targets"]:
+                existing = tone.normalize_controls(self._existing_controls(target["row"]))
+                for key in existing:
+                    if key not in controls:
+                        target["merged"][key] = existing[key]
+                target["changed"] = target["merged"] != existing
+        plan = self._selection_alerts(plan)
+        with self._lock:
+            if fingerprint != self._all_fingerprint():
+                raise RevisionConflict
+            plan = self._selection_current(plan)
+            plan.update(
+                all_fingerprint=fingerprint,
+                selected=len(rows),
+                outside=len(outside),
+                request=prep,
+                left_out=[
+                    dict(r)
+                    for r in self._conn.execute(
+                        "SELECT * FROM approvals WHERE session_id = ? AND status = ?",
+                        (self.session_id, LEFT_OUT),
+                    )
+                ],
+            )
+            body = self._selection_reach(plan, False)
+            examples = []
+            groups = set()
+            for t in plan["targets"]:
+                group = t["row"]["group_id"]
+                if examples and group in groups:
+                    continue
+                groups.add(group)
+                examples.append({"source_id": t["row"]["id"], "controles": t["merged"]})
+                if len(examples) == 2:
+                    break
+            return {
+                **body,
+                "fora": len(outside),
+                "exemplos": examples,
+                "plano": self._keep_plan(plan),
+            }
+
+    def apply_all_controls(self, plan_token):
+        if not isinstance(plan_token, str):
+            raise ReviewRefused(BAD_REQUEST_TEXT)
+        with self._lock:
+            found = self.__dict__.get("_plans", {}).get(plan_token)
+            if not found or "all_fingerprint" not in found[0]:
+                raise RevisionConflict
+            plan = self._take_plan(plan_token, found[0]["signature"])
+            if plan is None or plan["all_fingerprint"] != self._all_fingerprint():
+                raise RevisionConflict
+        plan = self._selection_alerts(plan)
+        with self._lock:
+            if plan["all_fingerprint"] != self._all_fingerprint():
+                raise RevisionConflict
+        # Reuse the established writer with this exact plan, never recalculate a stale preview.
+        prep = plan["request"]
+        return self.apply_selection_controls(
+            [r["id"] for r in prep["rows"]],
+            prep["controls"],
+            mode=prep["mode"],
+            reference_source_id=prep["ref_row"]["id"],
+            include_exceptions=prep["include"],
+            _all_plan=plan,
+        )
+
+    # F36-END
 
     # ------------------------------------------------------------------ read failures again
 
@@ -3472,16 +3765,21 @@ class ReviewSession:
         rel = Path(row["rel_path"])
         path = Path(sess["source_dir"]) / rel
         try:
+            from .selection import validate_members
+
+            validate_members(Path(sess["source_dir"]), [row["rel_path"]])
             if rel.is_absolute() or ".." in rel.parts or inventory.linked(path):
                 return False
             item = inventory.inspect(path, row["rel_path"], self.session_id)
+            if row["sha256"] and item["sha256"] != row["sha256"]:
+                return False
             if item["reference"]:  # a finished copy kept beside the originals: never edited
                 return False
             thumb = features.linear_thumbnail(path, item["kind"])
             measured = features.measure(path, item["kind"], thumb=thumb)
             proposal = _automatic_proposals({row["id"]: (thumb, measured)}, (), self._detector)
             controls = tone.normalize_controls(proposal[row["id"]]["controls"])
-            found = alerts.evaluate_alerts(thumb, controls=controls, detector=self._detector)
+            found = {"alerts": [], "detector_status": "not_evaluated"}
         except Exception:  # noqa: BLE001 - it still does not open: it stays a read failure
             return False
         with self._lock, self._conn:
@@ -3515,8 +3813,45 @@ class ReviewSession:
             self._refresh_group_sample(group_id, int(sess["sample_seed"]))
         return True
 
+    # F32-BEGIN
+    def _source_unchanged(self, sess, row):
+        from .archive import _file_digest
+        from .selection import validate_members
+
+        try:
+            root = Path(sess["source_dir"])
+            validate_members(root, [row["rel_path"]])
+            return _file_digest(root / row["rel_path"]) == row["sha256"]
+        except (OSError, ValueError):
+            return False
+
+    def verify_sources(self):
+        with self._lock:
+            sess = self._session_row()
+            if not Path(sess["source_dir"]).is_dir():
+                return
+            rows = self._conn.execute(
+                "SELECT id, rel_path, sha256, alerts_json FROM sources WHERE session_id = ? "
+                "AND readable = 1",
+                (self.session_id,),
+            ).fetchall()
+            for row in rows:
+                if not self._source_unchanged(sess, row):
+                    names = list(
+                        dict.fromkeys(json.loads(row["alerts_json"]) + [alerts.ALERT_READ_FAILURE])
+                    )
+                    with self._conn:
+                        self._conn.execute(
+                            "UPDATE sources SET alerts_json = ? WHERE id = ?",
+                            (json.dumps(names), row["id"]),
+                        )
+
+    # F32-END
+
     def _reread(self, sess, row):
         """Evaluate again a readable photo marked as a read failure; no new revision."""
+        if not self._source_unchanged(sess, row):
+            return False
         found = self._evaluate_photo_alerts(
             sess["source_dir"], row["rel_path"], row["kind"], self._existing_controls(row)
         )
@@ -4317,13 +4652,13 @@ class ReviewSession:
             current = tone.normalize_controls(
                 json.loads(row["controls_json"]) if row["controls_json"] else tone.neutral()
             )
-            from_model = (
-                row["result_revision_id"] is not None
-                and row["result_revision_id"] == row["current_revision_id"]
-                and row["base_json"]
-            )
+            # F36: the model mark survives geometry-only edits; resolve from its saved base.
+            from_model = row["result_revision_id"] is not None and row["base_json"]
             base = tone.normalize_controls(json.loads(row["base_json"])) if from_model else current
             base_id = row["base_revision_id"] if from_model else row["current_revision_id"]
+            base = {key: value for key, value in base.items() if key != "geometry"}
+            if "geometry" in current:
+                base["geometry"] = current["geometry"]
             new = presets.resolve(base, model, strength, row["iso"])
             return {"row": row, "base_id": base_id, "new": new, "changed": new != current}
 
@@ -5455,8 +5790,8 @@ def _photo_outcome(thumb, resolved, measured, detector):
     """(controls, alert names, detector status) of one photo once its group was smoothed."""
     fitted = tone.fit(thumb, resolved, measured.get("iso"))
     controls = tone.normalize_controls(fitted["controls"])
-    found = alerts.evaluate_alerts(thumb, controls=controls, detector=detector)
-    names = [*found["alerts"], *alerts.light_alerts(fitted["review"])]  # F22: unsure light
+    found = {"detector_status": "not_evaluated"}
+    names = []
     return controls, names, found["detector_status"]
 
 
@@ -5483,6 +5818,8 @@ def create_session(
     detector=None,
     sample_seed=42,
     prefer_raw=False,
+    members=None,
+    mode="pasta",
     progress=None,
     cancel=None,
 ):
@@ -5494,6 +5831,14 @@ def create_session(
     # ABERTURA-BEGIN
     validate_outside_source(db_path, source_dir)
     source_root = Path(source_dir).resolve(strict=True)
+    from .selection import validate_members
+
+    if mode not in ("pasta", "arquivos"):
+        raise ValueError("Escolha uma pasta ou fotos.")
+    if members is not None:
+        members = validate_members(source_root, members)
+        if not members:
+            raise opening.OpenCancelled()
     session_id = "s_" + secrets.token_hex(8)
     report = opening.reporter(progress)
     manifest, values = opening.gather(
@@ -5503,6 +5848,7 @@ def create_session(
         opening.thumbnail_and_measure,
         progress=report,
         cancel=cancel,
+        members=members,
     )
     used = {n: values[n] for n in manifest["selected"] if values.get(n) is not None}
     report("separando", 0, 1, None)
@@ -5535,6 +5881,17 @@ def create_session(
                     json.dumps(initial_timer, sort_keys=True),
                     now,
                 ),
+            )
+
+            conn.execute("UPDATE sessions SET source_mode = ? WHERE id = ?", (mode, session_id))
+            frozen = (
+                members
+                if members is not None
+                else sorted({item["path"] for item in manifest["items"]} | set(manifest["errors"]))
+            )
+            conn.executemany(
+                "INSERT INTO session_members VALUES (?, ?, ?)",
+                [(session_id, i, name) for i, name in enumerate(frozen)],
             )
 
             for g_pos, grp in enumerate(gdoc["groups"]):
@@ -5713,6 +6070,7 @@ def load_session(db_path, session_id=None, *, detector=None):
         conn.close()
         raise
     try:  # L05: photos that failed to read get another chance; never a reason not to open
+        opened.verify_sources()
         opened._retry_on_open()
     except Exception:  # noqa: BLE001, S110 - the session opens as it was
         pass

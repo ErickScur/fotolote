@@ -337,7 +337,7 @@ class RelinkManager:
 # ---------------------------------------------------------------- decision copy and restore
 
 SCHEMA_NAME = "fotolote-arquivo"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
 MAX_PHOTOS = 200_000
 MAX_GROUPS = 100_000
@@ -441,6 +441,7 @@ def build_document(rev):
             }
         )
     return {
+        "escopo": rev.source_scope(),
         "esquema": SCHEMA_NAME,
         "versao": SCHEMA_VERSION,
         "criado_em": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -537,7 +538,7 @@ def validate_document(document):
     version = document.get("versao")
     if type(version) is not int:
         raise ValueError(NOT_AN_ARCHIVE_TEXT)
-    if version != SCHEMA_VERSION:
+    if version not in (1, SCHEMA_VERSION):
         raise ValueError(OTHER_VERSION_TEXT)
     motor = document.get("motor")
     if type(motor) is not dict:
@@ -603,7 +604,23 @@ def validate_document(document):
         ):
             raise ValueError(NOT_AN_ARCHIVE_TEXT)
         groups.append({"rotulo": _text(raw.get("rotulo"), 200), "referencia": reference})
-    return {"motor": engine, "fotos": photos, "grupos": groups}
+    # F32-BEGIN: legacy archives freeze only recorded sources.
+    if version == 1:
+        scope = {"modo": "pasta", "membros": [p["rel_path"] for p in photos]}
+    else:
+        scope = document.get("escopo")
+        if (
+            not isinstance(scope, dict)
+            or scope.get("modo") not in ("pasta", "arquivos")
+            or not isinstance(scope.get("membros"), list)
+        ):
+            raise ValueError(NOT_AN_ARCHIVE_TEXT)
+        names = [_safe_rel(name) for name in scope["membros"]]
+        if len(names) != len(set(names)) or any(p["rel_path"] not in names for p in photos):
+            raise ValueError(NOT_AN_ARCHIVE_TEXT)
+        scope = {"modo": scope["modo"], "membros": names}
+    return {"motor": engine, "fotos": photos, "grupos": groups, "escopo": scope}
+    # F32-END
 
 
 def read_document(path):
@@ -658,14 +675,15 @@ def plan_restore(document, folder, *, on_progress=None, should_stop=None):
 def apply_restore(rev, document, plan, new_paths):
     """Overlay the stored decisions on a session created from the folder (see RestoreManager)."""
     _, _, rows = rev.decisions_snapshot()
-    by_path = {r["rel_path"]: r["id"] for r in rows}
+    by_path = {r["rel_path"]: r for r in rows}
     photos, members = {}, {}
     index_to_id = {}
     for index, rel in new_paths.items():
-        source_id = by_path.get(rel)
-        if source_id is None:
-            continue
+        row = by_path.get(rel)
         photo = document["fotos"][index]
+        if row is None or row["sha256"] != photo["sha256"]:
+            continue
+        source_id = row["id"]
         index_to_id[index] = source_id
         photos[source_id] = {
             "controls": photo["controles"],
@@ -692,7 +710,13 @@ def apply_restore(rev, document, plan, new_paths):
     orphans = members.get(None, [])
     if orphans:
         groups.append({"label": "Fotos sem grupo", "reference": orphans[0], "members": orphans})
-    rev.restore_overlay({"groups": groups, "photos": photos}, approvals=plan["aviso_motor"] is None)
+    pending = {
+        new_paths.get(i, p["rel_path"]): p["sha256"] for i, p in enumerate(document["fotos"])
+    }
+    rev.restore_overlay(
+        {"groups": groups, "photos": photos}, approvals=plan["aviso_motor"] is None, pending=pending
+    )
+    return len(new_paths) - len(photos)
 
 
 COMMITTING_TEXT = "Já estou terminando de trazer as decisões. Aguarde um instante."
@@ -768,13 +792,30 @@ class RestoreManager:
                     if not run.stop.is_set():
                         run.state, run.text, run.result = "falhou", NONE_FOUND_TEXT, None
                 return
+            renamed = {document["fotos"][i]["rel_path"]: name for i, name in plan["mapa"].items()}
+            frozen = [renamed.get(name, name) for name in document["escopo"]["membros"]]
             with self._lock:
                 if run.stop.is_set():
                     return
+                if len(frozen) != len(set(frozen)):
+                    run.state = "falhou"
+                    run.text = (
+                        "Duas fotos ficaram com o mesmo caminho nesta pasta. "
+                        "Confira os nomes e tente novamente. Nenhuma sessão foi criada."
+                    )
+                    return
                 run.committing = True  # from here the new session is being written
                 run.text = COMMITTING_TEXT
-            rev = self._create(run.folder)
-            apply_restore(rev, document, plan, plan["mapa"])
+            rev = self._create(run.folder, members=frozen, mode=document["escopo"]["modo"])
+            changed = apply_restore(rev, document, plan, plan["mapa"])
+            if changed:
+                plan["encontradas"] -= changed
+                plan["faltando"] += changed
+                plan["alteradas"] += changed
+                plan["exata"] = False
+                plan["texto"] = relink_text(
+                    plan["encontradas"], plan["faltando"], plan["alteradas"], len(document["fotos"])
+                )
         except Cancelled:
             return
         except Exception as exc:  # noqa: BLE001 - never expose paths or tracebacks

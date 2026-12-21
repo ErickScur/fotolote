@@ -27,7 +27,7 @@
     currentStep: 1,
     selectedGroupId: null,
     selectedPhotoId: null,
-    reviewFilter: "alerts",
+    reviewFilter: "all",
     showBeforeOnly: false,
     sideBySide: true,
     zoom: 100,
@@ -547,7 +547,7 @@
     byId("ctrl-blacks").value = String(bl);
     byId("out-blacks").textContent = String(bl);
     byId("ctrl-temperature").value = String(tp);
-    byId("out-temperature").textContent = String(tp);
+    byId("out-temperature").textContent = String(tp) + " relativo";
 
     const bwBtn = byId("btn-bw-toggle");
     bwBtn.setAttribute("aria-pressed", state.bw ? "true" : "false");
@@ -778,12 +778,7 @@
       b.textContent = "Fora da gravação";
       container.appendChild(b);
     }
-    pendingAlerts(photo).forEach(function (al) {
-      const b = document.createElement("span");
-      b.className = "badge badge-alert";
-      b.textContent = al;
-      container.appendChild(b);
-    });
+
   }
 
   async function refreshViewerImages() {
@@ -908,10 +903,9 @@
 
   function groupCountsText(group) {
     const photos = group.member_ids.length;
-    const alerts = groupPendingCount(group);
     const own = (group.exception_ids || []).length;
     const parts = [formatCount(photos) + (photos === 1 ? " foto" : " fotos")];
-    parts.push(alerts ? formatCount(alerts) + (alerts === 1 ? " aviso" : " avisos") : "sem avisos");
+
     if (own) parts.push(formatCount(own) + " com ajuste só dela");
     return parts.join(" · ");
   }
@@ -1322,9 +1316,7 @@
     if (photo.is_reference) {
       marks.push(["film-mark film-mark-ref", "★", "Foto de referência do grupo"]);
     }
-    if (pendingAlerts(photo).length) {
-      marks.push(["film-mark film-mark-alert", "!", "Tem aviso para conferir"]);
-    }
+
     if (photo.is_exception) {
       marks.push(["film-mark film-mark-single", "✎", "Tem ajuste só dela"]);
     }
@@ -1349,8 +1341,7 @@
     node.setAttribute("aria-selected", current ? "true" : "false");
     const words = marks.map(function (m) { return m[2].toLowerCase(); });
     node.setAttribute("aria-label", [photo.filename].concat(words).join(", "));
-    const alerts = pendingAlerts(photo);
-    node.title = photo.filename + (alerts.length ? " — " + alerts.join(" · ") : "");
+    node.title = photo.filename;
     node.style.left = (index * STRIP_SLOT) + "px";
     if (photo.readable) {
       const img = document.createElement("img");
@@ -1980,7 +1971,7 @@
   const OV_WIDTH_START = 1280;
   const OV_HEIGHT_START = 560;
   const OV_ROW_MARGIN = 2;
-  const OV_FILTERS = ["todas", "atencao", "fora"];
+  const OV_FILTERS = ["todas", "falhas", "fora"];
   const OV_NEXT_BUTTONS = ["btn-ov-attention", "btn-ov-export"];
   const ov = {
     view: "grade",
@@ -2429,8 +2420,8 @@
       button.textContent = "Tentando ler…";
     } else if (count) {
       button.textContent = count === 1
-        ? "Tentar ler de novo a foto que falhou"
-        : "Tentar ler de novo as " + formatCount(count) + " fotos que falharam";
+        ? "Tentar novamente"
+        : "Tentar novamente (" + formatCount(count) + ")";
     }
   }
 
@@ -2453,7 +2444,6 @@
   /* ---- summary in words and the next step ---- */
   function ovSummaryText(r) {
     const total = Number(r.total) || 0;
-    const attention = Number(r.precisam_atencao) || 0;
     const out = leftOutCount();
     if (!total) return "Este ensaio não tem fotos.";
     const unread = Math.min(total, Number(r.falhas_leitura) || 0);
@@ -2465,10 +2455,7 @@
     }
     const edited = total - unread;
     return "O programa editou " + (edited === 1 ? "1 foto." : formatCount(edited) + " fotos.")
-      + " " + (attention === 0
-        ? "Nenhuma tem aviso."
-        : attention === 1 ? "1 tem aviso para você olhar, se quiser."
-          : formatCount(attention) + " têm aviso para você olhar, se quiser.")
+
       + " " + (out === 0
         ? "Nenhuma fica fora da gravação."
         : out === 1 ? "1 fica fora da gravação."
@@ -2490,7 +2477,7 @@
     const attention = r ? Number(r.precisam_atencao) || 0 : 0;
     const toRecord = r ? toRecordCount() : 0;
     const attentionLabel = attention === 1
-      ? "Ver a foto com aviso" : "Ver as " + formatCount(attention) + " com aviso";
+      ? "Falhas de leitura (1)" : "Falhas de leitura (" + formatCount(attention) + ")";
     const guide = r && toRecord > 0
       ? "O caminho: olhe as fotos, corrija o que quiser (dois cliques abrem uma foto) e grave. "
         + "Para deixar uma foto de fora, marque-a e use X."
@@ -2522,7 +2509,7 @@
     const total = Number(from.total) || 0;
     return {
       todas: total,
-      atencao: attentionCount(ov.group),
+      falhas: attentionCount(ov.group),
       fora: leftOutCount(ov.group),
     };
   }
@@ -2560,6 +2547,7 @@
       const button = byId("ov-filter-" + name);
       button.classList.toggle("active", ov.filter === name);
       button.setAttribute("aria-pressed", ov.filter === name ? "true" : "false");
+      if (name === "falhas") button.classList.toggle("hidden", !counts || !counts.falhas);
     });
     renderOvGroups();
     byId("ov-count").textContent = ov.loaded ? countWords(ov.total, "foto", "fotos") : "";
@@ -2613,9 +2601,7 @@
     if (item.referencia) {
       marks.push(["film-mark film-mark-ref", "★", "Foto de referência do grupo"]);
     }
-    if (item.avisos_pendentes && item.avisos_pendentes.length) {
-      marks.push(["film-mark film-mark-alert", "!", "Tem aviso para conferir"]);
-    }
+
     if (item.excecao) {
       marks.push(["film-mark film-mark-single", "✎", "Tem ajuste só dela"]);
     }
@@ -2642,9 +2628,8 @@
     const words = plan.marks.map(function (m) { return m[2].toLowerCase(); });
     node.setAttribute("aria-label", [item.nome, ovGroupName(item)].concat(words)
       .filter(Boolean).join(", "));
-    const alerts = item.avisos_pendentes || [];
     const where = ovGroupName(item) + (item.grupo_rotulo ? " · " + item.grupo_rotulo : "");
-    node.title = [item.nome, where, alerts.join(" · ")].filter(Boolean).join(" — ");
+    node.title = [item.nome, where].filter(Boolean).join(" — ");
     node.style.left = plan.left + "px";
     node.style.top = plan.top + "px";
     node.style.width = ov.size + "px";
@@ -3043,7 +3028,7 @@
     byId("btn-view-photo").addEventListener("click", ovOpenCurrent);
     byId("btn-bench-grid").addEventListener("click", function () { ovSetView("grade"); });
     byId("btn-ov-attention").addEventListener("click", function () {
-      ovSetFilter("atencao", null);
+      ovSetFilter("falhas", null);
     });
     byId("btn-ov-stacks").addEventListener("click", function () { setStep(3); });
     byId("btn-stacks-back").addEventListener("click", function () {
@@ -3073,826 +3058,57 @@
   })();
   /* OVERVIEW-UI-END */
 
-  /* ALERTS-UI-BEGIN: avisos que dizem o que fazer (F24) */
+  /* F35-BEGIN: operational reading failures only. */
   const READ_FAILURE = "Falha de leitura";
-  const ALERTS_UNREAD = "O programa não conseguiu buscar a explicação deste aviso.";
-  const ALERTS_HOLD = "Confirme ou cancele a correção do aviso antes de seguir.";
-  const ALERT_HELP = [
-    ["Rosto escuro", "O rosto ficou escuro na foto."],
-    ["Branco sem detalhe", "Uma parte clara da foto ficou toda branca, sem detalhe."],
-    ["Cor incerta", "As cores da foto parecem puxar para um tom só."],
-    ["Corte próximo", "Há um rosto encostado na borda da foto."],
-    ["Luz diferente da referência", "A luz é muito diferente da foto de referência do grupo."],
-    [
-      "Luz difícil de medir",
-      "O programa não conseguiu medir bem a luz do assunto nesta foto, então clareou com cuidado.",
-    ],
-    [READ_FAILURE, "O programa não conseguiu abrir o arquivo."],
-  ];
-  const RETRY_READ_LABEL = "Tentar ler de novo";
-  const alertsUi = {
-    seq: 0,
-    key: "",
-    owner: "",
-    body: null,
-    loading: false,
-    error: "",
-    ready: null,
-    preview: null,
-    busy: false,
-    retrying: false,
-    waiting: false,
-    note: "",
-    noteError: false,
-    noteUndo: false,
-    notePartial: false,
-    showDismissed: false,
-    helpOpen: false,
-    keepId: null,
-    openKey: "",
-    focus: "",
-    learned: {},
-    openCards: {},
-    groupCounts: null,
-  };
-
-  /* Only what she has not answered yet counts as an alert on the screen. */
   function pendingAlerts(photo) {
-    if (!photo) return [];
-    return Array.isArray(photo.avisos_pendentes) ? photo.avisos_pendentes : (photo.alerts || []);
+    return photo && (photo.readable === false || (photo.alerts || []).includes(READ_FAILURE))
+      ? [READ_FAILURE] : [];
   }
-
-  function dismissedAlerts(photo) {
-    return photo && Array.isArray(photo.avisos_dispensados) ? photo.avisos_dispensados : [];
-  }
-
-  function needsAttention(photo) {
-    return pendingAlerts(photo).length > 0 || photo.readable === false;
-  }
-
-  /* A photo she has just answered stays in the alert list until she opens another one. */
-  function keptInAlertFilter(photo) {
-    return photo.id === alertsUi.keepId && photo.id === state.selectedPhotoId;
-  }
-
-  /* The one count of photos asking for attention: the indicator at the top, the button and
-     the filter of the overview all read it here. With a group, only the photos of that group. */
+  function needsAttention(photo) { return pendingAlerts(photo).length > 0; }
+  function keptInAlertFilter() { return false; }
   function attentionCount(groupId) {
-    if (!state.data) return 0;
-    return state.data.photos.filter(function (p) {
+    return ((state.data && state.data.photos) || []).filter(function (p) {
       return needsAttention(p) && (!groupId || p.group_id === groupId);
     }).length;
   }
-
-  /* One pass over the photos serves every group card of the same drawing. */
-  function groupPendingCount(group) {
-    if (!alertsUi.groupCounts) {
-      const counts = {};
-      ((state.data && state.data.photos) || []).forEach(function (p) {
-        if (p.group_id && pendingAlerts(p).length) {
-          counts[p.group_id] = (counts[p.group_id] || 0) + 1;
-        }
-      });
-      alertsUi.groupCounts = counts;
-      Promise.resolve().then(function () { alertsUi.groupCounts = null; });
-    }
-    return alertsUi.groupCounts[group.id] || 0;
-  }
-
-  function alertNames(photo) {
-    const names = (photo.alerts || []).slice();
-    if (photo.readable === false && names.indexOf(READ_FAILURE) < 0) names.push(READ_FAILURE);
-    return names;
-  }
-
-  function alertsPath(photoId) {
-    return "/api/sessions/" + encodeURIComponent(state.sessionId)
-      + "/photos/" + encodeURIComponent(photoId) + "/alerts";
-  }
-
-  function alertsOwner(photo) {
-    return state.sessionId + "|" + photo.id;
-  }
-
-  function alertsKey(photo) {
-    return [
-      alertsOwner(photo), photo.recipe_revision_id, photo.readable === false ? 0 : 1,
-      alertNames(photo).join("/"), dismissedAlerts(photo).join("/"),
-    ].join("|");
-  }
-
-  function alertsStep() {
-    const step = state.currentStep;
-    if ((step !== 2 && step !== 3) || !state.data || stacksMode()) return 0;
-    /* On the grid of every photo there is no open photo, so there is no card to draw. */
-    if (step === 2 && typeof ovGridActive === "function" && ovGridActive()) return 0;
-    return step;
-  }
-
-  function alertsPhoto(step) {
-    return step === 3 ? visibleStepPhoto() : currentPhoto();
-  }
-
-  function alertsPreviewActive() {
-    return Boolean(alertsUi.preview) && alertsUi.preview.seq === viewerRequestSeq;
-  }
-
-  function alertsHoldMessage() {
-    return alertsPreviewActive() ? ALERTS_HOLD : "";
-  }
-
-  function alertsDraftPending() {
-    return state.currentStep === 2 && typeof draftDirty !== "undefined" && Boolean(draftDirty);
-  }
-
-  function setAlertsNote(text, isError, withUndo, partial) {
-    alertsUi.note = text || "";
-    alertsUi.noteError = Boolean(isError);
-    alertsUi.noteUndo = Boolean(withUndo);
-    alertsUi.notePartial = Boolean(partial) && !isError;
-  }
-
+  function groupPendingCount() { return 0; }
+  function alertsHoldMessage() { return ""; }
   function renderAttention() {
     const pill = byId("attention-indicator");
-    const on = Boolean(state.data && state.sessionId);
-    pill.classList.toggle("hidden", !on);
-    if (!on) return;
-    const count = attentionCount();
-    let text = "Nenhum aviso";
-    if (count === 1) {
-      text = "1 foto com aviso";
-    } else if (count > 1) {
-      text = formatCount(count) + " fotos com aviso";
-    }
-    pill.textContent = text;
-    pill.disabled = count === 0;
-    pill.classList.toggle("calm", count === 0);
-    pill.classList.toggle("hidden", count === 0);
-    byId("btn-bulk-undo").disabled = !canUndo();
-    /* The overview shows the same number: it is drawn again with the indicator. */
-    if (typeof ovGridActive === "function" && ovGridActive() && ov.shown) renderOvHead();
+    if (pill) pill.classList.add("hidden");
   }
-
-  function canUndo() {
-    return Boolean(state.data && state.data.summary && state.data.summary.can_undo)
-      && !exportInFlight();
-  }
-
-  function hideAlertRegion() {
-    byId("alert-region-2").classList.add("hidden");
-    byId("alert-region-3").classList.add("hidden");
-  }
-
-  /* Outline of where the program saw it, only over the whole adjusted photo fitted on screen. */
-  function showAlertRegion(card) {
-    hideAlertRegion();
-    const step = alertsStep();
-    const where = card && card.regiao;
-    if (!step || !where || state.zoom !== 100 || alertsPreviewActive()) return;
-    if (state.showBeforeOnly && (step === 3 || !state.sideBySide)) return;
-    const img = byId(step === 2 ? "img-after" : "img-review");
-    const width = Number(img.offsetWidth) || 0;
-    const height = Number(img.offsetHeight) || 0;
-    if (!width || !height) return;
-    const unit = function (value) { return Math.min(Math.max(Number(value) || 0, 0), 1); };
-    const x = unit(where.x);
-    const y = unit(where.y);
-    const box = byId("alert-region-" + step);
-    box.style.left = ((Number(img.offsetLeft) || 0) + x * width).toFixed(1) + "px";
-    box.style.top = ((Number(img.offsetTop) || 0) + y * height).toFixed(1) + "px";
-    box.style.width = (Math.min(unit(where.w), 1 - x) * width).toFixed(1) + "px";
-    box.style.height = (Math.min(unit(where.h), 1 - y) * height).toFixed(1) + "px";
-    box.classList.remove("hidden");
-  }
-
-  function alertCardsFor(photo) {
-    if (alertsUi.body) {
-      alertsUi.body.avisos.forEach(function (card) {
-        if (card.explicacao) alertsUi.learned[card.aviso] = card.explicacao;
-      });
-      return alertsUi.body.avisos;
-    }
-    const gone = dismissedAlerts(photo);
-    return alertNames(photo).map(function (name) {
-      return {
-        aviso: name,
-        titulo: name,
-        estado: gone.indexOf(name) >= 0 ? "dispensado" : "pendente",
-        bare: true,
-      };
-    });
-  }
-
-  function loadedAlertCard(aviso) {
-    const list = alertsUi.body ? alertsUi.body.avisos : [];
-    return list.find(function (card) { return card.aviso === aviso; }) || null;
-  }
-
-  function alertButton(label, className, focusKey, focusables, handler) {
-    const button = makeEl("button", label, "btn " + className);
-    button.type = "button";
-    button.disabled = alertsUi.busy;
-    button.addEventListener("click", handler);
-    focusables[focusKey] = button;
-    return button;
-  }
-
-  function buildAlertCard(card, focusables) {
-    const previewing = alertsPreviewActive() && alertsUi.preview.aviso === card.aviso
-      && Boolean(card.correcao);
-    const node = makeEl("div", undefined, "alert-card" + (previewing ? " previewing" : ""));
-    node.setAttribute("data-alert", card.aviso);
-    node.setAttribute("role", "group");
-    node.setAttribute("aria-label", "Aviso: " + (card.titulo || card.aviso));
-    /* One short row: the name of the alert and its buttons. The words open on demand. */
-    const head = makeEl("div", undefined, "alert-head");
-    head.appendChild(makeEl("strong", card.titulo || card.aviso, "alert-title"));
-    node.appendChild(head);
-    if (card.bare) {
-      if (alertsUi.loading) {
-        node.appendChild(makeEl("p", "Buscando a explicação…", "helper-text"));
-      }
-      return node;
-    }
-    const more = makeEl("details", undefined, "alert-more");
-    more.open = Boolean(alertsUi.openCards[card.aviso]);
-    more.appendChild(makeEl("summary", "O que é e o que fazer"));
-    more.addEventListener("toggle", function () {
-      alertsUi.openCards[card.aviso] = Boolean(more.open);
-    });
-    if (card.explicacao) more.appendChild(makeEl("p", card.explicacao, "alert-seen"));
-    const whatToDo = alertTodoText(card);
-    if (whatToDo) {
-      const todo = makeEl("p", undefined, "alert-todo");
-      todo.appendChild(makeEl("span", "O que fazer:", "alert-todo-label"));
-      todo.appendChild(makeEl("span", " " + whatToDo));
-      more.appendChild(todo);
-    }
-    if (card.regiao && !previewing) {
-      node.setAttribute("tabindex", "0");
-      node.title = "Passe o mouse neste aviso para ver onde na foto.";
-      more.appendChild(makeEl(
-        "p", "Passe o mouse neste aviso para ver onde na foto.", "helper-text alert-where"
-      ));
-      ["mouseenter", "focusin"].forEach(function (name) {
-        node.addEventListener(name, function () { showAlertRegion(card); });
-      });
-      ["mouseleave", "focusout"].forEach(function (name) {
-        node.addEventListener(name, hideAlertRegion);
-      });
-    }
-    const fix = card.correcao;
-    const actions = makeEl("div", undefined, "alert-actions");
-    if (previewing) {
-      const ready = Boolean(alertsUi.preview.ready);
-      const line = makeEl(
-        "p",
-        (ready ? "Veja na foto como fica. " : "Preparando a foto com a correção… ")
-          + (fix.texto || ""),
-        "alert-preview-text"
-      );
-      line.setAttribute("role", "status");
-      node.appendChild(line);
-      if (!fix.resolve) node.appendChild(makeEl("p", partialFixText(), "helper-text"));
-      const yes = alertButton(
-        "Usar esta correção", "btn-primary", "confirm|" + card.aviso, focusables,
-        function () { confirmAlertFix(card.aviso); }
-      );
-      yes.disabled = alertsUi.busy || !ready;
-      actions.appendChild(yes);
-      actions.appendChild(alertButton(
-        "Cancelar", "btn-secondary", "cancel|" + card.aviso, focusables,
-        function () { cancelAlertFix(card.aviso); }
-      ));
-    } else {
-      if (fix) {
-        if (!fix.resolve) more.appendChild(makeEl("p", partialFixText(), "helper-text"));
-        const go = alertButton(
-          fix.rotulo || "Corrigir", "btn-primary", "fix|" + card.aviso, focusables,
-          function () { previewAlertFix(card.aviso); }
-        );
-        go.title = "Mostra na foto como fica. Só vale depois de você confirmar.";
-        actions.appendChild(go);
-      }
-      if (card.tentar_de_novo) {
-        const again = alertButton(
-          alertsUi.retrying ? "Tentando ler…" : RETRY_READ_LABEL, "btn-primary",
-          "reread|" + card.aviso, focusables, function () { retryReadPhoto(card.aviso); }
-        );
-        again.title = "O programa tenta abrir este arquivo outra vez";
-        actions.appendChild(again);
-      }
-      if (card.pode_dispensar) {
-        const fine = alertButton(
-          "Está bom assim", "btn-secondary", "dismiss|" + card.aviso, focusables,
-          function () { sendAlertChoice("dismiss", card.aviso); }
-        );
-        fine.title = "A foto fica como está e este aviso deixa de aparecer nela";
-        actions.appendChild(fine);
-      }
-    }
-    if (actions.children.length) (previewing ? node : head).appendChild(actions);
-    node.appendChild(more);
-    return node;
-  }
-
-  /* Alerts the program can fix with one click. Without the fix on offer, the words that
-     send her to that click are left out: only what she can really do is said. */
-  const ALERT_ONE_CLICK = [
-    "Rosto escuro", "Branco sem detalhe", "Cor incerta", "Luz diferente da referência",
-  ];
-
-  function alertTodoText(card) {
-    const text = String(card.o_que_fazer || "");
-    if (card.correcao || ALERT_ONE_CLICK.indexOf(card.aviso) < 0 || !text) return text;
-    const kept = text.split(/(?<=[.!?])\s+/).filter(function (sentence) {
-      return /^Se /.test(sentence);
-    });
-    return ["Nesta foto o programa não tem uma correção segura de um clique: ajuste à mão em "
-      + "Luz e Cor."]
-      .concat(kept.length ? kept : ["Se a foto está boa, clique em \"Está bom assim\"."])
-      .join(" ");
-  }
-
-  function partialFixText() {
-    return "Esta correção melhora a foto, mas pode não tirar o aviso por completo: "
-      + "confira o resultado.";
-  }
-
-  function buildDismissedAlerts(gone, focusables) {
-    const wrap = makeEl("details", undefined, "alerts-dismissed");
-    wrap.open = alertsUi.showDismissed;
-    wrap.appendChild(makeEl("summary", "Avisos que você dispensou (" + gone.length + ")"));
-    wrap.addEventListener("toggle", function () { alertsUi.showDismissed = Boolean(wrap.open); });
-    gone.forEach(function (card) {
-      const row = makeEl("div", undefined, "alert-gone");
-      row.appendChild(makeEl("strong", card.titulo || card.aviso, "alert-title"));
-      if (card.explicacao) row.appendChild(makeEl("p", card.explicacao, "helper-text"));
-      const back = alertButton(
-        "Voltar a avisar", "btn-quiet", "restore|" + card.aviso, focusables,
-        function () { sendAlertChoice("restore", card.aviso); }
-      );
-      back.setAttribute("aria-label", "Voltar a avisar: " + (card.titulo || card.aviso));
-      row.appendChild(back);
-      wrap.appendChild(row);
-    });
-    return wrap;
-  }
-
-  function buildAlertsHelp() {
-    const wrap = makeEl("details", undefined, "alerts-help");
-    wrap.open = alertsUi.helpOpen;
-    wrap.appendChild(makeEl("summary", "O que significam os avisos?"));
-    wrap.addEventListener("toggle", function () { alertsUi.helpOpen = Boolean(wrap.open); });
-    const list = makeEl("ul");
-    const known = ALERT_HELP.map(function (row) { return row[0]; });
-    /* An alert this page has never heard of is listed with the words the program sent. */
-    const rows = ALERT_HELP.concat(Object.keys(alertsUi.learned).filter(function (name) {
-      return known.indexOf(name) < 0;
-    }).map(function (name) { return [name, alertsUi.learned[name]]; }));
-    rows.forEach(function (row) {
-      const item = makeEl("li");
-      item.appendChild(makeEl("strong", row[0]));
-      let line = alertsUi.learned[row[0]] || row[1];
-      if (row[0] === READ_FAILURE) line += " Essa foto não entra na gravação.";
-      item.appendChild(makeEl("span", " " + line));
-      list.appendChild(item);
-    });
-    wrap.appendChild(list);
-    wrap.appendChild(makeEl(
-      "p",
-      "Em cada aviso você escolhe: usar a correção do programa, ajustar à mão ou dizer "
-        + "que está bom assim. Nada muda sem o seu clique.",
-      "helper-text"
-    ));
-    return wrap;
-  }
-
-  function buildAlertsNote(focusables) {
-    const row = makeEl(
-      "div", undefined, "alerts-note" + (alertsUi.noteError ? " alerts-note-error" : "")
-        + (alertsUi.notePartial ? " alerts-note-partial" : "")
-    );
-    const text = makeEl("p", alertsUi.note);
-    text.setAttribute("role", alertsUi.noteError ? "alert" : "status");
-    row.appendChild(text);
-    if (alertsUi.noteUndo && canUndo()) {
-      row.appendChild(alertButton("Desfazer", "btn-quiet", "undo", focusables, function () {
-        setAlertsNote("");
-        alertsUi.focus = "first";
-        performUndo();
-      }));
-    }
-    return row;
-  }
-
-  function drawAlertsCard(step, photo) {
-    const section = byId("sec-alerts-" + step);
-    const box = byId("alerts-card-" + step);
-    const focusables = {};
-    box.innerHTML = "";
-    const cards = photo ? alertCardsFor(photo) : [];
-    const pending = cards.filter(function (card) { return card.estado !== "dispensado"; });
-    const gone = cards.filter(function (card) { return card.estado === "dispensado"; });
-    byId("alerts-title-" + step).textContent = pending.length
-      ? "Avisos desta foto (" + pending.length + ")"
-      : "Avisos desta foto";
-    section.classList.toggle("has-pending", pending.length > 0);
-    const wantOpen = pending.length > 0 || Boolean(alertsUi.note);
-    const openKey = [step, photo ? alertsOwner(photo) : "", wantOpen ? 1 : 0].join("|");
-    if (openKey !== alertsUi.openKey) {
-      alertsUi.openKey = openKey;
-      section.open = wantOpen;
-    }
-    if (!photo) {
-      box.appendChild(makeEl("p", "Nenhuma foto aberta.", "helper-text"));
-      return;
-    }
-    if (alertsUi.note) box.appendChild(buildAlertsNote(focusables));
-    if (!pending.length) {
-      box.appendChild(makeEl(
-        "p",
-        gone.length ? "Sem avisos pendentes nesta foto." : "Sem avisos nesta foto.",
-        "alerts-none"
-      ));
-    }
-    if (alertsUi.error) {
-      const failed = makeEl("div", undefined, "alerts-note alerts-note-error");
-      const words = makeEl("p", alertsUi.error);
-      words.setAttribute("role", "alert");
-      failed.appendChild(words);
-      const again = function () {
-        ++alertsUi.seq;
-        alertsUi.error = "";
-        alertsUi.focus = "";
-        loadAlerts(photo);
-        redrawAlertsCard();
-      };
-      failed.appendChild(alertButton("Tentar de novo", "btn-quiet", "retry", focusables, again));
-      box.appendChild(failed);
-    }
-    pending.forEach(function (card) { box.appendChild(buildAlertCard(card, focusables)); });
-    if (gone.length) box.appendChild(buildDismissedAlerts(gone, focusables));
-    box.appendChild(buildAlertsHelp());
-    /* Keyboard focus follows the action: "first" waits for the first button of the card. */
-    const first = alertsUi.focus === "first";
-    const wanted = first
-      ? focusables[Object.keys(focusables).filter(function (k) { return k !== "retry"; })[0]]
-      : focusables[alertsUi.focus];
-    if (!first || wanted) alertsUi.focus = "";
-    if (wanted && !wanted.disabled) wanted.focus();
-  }
-
-  function redrawAlertsCard() {
-    const step = alertsStep();
-    if (step) drawAlertsCard(step, alertsPhoto(step));
-  }
-
-  async function loadAlerts(photo) {
-    const seq = alertsUi.seq;
-    alertsUi.loading = true;
-    try {
-      const body = await requestServer(alertsPath(photo.id), "GET");
-      if (seq !== alertsUi.seq) return;
-      if (!body || !Array.isArray(body.avisos)) throw new Error(ALERTS_UNREAD);
-      alertsUi.body = body;
-    } catch (err) {
-      if (seq !== alertsUi.seq) return;
-      alertsUi.error = (err && err.message) || ALERTS_UNREAD;
-    }
-    alertsUi.loading = false;
-    redrawAlertsCard();
-  }
-
-  /* Called by every drawing of steps 2 and 3: the card always follows the open photo. */
   function renderAlertsCard() {
-    const step = alertsStep();
-    if (!step) return;
-    const photo = alertsPhoto(step);
-    const key = photo ? alertsKey(photo) : "";
-    hideAlertRegion();
-    if (alertsUi.preview) {
-      /* The screen was drawn again under a fix being shown: bring the saved photo back. */
-      const shown = alertsPreviewActive();
-      const seqNow = viewerRequestSeq;
-      alertsUi.preview = null;
-      if (shown) {
-        Promise.resolve().then(function () {
-          if (seqNow === viewerRequestSeq) refreshViewerImages();
-        });
-      }
-    }
-    if (alertsUi.keepId && state.selectedPhotoId !== alertsUi.keepId) alertsUi.keepId = null;
-    if (key !== alertsUi.key) {
-      const owner = photo ? alertsOwner(photo) : "";
-      if (owner !== alertsUi.owner) {
-        setAlertsNote("");
-        alertsUi.openCards = {};
-        alertsUi.showDismissed = false;
-        alertsUi.focus = "";
-      }
-      const ready = alertsUi.ready;
-      alertsUi.ready = null;
-      alertsUi.key = key;
-      alertsUi.owner = owner;
-      alertsUi.body = null;
-      alertsUi.error = "";
-      alertsUi.loading = false;
-      ++alertsUi.seq;
-      if (photo && ready && ready.key === key) {
-        alertsUi.body = ready.body;
-      } else if (photo && alertNames(photo).length) {
-        loadAlerts(photo);
-      }
-    }
-    drawAlertsCard(step, photo);
-  }
-
-  function keepAnsweredPhoto(photoId) {
-    if (state.currentStep === 3 && state.reviewFilter === "alerts") alertsUi.keepId = photoId;
-  }
-
-  function seedAlerts(photo, body) {
-    if (photo && body && Array.isArray(body.avisos)) {
-      alertsUi.ready = { key: alertsKey(photo), body: body };
-    }
-  }
-
-  /* Draws again what depends on the alerts without touching what she is adjusting. */
-  function redrawAfterAlertAnswer() {
-    alertsUi.groupCounts = null;
-    renderAttention();
-    updateUndoButton();
-    if (state.currentStep === 2) {
-      renderStep2();
-    } else if (state.currentStep === 3) {
-      renderStep3();
-    }
-  }
-
-  function mergeAlertAnswer(photoId, resp, here) {
-    if (!resp.photo && resp.state) {
-      const fresh = (resp.state.photos || []).find(function (p) { return p.id === photoId; });
-      if (here) seedAlerts(fresh, resp.avisos);
-      ingestSessionState(resp.state);
-      return;
-    }
-    const target = photosMap()[photoId];
-    if (target && resp.photo) Object.assign(target, resp.photo);
-    if (resp.summary) state.data.summary = resp.summary;
-    if (here) seedAlerts(target, resp.avisos);
-    redrawAfterAlertAnswer();
-  }
-
-  /* An adjustment still on its way is saved first, so the alert is answered on what she
-     sees. Answers false when she moved to another photo meanwhile. */
-  async function alertsSettleSaves() {
-    if (alertsUi.waiting) return false;
-    if (typeof autosaveFlush !== "function" || typeof autosaveIdle !== "function") return true;
-    const owner = alertsUi.owner;
-    alertsUi.waiting = true;
-    try {
-      autosaveFlush();
-      await autosaveIdle();
-    } finally {
-      alertsUi.waiting = false;
-    }
-    return owner === alertsUi.owner;
-  }
-
-  async function previewAlertFix(aviso) {
-    if (alertsUi.busy || !(await alertsSettleSaves())) return;
-    const step = alertsStep();
-    const photo = step ? alertsPhoto(step) : null;
-    const card = loadedAlertCard(aviso);
-    if (!photo || !card || !card.correcao || alertsUi.busy) return;
-    if (alertsDraftPending()) {
-      setAlertsNote(
-        "Termine antes o giro que você está fazendo nesta foto: salve o giro ou volte ao "
-          + "quadro inteiro. Depois use a correção.",
-        true
-      );
-      redrawAlertsCard();
-      return;
-    }
-    if (state.showBeforeOnly) {
-      state.showBeforeOnly = false;
-      updateCompareLayout();
-    }
-    hideAlertRegion();
-    const seq = ++viewerRequestSeq;
-    proposalReady = false;
-    alertsUi.preview = { aviso: aviso, seq: seq, ready: false };
-    setAlertsNote("");
-    alertsUi.focus = "cancel|" + aviso;
-    updateDecisionButtons();
-    redrawAlertsCard();
-    try {
-      const blob = await fetchDraftImageBlob(photo.id, card.correcao.controles);
-      const slot = step === 2 ? ["after", "img-after"] : ["review", "img-review"];
-      const shown = await decodeImage(slot[0], slot[1], blob, seq);
-      if (!shown || !alertsPreviewActive()) return;
-      applyTransformToImages();
-      alertsUi.preview.ready = true;
-      alertsUi.focus = "confirm|" + aviso;
-    } catch (_err) {
-      if (seq !== viewerRequestSeq) return;
-      alertsUi.preview = null;
-      setAlertsNote("O programa não conseguiu mostrar como fica a correção. Tente de novo.", true);
-      refreshViewerImages();
-    }
-    redrawAlertsCard();
-  }
-
-  function cancelAlertFix(aviso) {
-    alertsUi.preview = null;
-    alertsUi.focus = "fix|" + aviso;
-    if (byId("status-banner").textContent === ALERTS_HOLD) showBanner("");
-    refreshViewerImages();
-    redrawAlertsCard();
-  }
-
-  function dropAlertPreview() {
-    if (!alertsUi.preview) return;
-    alertsUi.preview = null;
-    redrawAlertsCard();
-  }
-
-  /* The only way a suggested fix is saved: the route of the alert, after her explicit yes. */
-  async function confirmAlertFix(aviso) {
-    const step = alertsStep();
-    const photo = step ? alertsPhoto(step) : null;
-    if (!photo || !alertsPreviewActive() || alertsUi.preview.aviso !== aviso) {
-      dropAlertPreview();
-      return;
-    }
-    if (alertsUi.busy || !alertsUi.preview.ready) return;
-    const key = alertsUi.key;
-    const sessionId = state.sessionId;
-    alertsUi.busy = true;
-    redrawAlertsCard();
-    let resp = null;
-    let failure = "";
-    let refused = false;
-    try {
-      resp = await requestServer(alertsPath(photo.id) + "/fix", "POST", {
-        aviso: aviso, recipe_revision_id: photo.recipe_revision_id,
+    [2, 3].forEach(function (step) {
+      const section = byId("sec-alerts-" + step);
+      const box = byId("alerts-card-" + step);
+      if (!section || !box) return;
+      const photo = step === 3 ? visibleStepPhoto() : currentPhoto();
+      const failed = photo && needsAttention(photo);
+      section.classList.toggle("hidden", !failed);
+      box.innerHTML = "";
+      if (!failed) return;
+      section.open = true;
+      byId("alerts-title-" + step).textContent = "Falha de leitura";
+      box.appendChild(makeEl("p", "O programa não conseguiu abrir este arquivo."));
+      const button = makeEl("button", "Tentar novamente", "btn btn-secondary");
+      button.type = "button";
+      button.addEventListener("click", async function () {
+        button.disabled = true;
+        const sid = state.sessionId;
+        try {
+          const result = await requestServer("/api/sessions/" + encodeURIComponent(sid)
+            + "/photos/" + encodeURIComponent(photo.id) + "/retry-read", "POST", {});
+          if (sid !== state.sessionId) return;
+          if (result.state) ingestSessionState(result.state);
+          else box.appendChild(makeEl("p", result.texto || "Não foi possível ler o arquivo."));
+        } catch (err) {
+          if (sid === state.sessionId) box.appendChild(makeEl("p", err.message));
+        } finally { button.disabled = false; }
       });
-    } catch (err) {
-      failure = (err && err.message) || "Não foi possível concluir esta ação.";
-      refused = Boolean(err) && err.status === 400;
-    }
-    alertsUi.busy = false;
-    if (sessionId !== state.sessionId) return;
-    const here = key === alertsUi.key;
-    if (!resp) {
-      if (here) {
-        alertsUi.preview = null;
-        setAlertsNote(failure, true);
-        alertsUi.focus = "fix|" + aviso;
-        if (byId("status-banner").textContent === ALERTS_HOLD) showBanner("");
-        refreshViewerImages();
-        if (refused && !ORIGIN_GONE.test(failure)) {
-          /* The program no longer offers this fix as it was shown: read what it offers now. */
-          ++alertsUi.seq;
-          loadAlerts(photo);
-        }
-      }
-      redrawAlertsCard();
-      return;
-    }
-    if (here) {
-      alertsUi.preview = null;
-      /* resolveu: false = it helped, but the alert stays on the card for her to decide. */
-      setAlertsNote(
-        resp.texto || "Correção aplicada nesta foto.", false, true, resp.resolveu === false
-      );
-      alertsUi.focus = "undo";
-      keepAnsweredPhoto(photo.id);
-      showBanner("");
-    }
-    if (here && resp.state) {
-      const fresh = (resp.state.photos || []).find(function (p) { return p.id === photo.id; });
-      seedAlerts(fresh, resp.avisos);
-      ingestSessionState(resp.state);
-      return;
-    }
-    if (!resp.photo && resp.state) {
-      /* She already opened another photo: bring only what changed in the corrected one. */
-      resp.photo = (resp.state.photos || []).find(function (p) { return p.id === photo.id; });
-      resp.summary = resp.state.summary;
-    }
-    const short = { photo: resp.photo, summary: resp.summary, avisos: resp.avisos };
-    mergeAlertAnswer(photo.id, short, here);
-    if (here) refreshViewerImages();
+      box.appendChild(button);
+    });
   }
-
-  /* "Está bom assim" and "Voltar a avisar": light answers that never touch her adjustments. */
-  async function sendAlertChoice(action, aviso) {
-    if (alertsUi.busy || !(await alertsSettleSaves())) return;
-    const step = alertsStep();
-    const photo = step ? alertsPhoto(step) : null;
-    if (!photo || alertsUi.busy) return;
-    const key = alertsUi.key;
-    const sessionId = state.sessionId;
-    alertsUi.busy = true;
-    redrawAlertsCard();
-    let resp = null;
-    let failure = "";
-    try {
-      resp = await requestServer(alertsPath(photo.id) + "/" + action, "POST", {
-        aviso: aviso, resposta: "curta",
-      });
-    } catch (err) {
-      failure = (err && err.message) || "Não foi possível concluir esta ação.";
-    }
-    alertsUi.busy = false;
-    if (sessionId !== state.sessionId) return;
-    const here = key === alertsUi.key;
-    if (!resp) {
-      if (here) {
-        setAlertsNote(failure, true);
-        alertsUi.focus = action + "|" + aviso;
-      }
-      redrawAlertsCard();
-      return;
-    }
-    const unapproved = false;
-    if (here) {
-      const done = action === "dismiss";
-      let words = resp.texto
-        || (done ? "Aviso dispensado nesta foto." : "O aviso voltou para esta foto.");
-      setAlertsNote(words, false, done || unapproved);
-      alertsUi.focus = done ? "undo" : "dismiss|" + aviso;
-      keepAnsweredPhoto(photo.id);
-      showBanner("");
-    }
-    mergeAlertAnswer(photo.id, resp, here);
-  }
-
-  /* "Tentar ler de novo" on the card of a photo that could not be opened. */
-  async function retryReadPhoto(aviso) {
-    const step = alertsStep();
-    const photo = step ? alertsPhoto(step) : null;
-    if (!photo || alertsUi.busy) return;
-    const key = alertsUi.key;
-    const sessionId = state.sessionId;
-    alertsUi.busy = true;
-    alertsUi.retrying = true;
-    redrawAlertsCard();
-    let resp = null;
-    let failure = "";
-    try {
-      resp = await requestServer(
-        "/api/sessions/" + encodeURIComponent(sessionId)
-        + "/photos/" + encodeURIComponent(photo.id) + "/retry-read",
-        "POST", {}
-      );
-    } catch (err) {
-      failure = (err && err.message) || "Não foi possível concluir esta ação.";
-    }
-    alertsUi.busy = false;
-    alertsUi.retrying = false;
-    if (sessionId !== state.sessionId) return;
-    if (key === alertsUi.key) {
-      setAlertsNote(
-        resp ? resp.texto || "O programa tentou ler a foto de novo." : failure,
-        !resp, false, Boolean(resp) && !Number(resp.lidas)
-      );
-      alertsUi.focus = "reread|" + aviso;
-      if (resp) keepAnsweredPhoto(photo.id);
-    }
-    if (resp && resp.state) {
-      ingestSessionState(resp.state);
-      return;
-    }
-    redrawAlertsCard();
-  }
-
-  byId("attention-indicator").addEventListener("click", function () {
-    if (!state.data || !state.sessionId) return;
-    if (ovGridActive()) {
-      /* On the grid of every photo she stays there: only the ones asking for attention show. */
-      ovSetFilter("atencao", null);
-      return;
-    }
-    if (state.reviewFilter === "stacks") leaveStacks();
-    ov.view = "grade";
-    setStep(2);
-    ovSetFilter("atencao", null);
-  });
-  [
-    "ctrl-exposure", "ctrl-highlights", "ctrl-shadows", "ctrl-whites", "ctrl-blacks",
-    "ctrl-temperature",
-  ].forEach(function (id) { byId(id).addEventListener("input", dropAlertPreview); });
-  ["btn-bw-toggle", "btn-reset-controls"].forEach(function (id) {
-    byId(id).addEventListener("click", dropAlertPreview);
-  });
-  byId("zoom-range").addEventListener("input", hideAlertRegion);
-  window.addEventListener("resize", hideAlertRegion);
-  window.addEventListener("keydown", hideAlertRegion);
-  renderAttention();
-  /* ALERTS-UI-END */
+  /* F35-END */
 
   async function performUndo() {
     autosaveFlush();
@@ -5786,7 +5002,7 @@
     stacksUi.pollErrors = 0;
     closeStacksCompare();
     revokeStacksThumbs();
-    if (state.reviewFilter === "stacks") state.reviewFilter = "alerts";
+    if (state.reviewFilter === "stacks") state.reviewFilter = "all";
   }
 
   function leaveStacks() {
@@ -6510,6 +5726,92 @@
   });
   /* NATIVE-HELPERS-END */
 
+  /* F32-BEGIN */
+  let f32View = null;
+  let f32Marked = new Set();
+  function f32Show(view) {
+    f32View = view;
+    byId("folder-form").classList.add("hidden");
+    byId("selection-panel").classList.remove("hidden");
+    byId("selection-count").textContent = view.total + " fotos escolhidas";
+    const grid = byId("selection-grid");
+    grid.replaceChildren();
+    for (const item of view.itens) {
+      const label = document.createElement("label");
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.checked = f32Marked.has(item.id);
+      check.addEventListener("change", function () {
+        if (check.checked) f32Marked.add(item.id); else f32Marked.delete(item.id);
+      });
+      const img = document.createElement("img");
+      img.alt = "";
+      img.loading = "lazy";
+      img.src = "/api/selection/" + view.token + "/" + item.id + "?token=" + encodeURIComponent(authKey);
+      const previewStatus = document.createElement("span");
+      previewStatus.setAttribute("role", "status");
+      img.onerror = function () {
+        img.removeAttribute("src");
+        previewStatus.textContent = item.formato === "NEF" ? "Sem prévia" : "Não foi possível ler a prévia";
+      };
+      label.append(check, img, document.createTextNode(item.nome + " · " + item.formato), previewStatus);
+      grid.appendChild(label);
+    }
+    byId("selection-prev").disabled = view.offset === 0;
+    byId("selection-next").disabled = view.offset + view.itens.length >= view.total;
+  }
+  async function f32Cancel() {
+    if (f32View) await requestServer("/api/selection/cancel", "POST", {token: f32View.token});
+    f32View = null;
+    f32Marked = new Set();
+    byId("selection-grid").replaceChildren();
+    byId("selection-panel").classList.add("hidden");
+    byId("folder-form").classList.remove("hidden");
+  }
+  async function f32Open(marked) {
+    if (!f32View) return;
+    try {
+      const payload = {token: f32View.token};
+      if (marked) payload.ids = Array.from(f32Marked);
+      const job = await requestServer("/api/selection/open", "POST", payload);
+      f32View = null;
+      f32Marked = new Set();
+      byId("selection-grid").replaceChildren();
+      byId("selection-panel").classList.add("hidden");
+      if (job && job.session_id) {
+        state.selectedGroupId = null;
+        state.selectedPhotoId = null;
+        ingestSessionState(job);
+      } else {
+        openJobStart(job, folderNameOf(byId("folder-input").value) || "Fotos escolhidas");
+      }
+    } catch (err) { showBanner(err.message); }
+  }
+  byId("selection-all").addEventListener("click", () => f32Open(false));
+  byId("selection-marked").addEventListener("click", () => f32Open(true));
+  byId("selection-cancel").addEventListener("click", () => f32Cancel().catch(err => showBanner(err.message)));
+  byId("selection-change").addEventListener("click", async function () {
+    await f32Cancel();
+    byId("btn-pick-folder").click();
+  });
+  for (const [button, delta] of [["selection-prev", -60], ["selection-next", 60]]) {
+    byId(button).addEventListener("click", async function () {
+      try {
+        const view = await requestServer("/api/selection/page", "POST", {
+          token: f32View.token, offset: f32View.offset + delta
+        });
+        f32Show(view);
+      } catch (err) { showBanner(err.message); }
+    });
+  }
+  byId("btn-pick-files").addEventListener("click", async function () {
+    try {
+      const view = await requestServer("/api/selection/files", "POST", {});
+      if (!view.cancelado) { f32Marked = new Set(); f32Show(view); }
+    } catch (err) { showBanner(err.message); }
+  });
+  /* F32-END */
+
   byId("folder-form").addEventListener("submit", async function (ev) {
     ev.preventDefault();
     const folder = byId("folder-input").value.trim();
@@ -6521,18 +5823,10 @@
     showBanner("Lendo as fotos da pasta e organizando os grupos de luz...");
     let working = false;
     try {
-      const created = await requestServer("/api/sessions", "POST", { source_dir: folder });
-      if (created && created.trabalho && !created.session_id) {
-        /* TELA-RAPIDA: the program opens the folder in the background and tells how it goes. */
-        working = true;
-        showBanner("");
-        openJobStart(created, folderNameOf(folder));
-        return;
-      }
-      state.selectedGroupId = null;
-      state.selectedPhotoId = null;
-      ingestSessionState(created);
-      showBanner("Pasta aberta com sucesso.");
+      const selection = await requestServer("/api/selection", "POST", { source_dir: folder });
+      f32Show(selection);
+      showBanner("");
+      return;
     } catch (err) {
       showBanner(err.message);
     } finally {
@@ -6752,6 +6046,16 @@
 
   byId("btn-undo").addEventListener("click", performUndo);
 
+  // F29-BEGIN: explicit keyboard reachable reset for relative temperature.
+  byId("btn-temperature-zero").addEventListener("click", function () {
+    const input = byId("ctrl-temperature");
+    if (input.value === "0") return;
+    input.value = "0";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  // F29-END
+
   [
     ["ctrl-exposure", "out-exposure", true],
     ["ctrl-highlights", "out-highlights", false],
@@ -6766,7 +6070,8 @@
     const saveKey = AUTOSAVE_KEYS[row[0]];
     function changed() {
       const val = parseFloat(input.value) || 0;
-      out.textContent = isFloat ? ((val >= 0 ? "+" : "") + val.toFixed(2)) : String(Math.round(val));
+      out.textContent = isFloat ? ((val >= 0 ? "+" : "") + val.toFixed(2))
+        : String(Math.round(val)) + (row[0] === "ctrl-temperature" ? " relativo" : "");
       autosaveTouch(saveKey);
       scheduleDraftPreview();
     }
@@ -6835,6 +6140,115 @@
     }
   });
 
+  /* F36-BEGIN: one server request covers the entire persisted session */
+  let allCancelled = false;
+  byId("all-options").addEventListener("toggle", async function () {
+    if (!byId("all-options").open) return;
+    const photo = currentPhoto();
+    const count = state.data && state.data.photos ? state.data.photos.length : 0;
+    const scope = state.data && state.data.summary && state.data.summary.source_scope;
+    byId("all-label").textContent = scope && scope.modo === "arquivos"
+      ? "Todas as " + count + " fotos abertas" : "Aplicar a todas (" + count + ")";
+    const values = Object.assign({}, readSliders());
+    if (photo && photo.controls) {
+      values.denoise = photo.controls.denoise || 0;
+      values.sharpen = photo.controls.sharpen || 0;
+    }
+    const names = { exposure_ev: "Exposição", shadows: "Sombras", highlights: "Realces",
+      whites: "Brancos", blacks: "Pretos", temperature: "Calor", bw: "Preto e branco",
+      denoise: "Redução de ruído", sharpen: "Nitidez" };
+    const fields = byId("all-fields");
+    fields.textContent = "";
+    Object.keys(values).forEach(function (key) {
+      const label = document.createElement("label");
+      const input = document.createElement("input");
+      input.type = "checkbox"; input.dataset.field = key;
+      input.checked = Boolean(values[key]); input.dataset.value = JSON.stringify(values[key]);
+      const formatted = key === "bw" ? (values[key] ? "Ligado" : "Desligado")
+        : key === "exposure_ev" ? formatExposure(values[key])
+        : Math.round(Number(values[key]) * 100) + "%";
+      label.appendChild(input);
+      label.appendChild(document.createTextNode(names[key] + ": " + formatted));
+      fields.appendChild(label);
+    });
+    try {
+      const models = await requestServer(presetUrl(), "GET");
+      const select = byId("all-preset");
+      select.textContent = "";
+      const empty = document.createElement("option"); empty.value = "";
+      empty.textContent = "Ajustes marcados"; select.appendChild(empty);
+      (models.modelos || []).forEach(function (model) {
+        const option = document.createElement("option"); option.value = model.id;
+        option.textContent = model.nome; select.appendChild(option);
+      });
+    } catch (err) { showBanner(err.message); }
+  });
+  byId("btn-all-cancel").addEventListener("click", function () {
+    allCancelled = true;
+    byId("all-options").open = false;
+    closeGroupModal();
+  });
+  byId("btn-all-preview").addEventListener("click", async function () {
+    if (!currentPhoto() || applyUi.busy) return;
+    allCancelled = false; applyUi.busy = true;
+    byId("all-status").textContent = "Calculando todas as fotos… Você pode cancelar.";
+    autosaveFlush();
+    try {
+      await autosaveIdle();
+      if (allCancelled) return;
+      const current = Object.assign({}, readSliders(), currentPhoto().controls || {});
+      Object.assign(current, readSliders());
+      const controls = {};
+      byId("all-fields").querySelectorAll("input").forEach(function (input) {
+        if (input.checked) controls[input.dataset.field] = current[input.dataset.field];
+      });
+      const body = { controls: controls, reference_source_id: currentPhoto().id,
+        modo: Object.prototype.hasOwnProperty.call(controls, "exposure_ev") ? applyUi.mode : "copiar",
+        incluir_excecoes: byId("all-exceptions").checked,
+        incluir_fora: byId("all-outside").checked,
+        preset_id: byId("all-preset").value || null,
+        intensidade: Number(byId("all-intensity").value) };
+      const reach = await requestServer(ovBase() + "/all/preview-apply", "POST", body);
+      if (allCancelled) return;
+      const examples = byId("all-examples");
+      examples.textContent = "";
+      for (const example of (reach.exemplos || [])) {
+        if (allCancelled) return;
+        const blob = await requestDraftBlob(example.source_id, example.controles);
+        if (!blob || blob === DRAFT_REPLACED) continue;
+        const figure = document.createElement("figure");
+        const image = document.createElement("img");
+        const url = URL.createObjectURL(blob);
+        image.onload = function () { URL.revokeObjectURL(url); };
+        image.src = url; image.alt = examples.children.length ? "Exemplo de outra luz" : "Exemplo típico";
+        image.style.maxWidth = "160px"; image.style.maxHeight = "120px";
+        const caption = document.createElement("figcaption"); caption.textContent = image.alt;
+        figure.appendChild(image); figure.appendChild(caption); examples.appendChild(figure);
+      }
+      if (allCancelled) return;
+      const text = "Ilegíveis: " + reach.ignoradas + "; deixadas de fora: " + reach.fora
+        + "; ajustes próprios preservados: " + reach.excecoes_preservadas
+        + "; sem mudança: " + reach.sem_mudanca + "; a alterar: " + reach.vao_mudar
+        + ".\nAs versões já gravadas podem ficar desatualizadas. Use Desfazer para voltar.";
+      openConfirmModal(byId("all-label").textContent, text, async function () {
+        if (allCancelled) return;
+        let result;
+        try {
+          result = await requestServer(ovBase() + "/all/apply", "POST", { plano: reach.plano });
+        } catch (err) {
+          showBanner("A sessão pode ter mudado. Gere uma nova prévia. " + err.message);
+          return;
+        }
+        ingestSessionState(result.state);
+        renderAll();
+        byId("all-options").open = false;
+        showBanner(result.texto + " As versões já gravadas podem estar desatualizadas.");
+      });
+    } catch (err) { showBanner(err.message); }
+    finally { applyUi.busy = false; byId("all-status").textContent = ""; }
+  });
+  /* F36-END */
+
   /* F21-UI-BEGIN: aplicar ao grupo, ajustando cada foto pela referência */
   setApplyMode("adaptar");
   const APPLY_BUTTON_TEXT = "Aplicar a este grupo";
@@ -6846,7 +6260,6 @@
   }
 
   function hideApplyLimitLink() {
-    byId("apply-limit-link").classList.add("hidden");
   }
 
   function formatExposure(value) {
@@ -6862,11 +6275,8 @@
       line.classList.add("hidden");
       return;
     }
-    let text = "Esta foto foi ajustada pela referência (exposição "
+    const text = "Esta foto foi ajustada pela referência (exposição "
       + formatExposure(info.exposicao) + ").";
-    if (info.no_limite) {
-      text += " A luz dela é muito diferente da referência: confira.";
-    }
     line.textContent = text;
     line.classList.remove("hidden");
   }
@@ -6901,11 +6311,6 @@
   });
   byId("apply-mode-copiar").addEventListener("change", function () {
     if (byId("apply-mode-copiar").checked) applyUi.mode = "copiar";
-  });
-  byId("apply-limit-link").addEventListener("click", function () {
-    ov.view = "grade";
-    setStep(2);
-    ovSetFilter("atencao", null);
   });
 
   byId("btn-apply-group").addEventListener("click", async function () {
@@ -6990,9 +6395,6 @@
       ingestSessionState(res && res.state ? res.state : res);
       if (body.modo === "adaptar") {
         showBanner(ovMovedText(res, res.texto || "Fotos ajustadas pela referência."));
-        if (res.no_limite > 0) {
-          byId("apply-limit-link").classList.remove("hidden");
-        }
       } else {
         showBanner("Ajustes aplicados ao grupo, preservando os ajustes individuais.");
       }
@@ -7023,6 +6425,7 @@
   }
 
   function openConfirmModal(title, text, action, confirmLabel) {
+    if (!byId("all-options").open) byId("all-examples").textContent = "";
     modalAction = action;
     byId("btn-modal-confirm").textContent = confirmLabel || "Confirmar aplicação";
     byId("modal-title").textContent = title;

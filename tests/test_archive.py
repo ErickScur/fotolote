@@ -702,7 +702,7 @@ def test_export_archive_writes_a_private_exclusive_json_without_absolute_paths(t
     assert tree(source) == before
     text = path.read_text(encoding="utf8")
     doc = json.loads(text)
-    assert doc["esquema"] == "fotolote-arquivo" and doc["versao"] == 1
+    assert doc["esquema"] == "fotolote-arquivo" and doc["versao"] == 2
     assert doc["motor"] == {"nome": "fotolote-export", "versao": export.ENGINE_VERSION}
     assert len(doc["fotos"]) == 6 and len(doc["grupos"]) >= 2
     photo = doc["fotos"][0]
@@ -749,8 +749,8 @@ def test_export_archive_name_is_sanitised(tmp_path):
 def restore_with(tmp_path, document_path, folder, db="outro/banco.sqlite"):
     created = []
 
-    def create(pasta):
-        rev = session.create_session(tmp_path / db, pasta, detector=NoFaces())
+    def create(pasta, **scope):
+        rev = session.create_session(tmp_path / db, pasta, detector=NoFaces(), **scope)
         created.append(rev)
         return rev
 
@@ -771,10 +771,10 @@ def test_restore_round_trip_in_the_same_database_and_export_is_byte_identical(tm
 
     created = []
 
-    def create(folder):
+    def create(folder, **scope):
         created.append(session.load_session(rev.db_path, rev.session_id, detector=NoFaces()))
         created.pop().close()
-        new = session.create_session(rev.db_path, folder, detector=NoFaces())
+        new = session.create_session(rev.db_path, folder, detector=NoFaces(), **scope)
         created.append(new)
         return new
 
@@ -874,7 +874,8 @@ def test_restore_leaves_out_missing_and_changed_photos_and_counts_them(tmp_path)
     assert "4 de 6" in result["texto"]
     new = created[0]
     state = new.get_state()
-    assert state["summary"]["total_photos"] == 4  # the extra file is not part of the decisions
+    assert state["summary"]["total_photos"] == 6  # absent and changed sources remain pending
+    assert state["summary"]["read_failures"] == 2
     assert all(p["rel_path"] != "extra.jpg" for p in state["photos"])
     for group in state["groups"]:
         assert group["reference_source_id"] in group["member_ids"]
@@ -922,7 +923,7 @@ def refused(tmp_path, source, path):
 
 def test_restore_refuses_wrong_version_schema_and_garbage(tmp_path):
     source, _, doc = valid_document(tmp_path)
-    assert "outra versão" in refused(tmp_path, source, write_doc(tmp_path, {**doc, "versao": 2}))
+    assert "outra versão" in refused(tmp_path, source, write_doc(tmp_path, {**doc, "versao": 3}))
     refused(tmp_path, source, write_doc(tmp_path, {**doc, "versao": "1"}))
     refused(tmp_path, source, write_doc(tmp_path, {**doc, "esquema": "outro"}))
     refused(tmp_path, source, write_doc(tmp_path, [1, 2]))
@@ -984,8 +985,10 @@ def test_restore_tolerates_unknown_top_level_and_photo_fields(tmp_path):
     doc["fotos"][0]["campo_novo"] = [1]
     created = []
 
-    def create(folder):
-        rev = session.create_session(tmp_path / "b2" / "banco.sqlite", folder, detector=NoFaces())
+    def create(folder, **scope):
+        rev = session.create_session(
+            tmp_path / "b2" / "banco.sqlite", folder, detector=NoFaces(), **scope
+        )
         created.append(rev)
         return rev
 
@@ -1047,10 +1050,10 @@ def test_restore_cancel_is_honest_once_the_session_is_being_created(tmp_path):
     entered, release = threading.Event(), threading.Event()
     created = []
 
-    def slow_create(folder):
+    def slow_create(folder, **scope):
         entered.set()
         assert release.wait(20)
-        new = session.create_session(rev.db_path, folder, detector=NoFaces())
+        new = session.create_session(rev.db_path, folder, detector=NoFaces(), **scope)
         created.append(new)
         return new
 
@@ -1113,7 +1116,7 @@ def test_archive_keeps_the_dismissed_alerts_and_restore_brings_them_back(tmp_pat
     by_sha = {p["sha256"]: p for p in document["fotos"]}
     assert by_sha[sha]["avisos_dispensados"] == ["Cor incerta"]
     assert all(p["avisos_dispensados"] == [] for s, p in by_sha.items() if s != sha)
-    assert document["versao"] == archive.SCHEMA_VERSION == 1  # an added field, same format
+    assert document["versao"] == archive.SCHEMA_VERSION == 2  # an added field, same format
     (tmp_path / "copias").mkdir()
     path = archive.export_archive(rev, tmp_path / "copias")
     manager, done, created = restore_with(tmp_path, path, source)

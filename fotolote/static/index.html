@@ -23,7 +23,6 @@
 
     <div class="topbar-actions">
       <!-- AVISOS-INDICADOR (F24) -->
-      <button type="button" id="attention-indicator" class="attention-pill hidden" title="Olhar é opcional: as fotos com aviso também são gravadas."></button>
       <span id="timer-display" class="timer-pill" title="Tempo de trabalho ativo nesta revisão">Tempo ativo: 00:00</span>
       <button type="button" id="btn-undo" class="btn btn-secondary" disabled title="Voltar a última alteração (Ctrl+Z; no Mac, ⌘Z)">
         ↶ Desfazer
@@ -155,8 +154,9 @@
               required
             >
             <button type="button" id="btn-pick-folder" class="btn btn-secondary btn-large">
-              Escolher pasta…
+              Escolher uma pasta…
             </button>
+            <button type="button" id="btn-pick-files" class="btn btn-secondary">Escolher fotos</button>
             <button type="submit" id="btn-open-folder" class="btn btn-primary btn-large">
               Abrir pasta de fotos
             </button>
@@ -164,6 +164,21 @@
           <p id="folder-pick-note" class="helper-text pick-note hidden" role="status"></p>
         </form>
 
+        <!-- F32-BEGIN -->
+        <section id="selection-panel" class="hidden" aria-label="Fotos escolhidas">
+          <h2>Confira as fotos</h2>
+          <p id="selection-count" role="status"></p>
+          <div id="selection-grid" class="selection-grid"></div>
+          <button type="button" id="selection-prev" class="btn">Página anterior</button>
+          <button type="button" id="selection-next" class="btn">Próxima página</button>
+          <div class="selection-actions">
+            <button type="button" id="selection-all" class="btn btn-primary">Abrir todas</button>
+            <button type="button" id="selection-marked" class="btn btn-secondary">Usar marcadas</button>
+            <button type="button" id="selection-change" class="btn">Trocar pasta</button>
+            <button type="button" id="selection-cancel" class="btn">Cancelar</button>
+          </div>
+        </section>
+        <!-- F32-END -->
         <!-- TELA-RAPIDA-BEGIN: andamento da abertura da pasta -->
         <div id="open-progress" class="open-progress hidden" role="region" aria-labelledby="open-progress-title">
           <h2 id="open-progress-title">Abrindo a pasta</h2>
@@ -291,7 +306,7 @@
             <p id="ov-guide" class="ov-guide"></p>
           </div>
           <div class="ov-next" role="group" aria-label="Próximo passo">
-            <button type="button" id="btn-ov-attention" class="btn btn-secondary hidden" title="Abre, uma por uma, as fotos em que o programa viu algo para você olhar">Ver as com aviso</button>
+            <button type="button" id="btn-ov-attention" class="btn btn-secondary hidden" title="Acessar arquivos que não puderam ser lidos">Falhas de leitura</button>
             <button type="button" id="btn-ov-export" class="btn btn-secondary hidden" title="Vai para o passo de gravar todas as fotos, menos as que você deixou de fora">Ir para Gravar</button>
             <button type="button" id="btn-ov-retry-read" class="btn btn-quiet hidden" title="O programa tenta abrir de novo os arquivos que não conseguiu ler. Confira antes se a pasta das fotos está ligada."></button>
           </div>
@@ -303,7 +318,7 @@
           </div>
           <div class="ov-filters" role="group" aria-label="Quais fotos mostrar">
             <button type="button" id="ov-filter-todas" class="btn btn-quiet ov-filter active" aria-pressed="true">Todas (<span id="ov-count-todas">…</span>)</button>
-            <button type="button" id="ov-filter-atencao" class="btn btn-quiet ov-filter" aria-pressed="false" title="Fotos com aviso para você olhar ou que não puderam ser lidas">Com aviso (<span id="ov-count-atencao">…</span>)</button>
+            <button type="button" id="ov-filter-falhas" class="btn btn-quiet ov-filter" aria-pressed="false" title="Arquivos que não puderam ser lidos">Falhas de leitura (<span id="ov-count-falhas">…</span>)</button>
             <button type="button" id="ov-filter-fora" class="btn btn-quiet ov-filter" aria-pressed="false" title="Fotos que você deixou de fora: elas não serão gravadas">Fora da gravação (<span id="ov-count-fora">…</span>)</button>
             <button type="button" id="btn-ov-stacks" class="btn btn-quiet ov-filter" title="Fotos quase iguais, juntas, para você escolher a melhor">Fotos parecidas<span id="ov-count-stacks"></span></button>
             <label class="ov-group-label" for="ov-group">Grupo</label>
@@ -325,7 +340,6 @@
           <button type="button" id="btn-legend-grid" class="btn btn-quiet legend-help" aria-expanded="false" aria-controls="legend-pop" aria-label="O que significam os símbolos nas fotos" title="O que significam os símbolos nas fotos">?</button>
           <span class="filmstrip-legend" aria-hidden="true">
             <span class="film-mark film-mark-ref">★</span> referência
-            <span class="film-mark film-mark-alert">!</span> aviso
             <span class="film-mark film-mark-single">✎</span> ajuste só dela
             <span class="film-mark film-mark-out">✕</span> fora da gravação
           </span>
@@ -403,7 +417,6 @@
               <figcaption class="pane-tag pane-tag-accent">Com ajustes</figcaption>
               <div class="pan-viewport" data-pane="after">
                 <img id="img-after" alt="Foto com proposta de ajustes">
-                <div id="alert-region-2" class="alert-region hidden" aria-hidden="true"></div>
               </div>
             </figure>
             <!-- CROP-UI-BEGIN: moldura de corte sobre a foto inteira -->
@@ -431,7 +444,7 @@
           <div class="panel-scroll">
             <!-- AVISOS-INICIO (F24) -->
             <details id="sec-alerts-2" class="panel-section alerts-section">
-              <summary><span id="alerts-title-2">Avisos desta foto</span></summary>
+              <summary><span id="alerts-title-2">Falha de leitura</span></summary>
               <div id="alerts-card-2" class="section-body alerts-card"></div>
             </details>
             <!-- AVISOS-FIM -->
@@ -476,9 +489,11 @@
                     <output id="out-blacks" for="ctrl-blacks">0</output>
                   </div>
                   <div class="slider-field">
-                    <label for="ctrl-temperature" id="lbl-temperature" title="Duplo clique no nome volta este controle ao zero">Temperatura</label>
-                    <input id="ctrl-temperature" type="range" min="-100" max="100" step="1" value="0">
-                    <output id="out-temperature" for="ctrl-temperature">0</output>
+                    <label for="ctrl-temperature" id="lbl-temperature" title="Duplo clique no nome volta este controle ao zero">Temperatura (Calor)</label>
+                    <input id="ctrl-temperature" class="temperature-track" type="range" min="-100" max="100" step="1" value="0" aria-describedby="temperature-scale">
+                    <output id="out-temperature" for="ctrl-temperature">0 relativo</output>
+                    <span id="temperature-scale" class="temperature-scale" aria-hidden="true"><span>Frio · azul</span><span>Quente · amarelo</span></span>
+                    <button type="button" id="btn-temperature-zero" class="temperature-zero" aria-label="Voltar Temperatura ao zero">Voltar ao zero</button>
                   </div>
                 </div>
                 <div class="light-row">
@@ -552,13 +567,25 @@
               <button type="button" id="btn-apply-group" class="btn btn-primary" title="Leva os ajustes desta foto para as outras do grupo. Antes de valer, o programa mostra quantas fotos mudam.">
                 Aplicar a este grupo
               </button>
+              <!-- F36-BEGIN -->
+              <details id="all-options">
+                <summary id="all-label">Aplicar a todas</summary>
+                <fieldset id="all-fields"><legend>Ajustes marcados</legend></fieldset>
+                <label>Modelo <select id="all-preset"><option value="">Ajustes marcados</option></select></label>
+                <label>Intensidade <input id="all-intensity" type="number" min="0" max="1" step="0.1" value="1"></label>
+                <label><input id="all-outside" type="checkbox">Incluir deixadas de fora</label>
+                <label><input id="all-exceptions" type="checkbox">Incluir ajustes próprios</label>
+                <button type="button" id="btn-all-preview" class="btn btn-secondary">Ver prévia</button>
+                <button type="button" id="btn-all-cancel" class="btn btn-quiet">Cancelar</button>
+                <p id="all-status" role="status"></p>
+              </details>
+              <!-- F36-END -->
               <button type="button" id="btn-apply-single" class="btn btn-secondary" title="Deixa esta foto com o ajuste só dela: aplicar ao grupo não muda esta foto">
                 Só esta foto
               </button>
               <p id="single-note" class="helper-text single-note hidden" role="status"></p>
               <button type="button" id="btn-follow-group" class="btn btn-quiet hidden" title="A foto passa a receber de novo o que você aplicar ao grupo. Os ajustes que ela tem agora continuam.">Voltar a seguir o grupo</button>
             </div>
-            <button type="button" id="apply-limit-link" class="btn btn-quiet hidden">Ver essas fotos</button>
           </div>
         </aside>
       </div>
@@ -583,7 +610,6 @@
           <div id="step3-stage" class="single-stage hidden">
             <div class="pan-viewport" data-pane="review">
               <img id="img-review" alt="">
-              <div id="alert-region-3" class="alert-region hidden" aria-hidden="true"></div>
             </div>
             <span id="step3-view-tag" class="floating-tag hidden"></span>
             <div id="step3-unreadable-msg" class="unreadable-box hidden"></div>
@@ -958,7 +984,6 @@
     <div id="legend-pop" class="legend-pop hidden" role="note" aria-label="O que significam os símbolos nas fotos">
       <ul>
         <li><span class="film-mark film-mark-ref" aria-hidden="true">★</span> Foto de referência do grupo</li>
-        <li><span class="film-mark film-mark-alert" aria-hidden="true">!</span> Tem aviso para você olhar</li>
         <li><span class="film-mark film-mark-single" aria-hidden="true">✎</span> Tem ajuste só dela</li>
         <li><span class="film-mark film-mark-out" aria-hidden="true">✕</span> Fora da gravação: não será gravada</li>
       </ul>
@@ -975,7 +1000,6 @@
         <button type="button" id="btn-legend-strip" class="btn btn-quiet legend-help" aria-expanded="false" aria-controls="legend-pop" aria-label="O que significam os símbolos nas fotos" title="O que significam os símbolos nas fotos">?</button>
         <span class="filmstrip-legend" aria-hidden="true">
           <span class="film-mark film-mark-ref">★</span> referência
-          <span class="film-mark film-mark-alert">!</span> aviso
           <span class="film-mark film-mark-single">✎</span> ajuste só dela
           <span class="film-mark film-mark-out">✕</span> fora da gravação
         </span>
@@ -991,7 +1015,8 @@
   <div id="group-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
     <div class="modal-card">
       <h2 id="modal-title">Confirmar aplicação no grupo</h2>
-      <p id="modal-reach-text" class="modal-body-text"></p>
+      <!-- F36-BEGIN --><div id="all-examples"></div><!-- F36-END -->
+          <p id="modal-reach-text" class="modal-body-text"></p>
       <label id="modal-option-row" class="check-row modal-option hidden" for="modal-option">
         <input type="checkbox" id="modal-option">
         <span id="modal-option-text"></span>

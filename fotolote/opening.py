@@ -30,7 +30,9 @@ def workers():
 
 
 def read_file(path):
-    return path.read_bytes()
+    from .selection import cached_read
+
+    return cached_read(path)
 
 
 def stop_if(cancel):
@@ -69,10 +71,15 @@ def reporter(progress):
     return progress if isinstance(progress, Progress) else Progress(progress)
 
 
-def survey(source, report, cancel):
+def survey(source, report, cancel, members=None):
     """'procurando': the photo files and what their headers tell; failures by name."""
     found, errors = [], {}
-    inventory.scan(source, source, found, errors)
+    if members is None:
+        inventory.scan(source, source, found, errors)
+    else:
+        from .selection import validate_members
+
+        found = [(source / name, name) for name in validate_members(source, members)]
     described = []
     report("procurando", 0, len(found), None)
     for done, (path, name) in enumerate(found, 1):
@@ -137,7 +144,9 @@ def _read_round(source, wanted, work, report, cancel, counts):
     return results
 
 
-def gather(source, session, prefer_raw=False, work=None, *, progress=None, cancel=None):
+def gather(
+    source, session, prefer_raw=False, work=None, *, progress=None, cancel=None, members=None
+):
     """The inventory document and, per file read, what `work(bytes, item)` gave.
 
     A used file that turns out broken leaves the pair: the other file is read and used, as when
@@ -147,7 +156,7 @@ def gather(source, session, prefer_raw=False, work=None, *, progress=None, cance
         raise ValueError("Sessão ou origem inválida")
     report, work = reporter(progress), work or validate_only
     stop_if(cancel)
-    described, errors = survey(source, report, cancel)
+    described, errors = survey(source, report, cancel, members)
     done, counts = {}, [0, 0]
     while True:
         alive = [d for d in described if d["path"] not in errors]

@@ -4,7 +4,21 @@
 
 A métrica principal é o tempo ativo entre inserir o cartão e terminar uma entrega conferida. Separar tempo de trabalho, espera que impede seguir e processamento que pode continuar enquanto ela descansa. Um recurso que economiza dez segundos em 600 fotos evita 100 minutos de trabalho se não criar retrabalho equivalente. É uma simulação, não uma previsão.
 
-## Ordem recomendada (atualizada em 19/12/2026 para MVP rápido)
+## Próximas entregas propostas · 20/12/2026
+
+O MVP foi aprovado e já está em uso. A prioridade agora é reduzir o trabalho repetido e preservar o que a fotógrafa já editou. As fichas numeram o escopo. A tabela sugere a ordem de execução. [Plano dos lotes e coleta](agentic/lotes/L06.md).
+
+| Lote | Ordem e resultado utilizável | Como decidir se funcionou |
+|---|---|---|
+| L06 · Edição diária | [F35](features/F35.md) retirar avisos estéticos → [F29](features/F29.md) Calor → [F32](features/F32.md) pasta ou arquivos com prévia → [F36](features/F36.md) aplicar a todas | Abrir parte de uma pasta, aquecer e aplicar um modelo sem navegar por grupos. Conferir alcance, falhas e Desfazer. |
+| L07 · Preparar a coleta | [F38](features/F38.md) pares e permissões → [F39](features/F39.md) análise retomável nas três ferramentas | Pode vir antes de L06 se as fotos chegarem cedo. Retomar o mesmo lote sintético em outra ferramenta sem duplicar pares. |
+| L08 · Voltar ao trabalho | [F33](features/F33.md) biblioteca e salvamento → [F34](features/F34.md) cópia, recuperação e espaço | Reiniciar, continuar de onde parou, mover uma pasta e restaurar ajustes sem confundir cópia com salvamento. |
+| L09 · Qualidade e acabamento | [F31](features/F31.md) grupos mais úteis → [F30](features/F30.md) Detalhe → [F37](features/F37.md) acabamento visual e ícone | Menos correções por 100 fotos sem misturar luzes, pele natural a 100% e comandos encontrados sem ajuda. Esboçar F37 antes de mexer nas telas. |
+| L10 · Estilo | [F40](features/F40.md) mapear decisões → [F41](features/F41.md) comparar receitas às cegas | Iniciar após L07 e autorização dos dados. Só propor novo padrão com ganho em ensaios inéditos do contexto correspondente. |
+
+F35 substitui a experiência de F24 quando entregue. Falhas operacionais continuam visíveis. F30 cobre o painel global de Detalhe. Máscaras, retoque localizado e aprendizado continuam nas trilhas F14, F15 e F09. F38–F41 preparam evidência para decidir se vale treinar. Nenhum lote desta tabela foi iniciado.
+
+## Histórico da priorização do MVP em 19/12/2026
 
 | Onda | Entrega utilizável | Decisão para seguir |
 |---|---|---|
@@ -22,21 +36,21 @@ A ordem prioriza colocar o aplicativo funcionando nas mãos da fotógrafa no men
 
 **Antes de sair do computador.** Abrir pelo ícone na Área de Trabalho. Passo 1: escolher a pasta do ensaio no SSD e onde salvar (Pen Drive ou pasta para Banlek). Passo 2: ver a foto típica e as duas mais difíceis de cada grupo de luz, ajustar a referência com os controles familiares do Lightroom e clicar em "Aplicar a este grupo". Antes de iniciar, ver em português claro quantas fotos serão exportadas, quantas já estavam prontas e se há espaço livre no SSD/destino. Sem medição prévia, mostrar "calculando".
 
-**Enquanto ela descansa.** Analisar e gerar prévias das incertas, renderizar só versões aprovadas para entrega, pular etapas inaplicáveis e registrar falhas. Não abrir diálogos bloqueantes por arquivo. Ao perder o disco/pen drive de destino, pausar apenas a fila afetada com aviso simples ("Conecte o pen drive novamente para continuar"). Nunca prometer processamento com o computador desligado ou suspenso. Em F12, oferecer impedir suspensão do Windows apenas durante o trabalho e restaurar a preferência ao fim.
+**Enquanto ela descansa.** Renderizar as fotos legíveis que a fotógrafa não deixou de fora (D18), pular etapas inaplicáveis e registrar falhas. Não abrir diálogos bloqueantes por arquivo. Ao perder o disco/pen drive de destino, pausar apenas a fila afetada com aviso simples ("Conecte o pen drive novamente para continuar"). Nunca prometer processamento com o computador desligado ou suspenso. Em F12, oferecer impedir suspensão do Windows apenas durante o trabalho e restaurar a preferência ao fim.
 
 **Na volta.** Abrir diretamente as pendências. Exemplo fictício com categorias exclusivas de foto: 1.780 verificadas + 160 para revisão + 45 semelhantes ainda sem escolha + 15 falhas = 2.000. Mostrar primeiro o problema que afeta mais fotos. Oferecer corrigir uma e reaplicar às parecidas após prévia. Repetir só falhas. O número de arquivos gerados em formatos diferentes é outra contagem. Entrega pronta apenas após conferir faltas e destinos.
 
 ## Níveis de controle (UI extremamente simples por padrão)
 
-- **Simples (padrão obrigatório)** — 4 passos visíveis no topo (`1. Escolher pasta` → `2. Ajustar luzes` → `3. Revisar avisos` → `4. Exportar`), botões grandes com texto claro, vocabulário do Lightroom (*Exposição, Realces, Sombras, Brancos, Pretos, Temperatura, Preto e Branco*), Desfazer visível e zero jargão técnico. Sem painel avançado aberto.
+- **Simples (padrão obrigatório)** — três etapas visíveis no topo (`Abrir` → `Editar` → `Gravar`), botões grandes com texto claro, vocabulário do Lightroom (*Exposição, Realces, Sombras, Brancos, Pretos, Temperatura, Preto e Branco*), Desfazer visível e zero jargão técnico. Sem painel avançado aberto.
 - **Mais opções (recolhido por padrão)** — alternar original/proposta, ver fotos vizinhas, unir ou dividir grupos, bloquear ajuste de uma foto individual, escolher perfil de saída (Pen Drive limpo, Banlek ou Impressão) e preencher Copyright/Autor.
 - **Avançado (Onda 2+, opcional)** — gerenciar presets por cena (F10), limites de cache/fila (F12) e religar pasta movida para o HD (F20). Sempre oferecer "Voltar ao padrão".
 
-## Biblioteca inicial para calibrar com a fotógrafa
+## Modelos iniciais para calibrar com a fotógrafa
 
 | Modelo | Base sugerida | Recalcular por foto | Trava e revisão |
 |---|---|---|---|
-| Palco | WB da captura, redução de ruído por ISO, preservar pretos profundos | Luz no assunto e altas luzes do figurino | Não neutralizar refletores coloridos. Alertar rostos escuros |
+| Palco | WB da captura, redução de ruído por ISO, preservar pretos profundos | Luz no assunto e altas luzes do figurino | Não neutralizar refletores coloridos. Conferir sombras no assunto durante a avaliação |
 | Esporte em quadra | Textura e cor moderadas, comparar rajadas | Exposição, reflexos no vidro e nitidez do gesto | Nunca recortar raquete ou bola automaticamente. Movimento pode ser intencional |
 | Festa em contraluz | Proteger janela, curva suave, grupo por mudança de luz | Equilíbrio entre sujeito e fundo, flash isolado | Não clarear toda a sala para corrigir uma face. Revisar roupa branca e halos |
 | Entrega Pen Drive | JPEG sRGB limpo, sem marca d'água, alta qualidade, data de captura preservada | Orientação | Remover GPS e histórico. Validar escrita sem hard links em FAT32/exFAT |

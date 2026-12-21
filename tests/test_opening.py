@@ -325,17 +325,20 @@ def test_cancel_before_start_reads_nothing(tmp_path, monkeypatch):
 def test_database_is_free_while_photos_are_edited(tmp_path, monkeypatch):
     source = folder(tmp_path)
     db = tmp_path / "db" / "s.sqlite"
-    real, free = alerts.evaluate_alerts, []
+    # F35: aesthetic evaluation is retired; probe the retained per-photo tonal computation.
+    session._open_db(db).close()
+    real, free = session._photo_outcome, []
+    probe_lock = threading.Lock()
 
     def probe(*args, **kwargs):
-        if db.exists():
-            with closing(sqlite3.connect(db, timeout=0)) as conn:
-                conn.execute("BEGIN IMMEDIATE")
-                conn.rollback()
+        # Probes may run in parallel; do not let their own transactions contend.
+        with probe_lock, closing(sqlite3.connect(db, timeout=0)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.rollback()
         free.append(True)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(alerts, "evaluate_alerts", probe)
+    monkeypatch.setattr(session, "_photo_outcome", probe)
     session.create_session(db, source, detector=NoFaces()).close()
     assert len(free) == 6
 

@@ -2985,7 +2985,7 @@ def test_group_apply_routes_adapt_and_keep_copy_format(running_server):
     assert code == 200
     reach = json.loads(body)
     assert reach["modo"] == "adaptar" and reach["medida"] == "centro"
-    assert reach["no_limite"] == 1 and "tem luz muito diferente" in reach["texto"]
+    assert reach["no_limite"] == 1 and "luz da foto de referência" in reach["texto"]
     assert reach["total_in_group"] == 5
     untouched = json.loads(request(f"{base}/api/sessions/{sid}", token=tok)[2])
     assert all(p["adaptacao"] is None for p in untouched["photos"])
@@ -3654,15 +3654,15 @@ def test_overview_route_lists_filters_and_pages(l05):
     assert code == 200
     state = l05_state(server, sid)
     assert [i["id"] for i in body["itens"]] == [p["id"] for p in state["photos"]]
-    assert body["resumo"]["total"] == 11 and body["resumo"]["precisam_atencao"] == 3
-    assert body["resumo"]["prontas"] == 8 and body["resumo"]["falhas_leitura"] == 1
+    assert body["resumo"]["total"] == 11 and body["resumo"]["precisam_atencao"] == 1
+    assert body["resumo"]["prontas"] == 10 and body["resumo"]["falhas_leitura"] == 1
     assert set(body["itens"][0]) == {
         "id", "nome", "legivel", "grupo_id", "grupo_posicao", "grupo_rotulo", "referencia",
         "avisos_pendentes", "avisos_dispensados", "excecao", "aprovacao", "fora_da_gravacao",
         "pronta", "revisao", "numero_revisao", "automatica", "miniatura",
     }  # fmt: skip
-    code, attention = call(server, f"/api/sessions/{sid}/overview?filtro=atencao")
-    assert [i["nome"] for i in attention["itens"]] == ["A_02.jpg", "A_04.jpg", "QUEBRADA.jpg"]
+    code, attention = call(server, f"/api/sessions/{sid}/overview?filtro=falhas")
+    assert [i["nome"] for i in attention["itens"]] == ["QUEBRADA.jpg"]
     gid = next(p["group_id"] for p in state["photos"] if p["id"] == ids["B_00.jpg"])
     code, group = call(server, f"/api/sessions/{sid}/overview?grupo={gid}&filtro=prontas&limit=2")
     assert code == 200 and len(group["itens"]) == 2 and group["proximo_offset"] == 2
@@ -3785,20 +3785,20 @@ def test_approve_ready_route_simulates_approves_and_undoes(l05, tmp_path):
     server, sid, ids, _ = l05
     code, dry = call(server, f"/api/sessions/{sid}/approve-ready", "POST", {"simular": True})
     assert code == 200 and dry["simulado"] is True and "state" not in dry
-    assert (dry["aprovadas"], dry["com_aviso"], dry["falhas_leitura"]) == (8, 2, 1)
+    assert (dry["aprovadas"], dry["com_aviso"], dry["falhas_leitura"]) == (10, 0, 1)
     assert l05_state(server, sid)["summary"]["approved_photos"] == 0
     listed = {"source_ids": [ids["A_00.jpg"], ids["A_02.jpg"], ids["QUEBRADA.jpg"]]}
     code, some = call(server, f"/api/sessions/{sid}/approve-ready", "POST", listed)
-    assert code == 200 and some["aprovadas"] == 1 and some["com_aviso"] == 1
+    assert code == 200 and some["aprovadas"] == 2 and some["com_aviso"] == 0
     code, done = call(server, f"/api/sessions/{sid}/approve-ready", "POST", {})
-    assert code == 200 and done["aprovadas"] == 7
+    assert code == 200 and done["aprovadas"] == 8
     approved = {
         p["filename"] for p in done["state"]["photos"]
         if p["approval"] and p["approval"]["status"] == "approved"
     }  # fmt: skip
-    assert len(approved) == 8 and not approved & {"A_02.jpg", "A_04.jpg", "QUEBRADA.jpg"}
+    assert len(approved) == 10 and "QUEBRADA.jpg" not in approved
     code, back = call(server, f"/api/sessions/{sid}/undo", "POST", {})
-    assert back["summary"]["approved_photos"] == 1
+    assert back["summary"]["approved_photos"] == 2
     for payload, text in (
         ({"source_ids": "todas"}, "A lista de fotos é inválida."),
         ({"source_ids": []}, "A lista de fotos é inválida."),
@@ -3809,7 +3809,7 @@ def test_approve_ready_route_simulates_approves_and_undoes(l05, tmp_path):
         code, body = call(server, f"/api/sessions/{sid}/approve-ready", "POST", payload)
         assert_plain_error(code, body, 400, tmp_path)
         assert body["erro"] == text
-    assert l05_state(server, sid)["summary"]["approved_photos"] == 1
+    assert l05_state(server, sid)["summary"]["approved_photos"] == 2
 
 
 def test_autosave_route_short_answer_merge_conflict_and_errors(l05, tmp_path):
@@ -3873,107 +3873,17 @@ def test_autosave_route_short_answer_merge_conflict_and_errors(l05, tmp_path):
 
 def test_alert_routes_explain_fix_dismiss_and_restore(l05, tmp_path):
     server, sid, ids, _ = l05
-    pid = ids["A_02.jpg"]
-    base = f"/api/sessions/{sid}/photos/{pid}/alerts"
-    code, body = call(server, base)
-    assert code == 200 and body["pendentes"] == 1
-    (card,) = body["avisos"]
-    assert set(card) == {
-        "aviso", "titulo", "explicacao", "o_que_fazer", "pode_dispensar", "estado", "regiao",
-        "correcao",
-    }  # fmt: skip
-    assert card["aviso"] == "Rosto escuro" and card["estado"] == "pendente"
-    assert card["regiao"] == {k: L05_FACE_BOX[k] for k in ("x", "y", "w", "h")}
-    fix = card["correcao"]
-    assert set(fix) == {"rotulo", "resolve", "controles", "mudancas", "texto"}
-    # the offered controls can be shown before they are saved, through the existing draft preview
-    code, ctype, jpeg = request(
-        f"{server.base_url}/api/sessions/{sid}/preview/{pid}", "POST", server.token,
-        {"controls": fix["controles"]},
-    )  # fmt: skip
-    assert code == 200 and ctype == "image/jpeg" and jpeg[:2] == b"\xff\xd8"
-    assert l05_photo_state(server, sid, pid)["alerts"] == ["Rosto escuro"]  # nothing saved yet
-
-    code, gone = call(server, f"{base}/dismiss", "POST", {"aviso": "Rosto escuro"})
-    assert code == 200 and gone["texto"] == "Aviso dispensado nesta foto."
-    assert gone["avisos"]["avisos"][0]["estado"] == "dispensado" and "state" in gone
-    assert gone["state"]["summary"]["pending_alert_photos"] == 2
-    _, listing = call(server, f"/api/sessions/{sid}/overview?filtro=atencao")
-    assert pid not in [i["id"] for i in listing["itens"]]
-    code, again = call(server, f"{base}/dismiss", "POST", {"aviso": "Rosto escuro"})
-    assert_plain_error(code, again, 400, tmp_path)
-    code, back = call(
-        server, f"{base}/restore", "POST", {"aviso": "Rosto escuro", "resposta": "curta"}
-    )
-    assert code == 200 and back["aprovacao_retirada"] is False
-    assert set(back) == {"texto", "aprovacao_retirada", "avisos", "photo", "summary", "groups"}
-    assert back["photo"]["avisos_pendentes"] == ["Rosto escuro"]
-
-    rev = back["photo"]["recipe_revision_id"]
-    code, stale = call(
-        server, f"{base}/fix", "POST", {"aviso": "Rosto escuro", "recipe_revision_id": rev + 77}
-    )
-    assert_plain_error(code, stale, 409, tmp_path)
-    code, fixed = call(
-        server, f"{base}/fix", "POST",
-        {"aviso": "Rosto escuro", "recipe_revision_id": rev, "resposta": "curta"},
-    )  # fmt: skip
-    assert code == 200 and fixed["texto"].startswith("Rosto clareado.")
-    assert fixed["photo"]["controls"] == fix["controles"] and fixed["photo"]["alerts"] == []
-    assert fixed["avisos"]["avisos"] == [] and fixed["photo"]["is_exception"] is True
-    code, undone = call(server, f"/api/sessions/{sid}/undo", "POST", {})
-    photo = next(p for p in undone["photos"] if p["id"] == pid)
-    assert photo["alerts"] == ["Rosto escuro"] and photo["recipe_revision_id"] == rev
-
-    code, failed = call(server, f"/api/sessions/{sid}/photos/{ids['QUEBRADA.jpg']}/alerts")
-    assert code == 200 and failed["avisos"][0]["correcao"] is None
-    assert "não entra na gravação" in failed["avisos"][0]["o_que_fazer"]
-    code, clean = call(server, f"/api/sessions/{sid}/photos/{ids['A_00.jpg']}/alerts")
-    assert code == 200 and clean["avisos"] == []
-
-
-def test_alert_routes_refuse_hostile_input_in_plain_portuguese(l05, tmp_path):
-    server, sid, ids, _ = l05
     before = l05_state(server, sid)
-    base = f"/api/sessions/{sid}/photos/{ids['A_02.jpg']}/alerts"
-    for action in ("fix", "dismiss", "restore"):
-        for payload, text in (
-            ({}, "Aviso desconhecido."),
-            ({"aviso": "Olhos fechados"}, "Aviso desconhecido."),
-            ({"aviso": 7}, "Aviso desconhecido."),
-            ({"aviso": ["Rosto escuro"]}, "Aviso desconhecido."),
-            ({"aviso": "x" * 5000}, "Aviso desconhecido."),
-            ({"aviso": "Rosto escuro", "resposta": 3}, "O pedido é inválido."),
-        ):
-            code, body = call(server, f"{base}/{action}", "POST", payload)
-            assert_plain_error(code, body, 400, tmp_path)
-            assert body["erro"] == text
+    for suffix in ("alerts", "alerts/fix", "alerts/dismiss", "alerts/restore"):
+        method = "GET" if suffix == "alerts" else "POST"
         code, body = call(
-            server, f"/api/sessions/{sid}/photos/nao_existe/alerts/{action}", "POST",
-            {"aviso": "Rosto escuro"},
-        )  # fmt: skip
+            server,
+            f"/api/sessions/{sid}/photos/{ids['A_02.jpg']}/{suffix}",
+            method,
+            {} if method == "POST" else None,
+        )
         assert_plain_error(code, body, 404, tmp_path)
-    code, body = call(server, f"{base}/fix", "POST", {"aviso": "Corte próximo"})
-    assert_plain_error(code, body, 400, tmp_path)
-    assert body["erro"] == "Esta foto não tem este aviso."
-    code, body = call(
-        server, f"{base}/fix", "POST", {"aviso": "Rosto escuro", "recipe_revision_id": 0}
-    )
-    assert_plain_error(code, body, 400, tmp_path)
-    assert body["erro"] == "Revisão inválida."
-    broken = f"/api/sessions/{sid}/photos/{ids['QUEBRADA.jpg']}/alerts"
-    code, body = call(server, f"{broken}/dismiss", "POST", {"aviso": "Falha de leitura"})
-    assert_plain_error(code, body, 400, tmp_path)
-    assert "não entra na gravação" in body["erro"]
-    code, body = call(server, f"{broken}/fix", "POST", {"aviso": "Falha de leitura"})
-    assert_plain_error(code, body, 400, tmp_path)
-    assert body["erro"] == "Não há correção automática para este aviso nesta foto."
-    assert call(server, f"/api/sessions/{sid}/photos/nao_existe/alerts")[0] == 404
-    assert call(server, f"{base}/apagar", "POST", {"aviso": "Rosto escuro"})[0] == 404
-    assert call(server, f"{base}/fix", "GET")[0] == 404
-    # none of that wrote anything and the connection is still good
-    after = l05_state(server, sid)
-    assert after["photos"] == before["photos"] and after["summary"] == before["summary"]
+    assert l05_state(server, sid)["photos"] == before["photos"]
 
 
 def test_l05_post_routes_require_token_host_and_origin(l05):
@@ -4010,19 +3920,10 @@ def test_l05_post_routes_require_token_host_and_origin(l05):
 
 
 def test_whole_shoot_path_overview_approve_ready_and_record_without_opening_a_group(l05, tmp_path):
-    server, sid, ids, source = l05
+    server, sid, _ids, source = l05
     before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in source.iterdir()}
     _, listing = call(server, f"/api/sessions/{sid}/overview")
-    assert listing["resumo"]["prontas_para_aprovar"] == 8
-    # the two warnings are settled from the overview: one fixed, one "Está bom assim"
-    alerts_url = f"/api/sessions/{sid}/photos"
-    assert call(
-        server, f"{alerts_url}/{ids['A_02.jpg']}/alerts/fix", "POST", {"aviso": "Rosto escuro"}
-    )[0] == 200  # fmt: skip
-    assert call(
-        server, f"{alerts_url}/{ids['A_04.jpg']}/alerts/dismiss", "POST",
-        {"aviso": "Branco sem detalhe"},
-    )[0] == 200  # fmt: skip
+    assert listing["resumo"]["prontas_para_aprovar"] == 10
     code, done = call(server, f"/api/sessions/{sid}/approve-ready", "POST", {})
     assert code == 200 and done["aprovadas"] == 10 and done["falhas_leitura"] == 1
     dest = tmp_path / "entrega"
@@ -4051,7 +3952,7 @@ def test_l05_unexpected_failure_is_a_plain_400_and_the_server_keeps_answering(
     assert body["erro"] == "Não foi possível concluir a operação solicitada."
     code, body = call(server, f"/api/sessions/{sid}/approve-ready", "POST", {})
     assert_plain_error(code, body, 400, tmp_path)
-    assert call(server, f"/api/sessions/{sid}/photos/{ids['A_00.jpg']}/alerts")[0] == 200
+    assert raw_get(server, f"/api/sessions/{sid}/photos/{ids['A_00.jpg']}/thumb")[0] == 200
 
 
 # ------------------------------------------------- F22 repair: unsure light asks for a look
@@ -4077,21 +3978,16 @@ def test_f22_repair_hard_light_alert_reaches_the_screen_and_survives_redo(make_s
     assert code in (200, 201)
     sid = state["session_id"]
     photos = {p["filename"]: p for p in state["photos"]}
-    assert "Luz difícil de medir" in photos["P_00.jpg"]["alerts"]
+    assert photos["P_00.jpg"]["alerts"] == []
     assert "Luz difícil de medir" not in photos["N_00.jpg"]["alerts"]
     pid = photos["P_00.jpg"]["id"]
-    code, body = call(server, f"/api/sessions/{sid}/photos/{pid}/alerts")
-    assert code == 200
-    card = next(c for c in body["avisos"] if c["aviso"] == "Luz difícil de medir")
-    assert card["estado"] == "pendente" and card["correcao"] is None
-    assert "Exposição" in card["o_que_fazer"] and str(tmp_path) not in json.dumps(body)
+    assert call(server, f"/api/sessions/{sid}/photos/{pid}/alerts")[0] == 404
+    assert 0.0 < photos["P_00.jpg"]["controls"]["exposure_ev"] <= tone.UNCERTAIN_EV_MAX
     code, again = call(server, f"/api/sessions/{sid}/redo-automatic", "POST", {})
-    assert code == 200 and again["mudadas"] == 0  # same result as at creation
+    assert code == 200 and again["mudadas"] == 0
     after = {p["filename"]: p for p in again["state"]["photos"]}
-    assert "Luz difícil de medir" in after["P_00.jpg"]["alerts"]
-
-
-# ===================================================================== L05 repair (routes)
+    assert after["P_00.jpg"]["controls"] == photos["P_00.jpg"]["controls"]
+    assert after["P_00.jpg"]["alerts"] == []
 
 
 def test_thumb_route_refuses_other_sites_and_says_same_origin_only(l05):
@@ -4201,10 +4097,6 @@ def test_retry_read_routes_bring_a_photo_back_without_a_new_revision(l05, tmp_pa
     assert code == 200
     before = l05_photo_state(server, sid, pid)
     assert before["alerts"] == ["Falha de leitura"]
-    code, cards = call(server, f"/api/sessions/{sid}/photos/{pid}/alerts")
-    assert code == 200 and cards["avisos"][0]["tentar_de_novo"] is True
-    assert '"Tentar ler de novo"' in cards["avisos"][0]["o_que_fazer"]
-
     code, body = call(server, f"/api/sessions/{sid}/photos/{pid}/retry-read", "POST", {})
     assert code == 200 and (body["lidas"], body["continuam"]) == (0, 1)
     assert body["texto"].startswith("1 foto continua sem leitura")
@@ -4263,7 +4155,6 @@ def test_routes_refuse_to_write_while_the_photo_folder_is_out_of_reach(l05, tmp_
         (f"{base}/groups/{group}/preview-apply", {"controls": {"shadows": 0.3}, "modo": "adaptar",
                                                   "reference_source_id": ids["A_00.jpg"]}),
         (f"{base}/photos/{ids['A_01.jpg']}/autosave", {"controls": {"shadows": 0.3}}),
-        (f"{base}/photos/{ids['A_02.jpg']}/alerts/fix", {"aviso": "Rosto escuro"}),
         (f"{base}/retry-read", {}),
         (f"{base}/photos/{ids['QUEBRADA.jpg']}/retry-read", {}),
     ):  # fmt: skip
@@ -4307,34 +4198,6 @@ def test_selection_apply_takes_the_plan_of_its_preview(l05, monkeypatch, tmp_pat
     assert_plain_error(code, body, 400, tmp_path)
     code, done = call(server, f"{base}/apply", "POST", {**payload, "plano": "desconhecido"})
     assert code == 200 and done["alteradas"] == 0  # computed again, nothing left to change
-
-
-def test_fix_and_restore_routes_say_what_really_happened(l05):
-    server, sid, ids, _ = l05
-    base = f"/api/sessions/{sid}/photos"
-    code, fixed = call(
-        server, f"{base}/{ids['A_02.jpg']}/alerts/fix", "POST",
-        {"aviso": "Rosto escuro", "resposta": "curta"},
-    )  # fmt: skip
-    assert code == 200 and fixed["resolveu"] is ("Rosto escuro" not in fixed["photo"]["alerts"])
-    window = ids["A_04.jpg"]
-    assert (
-        call(server, f"{base}/{window}/alerts/dismiss", "POST", {"aviso": "Branco sem detalhe"})[0]
-        == 200
-    )
-    photo = l05_photo_state(server, sid, window)
-    assert call(
-        server, f"{base}/{window}/approval", "POST",
-        {"status": "approved", "recipe_revision_id": photo["recipe_revision_id"]},
-    )[0] == 200  # fmt: skip
-    code, back = call(
-        server, f"{base}/{window}/alerts/restore", "POST",
-        {"aviso": "Branco sem detalhe", "resposta": "curta"},
-    )  # fmt: skip
-    assert code == 200 and back["aprovacao_retirada"] is True
-    assert "a aprovação foi retirada" in back["texto"] and back["photo"]["approval"] is None
-    code, listing = call(server, f"/api/sessions/{sid}/overview?limit=1")
-    assert listing["resumo"]["passos_desfazer"] >= 4 and listing["resumo"]["pode_desfazer"]
 
 
 def test_preset_photo_routes_apply_and_remove_one_photo(running_server):
@@ -4926,3 +4789,92 @@ def test_the_page_heartbeat_marks_the_page_as_present(running_server):
 
 
 # PRESENCA-END
+
+
+# F35-BEGIN
+def test_f35_retired_alert_routes_are_unavailable(running_server):
+    server, _ = running_server
+    for suffix in ("alerts", "alerts/fix", "alerts/dismiss", "alerts/restore"):
+        method = "GET" if suffix == "alerts" else "POST"
+        code, _, _ = request(
+            f"{server.base_url}/api/sessions/unknown/photos/unknown/{suffix}",
+            method=method,
+            token=server.token,
+            payload={} if method == "POST" else None,
+        )
+        assert code == 404
+
+
+# F35-END
+
+
+# F32-BEGIN
+def test_f32_selection_before_session_and_cancel(running_server):
+    server, root = running_server
+    source = build_folder(root)
+    status, _, data = request(
+        server.base_url + "/api/selection",
+        method="POST",
+        token=server.token,
+        payload={"source_dir": str(source)},
+    )
+    assert status == 200
+    view = json.loads(data)
+    assert view["total"] == 7
+    assert server._latest_session_id is None
+    status, _, _ = request(
+        server.base_url + "/api/selection/cancel",
+        method="POST",
+        token=server.token,
+        payload={"token": view["token"]},
+    )
+    assert status == 200
+    assert server._latest_session_id is None
+
+
+# F32-END
+
+
+def test_f32_thumbnail_accepts_image_auth_query(running_server):
+    server, root = running_server
+    source = build_folder(root)
+    view = server.selections.start(source)
+    item = next(i for i in view["itens"] if i["nome"] != "QUEBRADA.jpg")
+    status, kind, _ = request(
+        server.base_url
+        + "/api/selection/"
+        + view["token"]
+        + "/"
+        + item["id"]
+        + "?token="
+        + server.token
+    )
+    assert status == 200 and kind == "image/jpeg"
+
+
+# F36-BEGIN
+def test_f36_http_preview_apply_reuse_conflict(make_server, tmp_path):
+    server = make_server()
+    sid, _ = open_approved(server, tmp_path, approve=False)
+    code, state = call(server, f"/api/sessions/{sid}")
+    assert code == 200
+    ref = next(p["id"] for p in state["photos"] if p["readable"])
+    base = f"/api/sessions/{sid}/all"
+    code, preview = call(
+        server,
+        base + "/preview-apply",
+        "POST",
+        {
+            "reference_source_id": ref,
+            "controls": {"temperature": 0.2},
+        },
+    )
+    assert code == 200
+    code, result = call(server, base + "/apply", "POST", {"plano": preview["plano"]})
+    assert code == 200
+    assert result["alteradas"] == preview["vao_mudar"]
+    code, _ = call(server, base + "/apply", "POST", {"plano": preview["plano"]})
+    assert code == 409
+
+
+# F36-END
