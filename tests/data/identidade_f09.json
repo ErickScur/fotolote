@@ -1,0 +1,173 @@
+{
+ "clara_1.jpg": {
+  "blacks": 0.0,
+  "bw": false,
+  "denoise": 0.0,
+  "exposure_ev": -0.0449,
+  "highlights": 0.2,
+  "shadows": 0.0,
+  "sharpen": 0.3,
+  "temperature": 0.0,
+  "wb": {
+   "gains": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "mode": "captura"
+  },
+  "whites": 0.0
+ },
+ "escura_1.jpg": {
+  "blacks": 0.0,
+  "bw": false,
+  "denoise": 0.5,
+  "exposure_ev": 1.25,
+  "highlights": 0.0,
+  "shadows": 0.2,
+  "sharpen": 0.15,
+  "temperature": 0.0,
+  "wb": {
+   "gains": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "mode": "captura"
+  },
+  "whites": 0.0
+ },
+ "janela_1.jpg": {
+  "blacks": 0.0,
+  "bw": false,
+  "denoise": 0.0,
+  "exposure_ev": 0.75,
+  "highlights": 0.8,
+  "shadows": 0.4,
+  "sharpen": 0.3,
+  "temperature": 0.0,
+  "wb": {
+   "gains": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "mode": "captura"
+  },
+  "whites": 0.0
+ },
+ "janela_2.jpg": {
+  "blacks": 0.0,
+  "bw": false,
+  "denoise": 0.0,
+  "exposure_ev": 0.6625,
+  "highlights": 0.8,
+  "shadows": 0.4,
+  "sharpen": 0.3,
+  "temperature": 0.0,
+  "wb": {
+   "gains": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "mode": "captura"
+  },
+  "whites": 0.0
+ },
+ "palco_1.jpg": {
+  "blacks": 0.0,
+  "bw": false,
+  "denoise": 0.5,
+  "exposure_ev": 1.625,
+  "highlights": 0.0,
+  "shadows": 0.2,
+  "sharpen": 0.15,
+  "temperature": 0.0,
+  "wb": {
+   "gains": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "mode": "captura"
+  },
+  "whites": 0.0
+ },
+ "palco_2.jpg": {
+  "blacks": 0.0,
+  "bw": false,
+  "denoise": 0.5,
+  "exposure_ev": 1.4596,
+  "highlights": 0.0,
+  "shadows": 0.2,
+  "sharpen": 0.15,
+  "temperature": 0.0,
+  "wb": {
+   "gains": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "mode": "captura"
+  },
+  "whites": 0.0
+ },
+ "palco_3.jpg": {
+  "blacks": 0.0,
+  "bw": false,
+  "denoise": 0.5,
+  "exposure_ev": 1.625,
+  "highlights": 0.0,
+  "shadows": 0.2,
+  "sharpen": 0.15,
+  "temperature": 0.0,
+  "wb": {
+   "gains": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "mode": "captura"
+  },
+  "whites": 0.0
+ },
+ "suave_1.jpg": {
+  "blacks": 0.0,
+  "bw": false,
+  "denoise": 0.0,
+  "exposure_ev": 0.5099,
+  "highlights": 0.2,
+  "shadows": 0.2,
+  "sharpen": 0.3,
+  "temperature": 0.0,
+  "wb": {
+   "gains": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "mode": "captura"
+  },
+  "whites": 0.0
+ },
+ "suave_2.jpg": {
+  "blacks": 0.0,
+  "bw": false,
+  "denoise": 0.0,
+  "exposure_ev": 0.573,
+  "highlights": 0.2,
+  "shadows": 0.2,
+  "sharpen": 0.3,
+  "temperature": 0.0,
+  "wb": {
+   "gains": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "mode": "captura"
+  },
+  "whites": 0.0
+ }
+}
