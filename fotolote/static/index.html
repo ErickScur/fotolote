@@ -9,9 +9,35 @@
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
+  <!-- F37-BEGIN: every icon of the screen, drawn here (24x24, stroke of 2) -->
+  <svg class="icon-sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M20 12H4"/><path d="m10 6-6 6 6 6"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M4 12h16"/><path d="m14 6 6 6-6 6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12"/><path d="M18 6 6 18"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><path d="M9 9a3 3 0 1 1 4.5 2.6c-1 .6-1.5 1.200-1.5 2.4"/><path d="M12 18h.01"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><path d="M4 4h6v6H4z"/><path d="M14 4h6v6h-6z"/><path d="M4 14h6v6H4z"/><path d="M14 14h6v6h-6z"/></symbol>
+    <symbol id="i-photo" viewBox="0 0 24 24"><path d="M3 6h18v12H3z"/><path d="m7 15 3-3 2 2 3-3 3 4"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 4 2.4 5 5.6.7-4 3.9 1 5.4-5-2.700-5 2.700 1-5.4-4-3.900 5.600-.7z"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="m14 7 3 3"/></symbol>
+    <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.900"/><path d="M19 3v4h-4"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></symbol>
+    <symbol id="i-panel-shut" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/><path d="M10 4v16"/><path d="m17 9-3 3 3 3"/></symbol>
+    <symbol id="i-panel-open" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/><path d="M10 4v16"/><path d="m14 9 3 3-3 3"/></symbol>
+  </svg>
+  <!-- F37-END -->
   <header id="app-top" class="topbar">
     <div class="brand">
-      <span class="brand-mark" aria-hidden="true">◉</span>
+      <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+        <circle class="brand-disc" cx="32" cy="32" r="28"/>
+        <path class="brand-blade" d="M46 7.8A28 28 0 0 1 18 56.2C35 52 47 41 46 7.8Z"/>
+        <path class="brand-hole" d="M44 14C46 32 36 46 20 50C18 32 28 18 44 14Z"/>
+      </svg>
       <span class="brand-title">Fotolote</span>
     </div>
     <!-- F33-BEGIN: the ensaio on screen and whether it is saved -->
@@ -20,7 +46,7 @@
       <!-- F34-BEGIN: menu of the ensaio -->
       <div class="ensaio-menu-box">
         <button type="button" id="btn-ensaio-menu" class="btn btn-secondary ensaio-menu-button"
-          aria-haspopup="menu" aria-expanded="false" aria-controls="ensaio-menu">Ensaio ▾</button>
+          aria-haspopup="menu" aria-expanded="false" aria-controls="ensaio-menu">Ensaio <svg class="icon icon-end" aria-hidden="true" focusable="false"><use href="#i-chevron-down"/></svg></button>
         <div id="ensaio-menu" class="ensaio-menu hidden" role="menu" aria-label="Ensaio aberto">
           <button type="button" id="btn-menu-copy" class="btn btn-quiet" role="menuitem"
             tabindex="-1">Criar cópia dos ajustes</button>
@@ -45,7 +71,7 @@
       <!-- AVISOS-INDICADOR (F24) -->
       <span id="timer-display" class="timer-pill" title="Tempo de trabalho ativo nesta revisão">Tempo ativo: 00:00</span>
       <button type="button" id="btn-undo" class="btn btn-secondary" disabled title="Voltar a última alteração (Ctrl+Z; no Mac, ⌘Z)">
-        ↶ Desfazer
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-undo"/></svg>Desfazer
       </button>
       <button type="button" id="btn-close-app" class="btn btn-quiet" title="Encerrar o programa neste computador">
         Fechar o programa
@@ -57,7 +83,7 @@
     <p class="update-text"><span id="update-title"></span> <span id="update-notes" class="update-notes"></span></p>
     <p id="update-message" class="update-message" aria-live="polite"></p>
     <div class="update-actions">
-      <button type="button" id="btn-update-apply" class="btn btn-primary">Atualizar</button>
+      <button type="button" id="btn-update-apply" class="btn btn-secondary">Atualizar</button>
       <button type="button" id="btn-update-later" class="btn btn-quiet">Depois</button>
     </div>
   </div>
@@ -72,7 +98,7 @@
 
   <div class="status-banner-row">
     <div id="status-banner" class="status-banner hidden" role="status" aria-live="polite"></div>
-    <button type="button" id="btn-banner-close" class="banner-close hidden" aria-label="Fechar o aviso" title="Fechar o aviso">×</button>
+    <button type="button" id="btn-banner-close" class="banner-close hidden" aria-label="Fechar o aviso" title="Fechar o aviso"><svg class="icon icon-only" aria-hidden="true" focusable="false"><use href="#i-close"/></svg></button>
   </div>
 
   <!-- F33-BEGIN: she is about to leave an ensaio that could not be saved -->
@@ -202,7 +228,7 @@
           </div>
         </section>
         <button type="button" id="btn-library-back"
-          class="btn btn-quiet library-back hidden">← Voltar aos meus ensaios</button>
+          class="btn btn-quiet library-back hidden"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-left"/></svg>Voltar aos meus ensaios</button>
         <!-- F33-END -->
 
         <form id="folder-form" class="folder-form">
@@ -221,7 +247,7 @@
             <button type="button" id="btn-pick-folder" class="btn btn-secondary btn-large">
               Escolher uma pasta…
             </button>
-            <button type="button" id="btn-pick-files" class="btn btn-secondary">Escolher fotos</button>
+            <button type="button" id="btn-pick-files" class="btn btn-secondary btn-large">Escolher fotos</button>
             <button type="submit" id="btn-open-folder" class="btn btn-primary btn-large">
               Abrir pasta de fotos
             </button>
@@ -240,13 +266,13 @@
           <h2>Confira as fotos</h2>
           <p id="selection-count" role="status"></p>
           <div id="selection-grid" class="selection-grid"></div>
-          <button type="button" id="selection-prev" class="btn">Página anterior</button>
-          <button type="button" id="selection-next" class="btn">Próxima página</button>
+          <button type="button" id="selection-prev" class="btn btn-secondary">Página anterior</button>
+          <button type="button" id="selection-next" class="btn btn-secondary">Próxima página</button>
           <div class="selection-actions">
             <button type="button" id="selection-all" class="btn btn-primary">Abrir todas</button>
             <button type="button" id="selection-marked" class="btn btn-secondary">Usar marcadas</button>
-            <button type="button" id="selection-change" class="btn">Trocar pasta</button>
-            <button type="button" id="selection-cancel" class="btn">Cancelar</button>
+            <button type="button" id="selection-change" class="btn btn-secondary">Trocar pasta</button>
+            <button type="button" id="selection-cancel" class="btn btn-quiet">Cancelar</button>
           </div>
         </section>
         <!-- F32-END -->
@@ -270,7 +296,7 @@
             <h2 id="summary-title">Pasta carregada com sucesso</h2>
             <div class="summary-actions">
               <button type="button" id="btn-go-step2" class="btn btn-primary btn-large">
-                Continuar para 2. Editar as fotos →
+                Continuar para 2. Editar as fotos <svg class="icon icon-end" aria-hidden="true" focusable="false"><use href="#i-arrow-right"/></svg>
               </button>
             </div>
           </div>
@@ -313,8 +339,8 @@
         </div>
         <div class="ov-bar">
           <div class="view-switch" role="group" aria-label="Como ver as fotos">
-            <button type="button" id="btn-view-grid" class="btn btn-secondary" aria-pressed="true" title="Todas as fotos lado a lado (tecla G)">▦ Grade (G)</button>
-            <button type="button" id="btn-view-photo" class="btn btn-secondary" aria-pressed="false" title="Abre a foto marcada para ajustar (tecla E). Dois cliques numa foto fazem o mesmo.">▭ Foto (E)</button>
+            <button type="button" id="btn-view-grid" class="btn btn-secondary" aria-pressed="true" title="Todas as fotos lado a lado (tecla G)"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-grid"/></svg>Grade (G)</button>
+            <button type="button" id="btn-view-photo" class="btn btn-secondary" aria-pressed="false" title="Abre a foto marcada para ajustar (tecla E). Dois cliques numa foto fazem o mesmo."><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-photo"/></svg>Foto (E)</button>
           </div>
           <div class="ov-filters" role="group" aria-label="Quais fotos mostrar">
             <button type="button" id="ov-filter-todas" class="btn btn-quiet ov-filter active" aria-pressed="true">Todas (<span id="ov-count-todas">…</span>)</button>
@@ -342,11 +368,11 @@
           <div id="ov-grid-track" class="ov-grid-track"></div>
         </div>
         <div class="ov-foot">
-          <button type="button" id="btn-legend-grid" class="btn btn-quiet legend-help" aria-expanded="false" aria-controls="legend-pop" aria-label="O que significam os símbolos nas fotos" title="O que significam os símbolos nas fotos">?</button>
+          <button type="button" id="btn-legend-grid" class="btn btn-quiet legend-help" aria-expanded="false" aria-controls="legend-pop" aria-label="O que significam os símbolos nas fotos" title="O que significam os símbolos nas fotos"><svg class="icon icon-only" aria-hidden="true" focusable="false"><use href="#i-help"/></svg></button>
           <span class="filmstrip-legend" aria-hidden="true">
-            <span class="film-mark film-mark-ref">★</span> referência
-            <span class="film-mark film-mark-single">✎</span> ajuste só dela
-            <span class="film-mark film-mark-out">✕</span> fora da gravação
+            <span class="film-mark film-mark-ref"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-star"/></svg></span> referência
+            <span class="film-mark film-mark-single"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-pencil"/></svg></span> ajuste só dela
+            <span class="film-mark film-mark-out"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-close"/></svg></span> fora da gravação
           </span>
           <label class="ov-size" for="ov-size" title="Muda o tamanho das fotos na grade">
             <span>Tamanho</span>
@@ -361,7 +387,7 @@
         <aside class="bench-left" aria-label="Grupos de luz">
           <div class="left-head">
             <h2>Grupos de luz</h2>
-            <button type="button" id="btn-left-toggle-2" class="btn btn-quiet left-toggle" aria-expanded="true" aria-controls="groups-body" title="Esconder a lista de grupos">‹</button>
+            <button type="button" id="btn-left-toggle-2" class="btn btn-quiet left-toggle" aria-expanded="true" aria-controls="groups-body" aria-label="Esconder os grupos" title="Esconder os grupos"><svg class="icon icon-shut" aria-hidden="true" focusable="false"><use href="#i-panel-shut"/></svg><svg class="icon icon-open" aria-hidden="true" focusable="false"><use href="#i-panel-open"/></svg></button>
           </div>
           <div id="groups-body" class="left-body">
             <p class="helper-text">Fotos com luz parecida ficam juntas. Ajuste uma e aplique ao grupo.</p>
@@ -384,7 +410,7 @@
         <section class="viewer-column" aria-label="Foto aberta">
           <div class="viewer-toolbar">
             <div class="viewer-title-group">
-              <button type="button" id="btn-bench-grid" class="btn btn-secondary" title="Volta para todas as fotos do ensaio (tecla G ou Esc)">▦ Grade (G)</button>
+              <button type="button" id="btn-bench-grid" class="btn btn-secondary" title="Volta para todas as fotos do ensaio (tecla G ou Esc)"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-grid"/></svg>Grade (G)</button>
               <strong id="step2-photo-name">Foto selecionada</strong>
               <span id="step2-photo-badges" class="badge-row"></span>
               <!-- VIEWER-ZOOM-BEGIN -->
@@ -435,7 +461,7 @@
                 <strong id="loupe-tag" class="loupe-tag">Com Detalhe</strong>
                 <button type="button" id="btn-loupe-compare" class="btn btn-secondary" title="Compara com a foto sem redução de ruído e sem nitidez, nem a automática">Ver sem Detalhe</button>
                 <button type="button" id="btn-loupe-mask" class="btn btn-secondary" aria-pressed="false" title="Branco é onde a nitidez vale; preto é o que ela poupa">Ver máscara</button>
-                <button type="button" id="btn-loupe-close" class="btn btn-primary">Fechar (Esc)</button>
+                <button type="button" id="btn-loupe-close" class="btn btn-secondary">Fechar (Esc)</button>
               </div>
               <div id="loupe-view" class="loupe-view" tabindex="0" role="group" aria-label="Pedaço da foto a 100%. Arraste ou use as setas para andar.">
                 <img id="loupe-img" alt="Pedaço da foto em tamanho real" draggable="false">
@@ -488,7 +514,7 @@
             <!-- MODELOS-FIM -->
 
             <details id="sec-light" class="panel-section" open>
-              <summary>Luz e Cor</summary>
+              <summary>Luz</summary>
               <div class="section-body">
                 <div class="sliders-stack">
                   <div class="slider-field">
@@ -516,6 +542,14 @@
                     <input id="ctrl-blacks" type="range" min="-100" max="100" step="1" value="0">
                     <output id="out-blacks" for="ctrl-blacks">0</output>
                   </div>
+                </div>
+              </div>
+            </details>
+
+            <details id="sec-color" class="panel-section" open>
+              <summary>Cor</summary>
+              <div class="section-body">
+                <div class="sliders-stack">
                   <div class="slider-field">
                     <label for="ctrl-temperature" id="lbl-temperature" title="Duplo clique no nome volta este controle ao zero">Temperatura (Calor)</label>
                     <input id="ctrl-temperature" class="temperature-track" type="range" min="-100" max="100" step="1" value="0" aria-describedby="temperature-scale">
@@ -625,7 +659,9 @@
             <!-- DETALHE-END -->
 
             <!-- CROP-UI-BEGIN: cortar e girar -->
-            <section id="crop-panel" class="crop-panel panel-section" aria-label="Cortar e girar">
+            <details id="sec-crop" class="panel-section" open>
+              <summary>Corte</summary>
+              <div id="crop-panel" class="crop-panel" role="group" aria-label="Cortar e girar">
               <button type="button" id="btn-crop-open" class="btn btn-secondary btn-block crop-open" aria-pressed="false" title="Corta e gira a foto aberta. Tecla R.">Cortar e girar (R)</button>
               <div id="crop-controls" class="crop-controls hidden">
                 <div class="crop-block">
@@ -661,7 +697,8 @@
                   <button type="button" id="btn-crop-done" class="btn btn-primary" title="Fecha o corte. Tecla Enter.">Concluir</button>
                 </div>
               </div>
-            </section>
+              </div>
+            </details>
             <!-- CROP-UI-END -->
           </div>
 
@@ -718,7 +755,7 @@
           </div>
           <div id="filters-body" class="left-body">
             <p class="helper-text">Escolha a melhor de cada grupo de fotos quase iguais. Nenhuma foto some.</p>
-            <button type="button" id="btn-stacks-back" class="btn btn-secondary btn-block">‹ Voltar às fotos</button>
+            <button type="button" id="btn-stacks-back" class="btn btn-secondary btn-block"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-chevron-left"/></svg>Voltar às fotos</button>
           </div>
         </aside>
 
@@ -770,9 +807,9 @@
             <div class="stacks-compare-bar">
               <button type="button" id="stacks-compare-close" class="btn btn-secondary">Fechar comparação</button>
               <div class="stacks-zoom" role="group" aria-label="Ampliação das duas fotos">
-                <button type="button" id="stacks-zoom-out" class="btn btn-secondary" aria-label="Diminuir a ampliação">−</button>
+                <button type="button" id="stacks-zoom-out" class="btn btn-secondary" aria-label="Diminuir a ampliação"><svg class="icon icon-only" aria-hidden="true" focusable="false"><use href="#i-minus"/></svg></button>
                 <span id="stacks-zoom-label" class="stacks-zoom-label" aria-live="polite">100%</span>
-                <button type="button" id="stacks-zoom-in" class="btn btn-secondary" aria-label="Aumentar a ampliação">+</button>
+                <button type="button" id="stacks-zoom-in" class="btn btn-secondary" aria-label="Aumentar a ampliação"><svg class="icon icon-only" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg></button>
                 <button type="button" id="stacks-zoom-fit" class="btn btn-secondary">Ajustar</button>
               </div>
             </div>
@@ -789,8 +826,8 @@
               <p id="stacks-cmp-left-info" class="helper-text"></p>
               <p id="stacks-cmp-left-state" class="stacks-state"></p>
               <div class="stacks-side-actions">
-                <button type="button" id="stacks-cmp-left-prev" class="btn btn-secondary" aria-label="Foto anterior, lado esquerdo">← Anterior</button>
-                <button type="button" id="stacks-cmp-left-next" class="btn btn-secondary" aria-label="Próxima foto, lado esquerdo">Próxima →</button>
+                <button type="button" id="stacks-cmp-left-prev" class="btn btn-secondary" aria-label="Foto anterior, lado esquerdo"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-left"/></svg>Anterior</button>
+                <button type="button" id="stacks-cmp-left-next" class="btn btn-secondary" aria-label="Próxima foto, lado esquerdo">Próxima <svg class="icon icon-end" aria-hidden="true" focusable="false"><use href="#i-arrow-right"/></svg></button>
                 <button type="button" id="stacks-cmp-left-choose" class="btn btn-secondary">Escolher esta</button>
                 <button type="button" id="stacks-cmp-left-review" class="btn btn-secondary">Não gravar</button>
               </div>
@@ -806,8 +843,8 @@
               <p id="stacks-cmp-right-info" class="helper-text"></p>
               <p id="stacks-cmp-right-state" class="stacks-state"></p>
               <div class="stacks-side-actions">
-                <button type="button" id="stacks-cmp-right-prev" class="btn btn-secondary" aria-label="Foto anterior, lado direito">← Anterior</button>
-                <button type="button" id="stacks-cmp-right-next" class="btn btn-secondary" aria-label="Próxima foto, lado direito">Próxima →</button>
+                <button type="button" id="stacks-cmp-right-prev" class="btn btn-secondary" aria-label="Foto anterior, lado direito"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-left"/></svg>Anterior</button>
+                <button type="button" id="stacks-cmp-right-next" class="btn btn-secondary" aria-label="Próxima foto, lado direito">Próxima <svg class="icon icon-end" aria-hidden="true" focusable="false"><use href="#i-arrow-right"/></svg></button>
                 <button type="button" id="stacks-cmp-right-choose" class="btn btn-secondary">Escolher esta</button>
                 <button type="button" id="stacks-cmp-right-review" class="btn btn-secondary">Não gravar</button>
               </div>
@@ -1080,7 +1117,7 @@
     <!-- SELECAO-INICIO (F25): resultado da última ação em várias fotos e fotos selecionadas -->
     <section id="bulk-result" class="bulk-result hidden" role="status" aria-live="polite" aria-label="Resultado da última ação">
       <span id="bulk-result-text"></span>
-      <button type="button" id="btn-bulk-undo" class="btn btn-secondary" title="Volta ao que era antes desta ação (Ctrl+Z; no Mac, ⌘Z)">↶ Desfazer</button>
+      <button type="button" id="btn-bulk-undo" class="btn btn-secondary" title="Volta ao que era antes desta ação (Ctrl+Z; no Mac, ⌘Z)"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-undo"/></svg>Desfazer</button>
       <button type="button" id="btn-bulk-close" class="btn btn-quiet">Fechar</button>
     </section>
     <section id="selection-bar" class="selection-bar hidden" aria-label="Fotos selecionadas">
@@ -1101,25 +1138,25 @@
     <!-- SELECAO-FIM -->
     <div id="legend-pop" class="legend-pop hidden" role="note" aria-label="O que significam os símbolos nas fotos">
       <ul>
-        <li><span class="film-mark film-mark-ref" aria-hidden="true">★</span> Foto de referência do grupo</li>
-        <li><span class="film-mark film-mark-single" aria-hidden="true">✎</span> Tem ajuste só dela</li>
-        <li><span class="film-mark film-mark-out" aria-hidden="true">✕</span> Fora da gravação: não será gravada</li>
+        <li><span class="film-mark film-mark-ref" aria-hidden="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-star"/></svg></span> Foto de referência do grupo</li>
+        <li><span class="film-mark film-mark-single" aria-hidden="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-pencil"/></svg></span> Tem ajuste só dela</li>
+        <li><span class="film-mark film-mark-out" aria-hidden="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-close"/></svg></span> Fora da gravação: não será gravada</li>
       </ul>
     </div>
     <!-- TIRA DE FOTOS (passos 2 e 3) -->
     <section id="filmstrip-bar" class="filmstrip-bar hidden" aria-label="Tira de fotos">
       <div class="filmstrip-head">
         <span id="filmstrip-groups" class="filmstrip-groups">
-          <button type="button" id="btn-strip-group-prev" class="btn btn-quiet" title="Abre o grupo anterior">‹ Grupo anterior</button>
-          <button type="button" id="btn-strip-group-next" class="btn btn-quiet" title="Abre o próximo grupo">Próximo grupo ›</button>
+          <button type="button" id="btn-strip-group-prev" class="btn btn-quiet" title="Abre o grupo anterior"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-chevron-left"/></svg>Grupo anterior</button>
+          <button type="button" id="btn-strip-group-next" class="btn btn-quiet" title="Abre o próximo grupo">Próximo grupo <svg class="icon icon-end" aria-hidden="true" focusable="false"><use href="#i-chevron-right"/></svg></button>
         </span>
         <strong id="filmstrip-label" class="filmstrip-label"></strong>
         <span id="filmstrip-count" class="filmstrip-count" role="status" aria-live="polite"></span>
-        <button type="button" id="btn-legend-strip" class="btn btn-quiet legend-help" aria-expanded="false" aria-controls="legend-pop" aria-label="O que significam os símbolos nas fotos" title="O que significam os símbolos nas fotos">?</button>
+        <button type="button" id="btn-legend-strip" class="btn btn-quiet legend-help" aria-expanded="false" aria-controls="legend-pop" aria-label="O que significam os símbolos nas fotos" title="O que significam os símbolos nas fotos"><svg class="icon icon-only" aria-hidden="true" focusable="false"><use href="#i-help"/></svg></button>
         <span class="filmstrip-legend" aria-hidden="true">
-          <span class="film-mark film-mark-ref">★</span> referência
-          <span class="film-mark film-mark-single">✎</span> ajuste só dela
-          <span class="film-mark film-mark-out">✕</span> fora da gravação
+          <span class="film-mark film-mark-ref"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-star"/></svg></span> referência
+          <span class="film-mark film-mark-single"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-pencil"/></svg></span> ajuste só dela
+          <span class="film-mark film-mark-out"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-close"/></svg></span> fora da gravação
         </span>
         <span class="filmstrip-help" title="No Mac, use ⌘Z para desfazer. Shift ou Ctrl com clique marca várias fotos na tira.">Setas ← → trocam de foto · Espaço: antes e depois · R: cortar e girar · X: não gravar · G: grade · Ctrl+Z: desfazer</span>
       </div>
@@ -1164,7 +1201,7 @@
           <h3 id="settings-storage-title">Armazenamento</h3>
           <p class="helper-text">Se faltar espaço, libere o que as prévias ocupam. Elas serão refeitas. Fotos, ajustes e entregas ficam onde estão.</p>
           <p id="cache-text" class="f34-strong" role="status" aria-live="polite"></p>
-          <button type="button" id="btn-cache-clear" class="btn btn-primary">Liberar espaço das prévias</button>
+          <button type="button" id="btn-cache-clear" class="btn btn-secondary">Liberar espaço das prévias</button>
           <div id="cache-confirm" class="export-notice hidden" role="alertdialog" aria-labelledby="cache-confirm-text">
             <p id="cache-confirm-text">As prévias serão refeitas quando você abrir as fotos. Suas fotos, ajustes e entregas não são apagados.</p>
             <div class="export-actions">

@@ -222,6 +222,11 @@ function harness(opts = {}) {
               ? viewports /* VIEWER-ZOOM-TESTS: the three photo viewports */
               : [],
       createTextNode: (text) => ({textContent: text}),
+      createElementNS: (_ns, tag) => {
+        const made = new Element();
+        made.tagName = String(tag).toUpperCase();
+        return made;
+      },
       createElement: (tag) => {
         const made = new Element();
         made.tagName = String(tag).toUpperCase();
@@ -4016,9 +4021,9 @@ test("F23: splitting the group lives in a discreet menu and still works", async 
 
 test("F23: panel sections open and close and remember it", async () => {
   const html = PAGE23();
-  assert.match(html, /<details[^>]*id="sec-light"[^>]*\bopen\b[^>]*>\s*<summary>Luz e Cor<\/summary>/);
-  const order = ["presets-panel", "sec-light", "crop-panel"].map((id) => html.indexOf(`id="${id}"`));
-  assert.ok(order[0] > 0 && order[0] < order[1] && order[1] < order[2], "models above the sliders");
+  assert.match(html, /<details[^>]*id="sec-light"[^>]*\bopen\b[^>]*>\s*<summary>Luz<\/summary>/);
+  const order = ["presets-panel", "sec-light", "sec-color", "crop-panel"].map((id) => html.indexOf(`id="${id}"`));
+  assert.ok(order[0] > 0 && order[0] < order[1] && order[1] < order[2] && order[2] < order[3], "models above the sliders");
   assert.match(html, /<details[^>]*id="presets-panel"[^>]*\bopen\b/, "models open by default");
   const h = await bench(2);
   h.el("sec-light").open = false;
@@ -9972,7 +9977,7 @@ test("F30 tela: the Detalhe section starts closed, with plain names and advanced
     assert.ok(page.includes(name), name);
   assert.match(page, /<details id="det-advanced"[^>]*>\s*<summary>Opções avançadas<\/summary>/);
   assert.doesNotMatch(page, /<details id="det-advanced"[^>]*\sopen/);
-  assert.match(APP25(), /SECTION_IDS = \["sec-light", "sec-detail", "presets-panel"\]/);
+  assert.match(APP25(), /SECTION_IDS = \["sec-light", "sec-detail", "presets-panel", "sec-color", "sec-crop"\]/);
 });
 
 test("F30 tela: the old 100% button is now Ampliar", () => {
@@ -10747,8 +10752,9 @@ test("F30 reparo B6: no two controls of Detalhe share a spoken name", () => {
 test("F30 reparo B7: Voltar ao automático is at least 24 px tall; advanced shows it opens", () => {
   const css = CSS25();
   assert.match(css, /\.det-auto \{[^}]*min-height:\s*(2[4-9]|[3-9]\d)px/);
-  assert.match(css, /\.det-advanced > summary::after \{[^}]*content:\s*"▸"/);
-  assert.match(css, /\.det-advanced\[open\] > summary::after \{[^}]*content:\s*"▾"/);
+  /* F37: one drawn chevron for every summary, this one included */
+  assert.match(css, /(^|\n)summary::after \{[^}]*transform:\s*rotate\(-45deg\)/);
+  assert.match(css, /(^|\n)details\[open\] > summary::after \{[^}]*transform:\s*rotate\(45deg\)/);
 });
 
 test("F30 reparo B8: loading is said only when it takes long, once per wait", async () => {
@@ -11455,3 +11461,406 @@ test("F31: Desfazer and Ctrl+Z bring everything back", async () => {
   }
 });
 /* F31-END */
+
+/* F37-BEGIN: visual identity, contrast, icons and the layout of step 2 */
+const CSS37 = () => fs.readFileSync("fotolote/static/styles.css", "utf8").replace(/\r\n/g, "\n");
+const PAGE37 = () => fs.readFileSync("fotolote/static/index.html", "utf8").replace(/\r\n/g, "\n");
+const APP37 = () => fs.readFileSync("fotolote/static/app.js", "utf8").replace(/\r\n/g, "\n");
+
+/* Flat list of the style rules; @media blocks are opened up. */
+function rules37(css = CSS37()) {
+  const out = [];
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const walk = (text) => {
+    let i = 0;
+    while (i < text.length) {
+      const open = text.indexOf("{", i);
+      if (open < 0) return;
+      let depth = 1, j = open + 1;
+      while (depth && j < text.length) {
+        if (text[j] === "{") depth++;
+        if (text[j] === "}") depth--;
+        j++;
+      }
+      const selector = text.slice(i, open).trim();
+      const body = text.slice(open + 1, j - 1);
+      if (selector.startsWith("@")) walk(body);
+      else out.push({ selector: selector.replace(/\s+/g, " "), body });
+      i = j;
+    }
+  };
+  walk(plain);
+  return out;
+}
+const decls37 = (body) =>
+  body.split(/;(?![^(]*\))/).map((d) => d.trim()).filter(Boolean).map((d) => {
+    const at = d.indexOf(":");
+    return [d.slice(0, at).trim(), d.slice(at + 1).trim()];
+  });
+/* Commas inside :not() or :is() do not separate selectors. */
+const names37 = (selector) => selector.split(/,(?![^(]*\))/).map((x) => x.trim());
+/* Every declaration of the rules that name exactly this selector, later ones winning. */
+const style37 = (selector) =>
+  Object.fromEntries(rules37()
+    .filter((r) => names37(r.selector).includes(selector))
+    .flatMap((r) => decls37(r.body)));
+const root37 = () => style37(":root");
+
+test("F37: the palette of the brief is in :root", () => {
+  const root = root37();
+  for (const [name, value] of Object.entries({
+    "--bg": "#181818", "--panel": "#262626", "--card": "#303030", "--stage": "#1f1f1f",
+    "--line": "#3d3d3d", "--control-line": "#8a8a8a", "--text": "#f2f2f2", "--muted": "#bbbbbb",
+    "--accent": "#80c8ff", "--accent-text": "#0f1a22",
+  }))
+    assert.equal(root[name], value, name);
+  assert.equal(root["color-scheme"], "dark");
+});
+
+test("F37: no colour is written outside :root, except the commented colours of the photo", () => {
+  const colour = /#[0-9a-fA-F]{3,8}\b|\b(rgba?|hsla?)\(|(?<![-\w.#])(white|black|red|blue|green|yellow|orange|gray|grey)(?![-\w])/;
+  const css = CSS37()
+    .replace(/:root\s*\{[^}]*\}/, "")
+    .replace(/\/\* COR-DE-FOTO-BEGIN[\s\S]*?COR-DE-FOTO-END \*\//g, "");
+  const loose = rules37(css).flatMap((r) => decls37(r.body)
+    .filter(([, value]) => colour.test(value.replace(/var\([^)]*\)/g, "v")))
+    .map(([prop, value]) => `${r.selector} { ${prop}: ${value} }`));
+  assert.deepEqual(loose, []);
+  assert.doesNotMatch(PAGE37(), /style="[^"]*(#[0-9a-f]{3}|rgb)/i);
+  assert.doesNotMatch(APP37(), /\.style\.(color|background|borderColor)\b/);
+  const used = [...CSS37().matchAll(/var\((--[\w-]+)/g)].map((m) => m[1]);
+  const defined = new Set([...CSS37().matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
+  assert.deepEqual([...new Set(used)].filter((v) => !defined.has(v) && v !== "--photo-ratio"), []);
+});
+
+const lum37 = (hex) => {
+  const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+};
+const ratio37 = (a, b) => {
+  const [x, y] = [lum37(a), lum37(b)].sort((m, n) => n - m);
+  return (x + 0.05) / (y + 0.05);
+};
+const SURFACES37 = ["--bg", "--panel", "--card", "--stage", "--hover", "--pressed", "--selected"];
+/* [foreground, backgrounds, minimum] */
+const PAIRS37 = [
+  ["--text", [...SURFACES37, "--danger-surface", "--warn-surface", "--ok-surface"], 4.5],
+  ["--muted", SURFACES37, 4.5],
+  ["--accent-text", ["--accent", "--accent-hover", "--accent-pressed"], 4.5],
+  ["--accent", ["--bg", "--panel", "--card", "--stage"], 4.5],
+  ["--danger", ["--bg", "--panel", "--card", "--danger-surface"], 4.5],
+  ["--warn", ["--bg", "--panel", "--card", "--warn-surface"], 4.5],
+  ["--ok", ["--bg", "--panel", "--card", "--ok-surface"], 4.5],
+  ["--control-line", ["--bg", "--panel", "--card", "--stage", "--selected"], 3],
+  ["--accent", SURFACES37, 3], /* focus ring, selection border, progress fill, mark */
+  ["--danger", SURFACES37, 3],
+  ["--accent", ["--brand-hole"], 3],
+];
+test("F37: text reaches 4.5:1 and borders, focus, tracks and the mark reach 3:1", (t) => {
+  const root = root37();
+  const low = [];
+  for (const [fore, backs, min] of PAIRS37)
+    for (const back of backs) {
+      assert.match(root[fore] || "", /^#[0-9a-f]{6}$/, fore);
+      assert.match(root[back] || "", /^#[0-9a-f]{6}$/, back);
+      const value = ratio37(root[fore], root[back]);
+      if (process.env.F37_TABLE) t.diagnostic(`${fore} ${back} ${value.toFixed(2)} min ${min}`);
+      if (value < min) low.push(`${fore} on ${back}: ${value.toFixed(2)} < ${min}`);
+    }
+  assert.deepEqual(low, []);
+  assert.equal(style37(":focus-visible").outline, "2px solid var(--accent)");
+  assert.equal(style37(".progress-bar").border, "1px solid var(--control-line)");
+});
+
+test("F37: every button, field and menu has a base of its own, and the states exist", () => {
+  const button = style37("button");
+  assert.equal(button.background, "var(--card)");
+  assert.equal(button.color, "var(--text)");
+  assert.equal(button.border, "1px solid var(--control-line)");
+  for (const selector of ["select", 'input:where(:not([type="range"], [type="checkbox"], [type="radio"]))']) {
+    assert.equal(style37(selector).background, "var(--card)", selector);
+    assert.equal(style37(selector).border, "1px solid var(--control-line)", selector);
+  }
+  assert.doesNotMatch(style37(".btn").border || "", /transparent/);
+  for (const selector of [
+    "button:where(:hover:not(:disabled))", "button:where(:active:not(:disabled))", "button:where(:disabled)",
+    'button:where([aria-pressed="true"], [aria-current="true"])', '.btn[aria-pressed="true"]', ".btn-warn", ".btn-warn:hover:not(:disabled)",
+    ".btn-primary:hover:not(:disabled)", ".btn-primary:active:not(:disabled)",
+    ".btn-primary:disabled", "select:disabled", "input:disabled",
+  ])
+    assert.ok(Object.keys(style37(selector)).length, selector);
+  assert.match(PAGE37(), /<button[^>]*id="selection-change" class="btn btn-secondary"/);
+  assert.match(PAGE37(), /<button[^>]*id="selection-cancel" class="btn btn-quiet"/);
+});
+
+test("F37: system font, 16 px reading, nothing under 13 px and one corner radius", () => {
+  assert.equal(style37("body")["font-size"], "16px");
+  assert.match(style37("body")["font-family"], /Segoe UI/);
+  const small = [...CSS37().matchAll(/font-size:\s*([\d.]+)px/g)].filter((m) => Number(m[1]) < 13);
+  assert.deepEqual(small.map((m) => m[0]), []);
+  assert.doesNotMatch(CSS37(), /@font-face/);
+  assert.equal(root37()["--radius"], "8px");
+  const radius = rules37().flatMap((r) => decls37(r.body))
+    .filter(([p]) => p === "border-radius").flatMap(([, v]) => v.split(/\s+/));
+  assert.deepEqual([...new Set(radius)].filter((v) => !["var(--radius)", "0"].includes(v)), []);
+});
+
+test("F37: nothing comes from outside", () => {
+  for (const text of [PAGE37(), CSS37(), APP37()]) {
+    assert.doesNotMatch(text, /url\(\s*["']?(https?:|\/\/)/i);
+    assert.doesNotMatch(text, /@import/);
+  }
+  assert.doesNotMatch(PAGE37(), /\s(src|href|xlink:href)="(https?:|\/\/|data:)/i);
+});
+
+test("F37: the stylesheet puts no filter, blend or opacity on the picture of a photo", () => {
+  const image = /(\bimg\b|\.crop-img|\.viewer-box|\.provisional|\.pan-viewport|\.film-thumb|\.ov-cell-photo|\.stacks-thumb|\.stacks-pane|\.image-pane|\.single-stage|\.geo-wrap|\.loupe-view|\.compare-stage)/;
+  const bad = [];
+  for (const rule of rules37())
+    if (names37(rule.selector).some((s) => image.test(s)))
+      for (const [prop] of decls37(rule.body))
+        if (/^(filter|opacity|mix-blend-mode|backdrop-filter|background-blend-mode)$/.test(prop))
+          bad.push(`${rule.selector} { ${prop} }`);
+  assert.deepEqual(bad, []);
+  assert.doesNotMatch(APP37(), /\.style\.(filter|opacity|mixBlendMode)\b/);
+});
+
+test("F37: the mark is the original diaphragm, drawn in the page with the colours of :root", () => {
+  const brand = PAGE37().split('class="brand"')[1].split("</div>")[0];
+  assert.match(brand, /<svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true"/);
+  assert.match(brand, /<circle class="brand-disc" cx="32" cy="32" r="28"\s*\/>/);
+  assert.match(brand, /<path class="brand-blade" d="M46 7\.8A28 28 0 0 1 18 56\.2C35 52 47 41 46 7\.8Z"\s*\/>/);
+  assert.match(brand, /<path class="brand-hole" d="M44 14C46 32 36 46 20 50C18 32 28 18 44 14Z"\s*\/>/);
+  assert.equal(style37(".brand-disc").fill, "var(--accent)");
+  assert.equal(style37(".brand-blade").fill, "var(--brand-blade)");
+  assert.equal(style37(".brand-hole").fill, "var(--brand-hole)");
+  assert.equal(root37()["--brand-blade"], "#3b82b5");
+  assert.equal(root37()["--brand-hole"], "#181818");
+});
+
+test("F37: the icons are one sprite of 24x24 strokes, and no letter stands for an icon", () => {
+  const page = PAGE37();
+  const ids = [...page.matchAll(/<symbol id="(i-[\w-]+)" viewBox="0 0 24 24"/g)].map((m) => m[1]);
+  assert.equal((page.match(/<symbol /g) || []).length, ids.length);
+  assert.equal((page.match(/class="icon-sprite"/g) || []).length, 1);
+  const refs = [...page.matchAll(/<use href="#([\w-]+)"/g)].map((m) => m[1]);
+  assert.ok(refs.length >= 15);
+  const named = [...APP37().matchAll(/"(i-[\w-]+)"/g)].map((m) => m[1]);
+  for (const id of [...refs, ...named]) assert.ok(ids.includes(id), id);
+  for (const svg of page.match(/<svg class="icon[ "][^>]*>/g))
+    assert.match(svg, /aria-hidden="true"/, svg);
+  const icon = style37(".icon");
+  assert.equal(icon.fill, "none");
+  assert.equal(icon.stroke, "currentColor");
+  assert.equal(icon["stroke-width"], "2");
+  assert.equal(icon["stroke-linecap"], "round");
+  /* The two lines of keyboard help name keys: words, not icons. */
+  const words = page.replace(/<!--[\s\S]*?-->/g, "").replace(/(title|aria-label)="[^"]*"/g, "")
+    .replace(/class="filmstrip-help"[\s\S]*?<\/span>/, "")
+    .replace(/<p class="helper-text">Setas trocam[^<]*<\/p>/, "");
+  assert.doesNotMatch(words, /[▾▸▦▭↶⟲×★✎✕◉‹›←→−]|>\s*[+?]\s*</);
+  assert.doesNotMatch(APP37(), /["'][▾▸▦▭↶⟲★✎✕◉‹›←→]["']/);
+});
+
+test("F37: the triangles of every summary are the same drawn chevron", () => {
+  const after = style37("summary::after");
+  assert.equal(after.content, '""');
+  assert.equal(after["border-right"], "2px solid currentColor");
+  assert.ok(style37("details[open] > summary::after").transform);
+  assert.doesNotMatch(CSS37(), /content:\s*"[▸▾▶▼]"/);
+  assert.equal(style37("summary")["list-style"], "none");
+});
+
+test("F37: the marks on the thumbnails are icons that keep their spoken name", async () => {
+  const h = await bench(2, {}, (x) => {
+    benchData(x);
+    x.data.photos[0].is_reference = true;
+  });
+  const mark = nodes(stripThumbs(h)[0]).find((n) => /film-mark-ref/.test(n.className || ""));
+  assert.equal(mark.getAttribute("aria-label"), "Foto de referência do grupo");
+  assert.ok(!mark.textContent);
+  const use = nodes(mark).find((n) => n.tagName === "USE");
+  assert.equal(use.getAttribute("href"), "#i-star");
+});
+
+/* ---- the groups on the left ---- */
+const toggle37 = (h) => h.el("btn-left-toggle-2");
+test("F37: the groups start open and the button names what it does", async () => {
+  assert.match(PAGE37(), /<button type="button" id="btn-left-toggle-2"[^>]*aria-expanded="true"[^>]*aria-controls="groups-body"[^>]*aria-label="Esconder os grupos"/);
+  const h = await bench(2);
+  assert.equal(hasClass(h, "step-2", "left-collapsed"), false);
+  assert.equal(toggle37(h).getAttribute("aria-label"), "Esconder os grupos");
+  await toggle37(h).emit("click");
+  assert.equal(toggle37(h).getAttribute("aria-label"), "Mostrar os grupos");
+  assert.equal(toggle37(h).getAttribute("aria-expanded"), "false");
+  assert.equal(h.storage.get("fotolote.painelEsquerdo"), "fechado");
+  await toggle37(h).emit("click");
+  assert.equal(toggle37(h).getAttribute("aria-label"), "Esconder os grupos");
+  assert.equal(h.storage.get("fotolote.painelEsquerdo"), "aberto");
+  assert.equal(style37(".left-collapsed .bench-main")["grid-template-columns"].split(" ")[0], "44px");
+});
+
+test("F37: a strange stored value means open", async () => {
+  for (const value of ["", "true", "FECHADO", "{"]) {
+    const h = await bench(2, { storage: { "fotolote.painelEsquerdo": value } });
+    assert.equal(hasClass(h, "step-2", "left-collapsed"), false, value);
+    assert.equal(toggle37(h).getAttribute("aria-expanded"), "true");
+  }
+});
+
+test("F37: hiding the groups keeps the keyboard, the photo, the selection and the zoom", async () => {
+  const h = await bench(2);
+  await stripGo(h, "p2");
+  h.el("zoom-range").value = "200";
+  await h.el("zoom-range").emit("input");
+  await settle();
+  const zoom = h.el("zoom-value").textContent;
+  const src = h.el("img-after").src;
+  h.el("btn-split-group").focus(); /* it was inside the panel about to close */
+  const calls = h.calls.length;
+  await toggle37(h).emit("click");
+  await settle();
+  assert.equal(h.doc.activeElement, toggle37(h));
+  assert.equal(h.el("zoom-value").textContent, zoom);
+  assert.equal(h.el("img-after").src, src);
+  assert.deepEqual(stripCurrent(h), ["p2"]);
+  assert.equal(h.calls.length, calls, "nothing is asked again");
+});
+
+test("F37: hiding the groups lays the photo and the crop out again, as a resize does", () => {
+  const wire = APP37().split("function wireBench()")[1].split("BENCH-UI-END")[0];
+  assert.match(wire, /\.focus\(\);\s*benchRelayout\(\);/);
+  assert.match(APP37(), /function benchRelayout\(\)\s*\{\s*viewerLayout\(\);\s*loupeResized\(\);\s*if \(!crop\.open\) return;\s*cropLayout\(\);\s*cropRender\(\);/);
+});
+
+/* ---- the panels on the right ---- */
+const CONTROLS37 = ["ctrl-exposure", "ctrl-highlights", "ctrl-shadows", "ctrl-whites", "ctrl-blacks",
+  "ctrl-temperature", "btn-temperature-zero", "btn-bw-toggle", "btn-reset-controls", "btn-crop-open"];
+test("F37: Modelos, Luz, Cor, Detalhe and Corte are equal panels in that order", () => {
+  const right = PAGE37().split('class="bench-right"')[1].split('id="step2-actions"')[0];
+  const panels = [...right.matchAll(/<details id="([\w-]+)" class="[^"]*panel-section[^"]*"( open)?>\s*<summary>(?:<span[^>]*>)?([^<]*)</g)]
+    .map((m) => [m[1], m[3], Boolean(m[2])])
+    .filter(([id]) => id !== "sec-alerts-2");
+  assert.deepEqual(panels, [
+    ["presets-panel", "Modelos prontos", true], ["sec-light", "Luz", true], ["sec-color", "Cor", true],
+    ["sec-detail", "Detalhe", false], ["sec-crop", "Corte", true],
+  ]);
+  for (const id of CONTROLS37)
+    assert.equal(PAGE37().split(`id="${id}"`).length - 1, 1, id);
+  const at = CONTROLS37.map((id) => right.indexOf(`id="${id}"`));
+  assert.ok(at.every((v, i) => v > 0 && (!i || v > at[i - 1])), "the same Tab order");
+  const part = (id, next) => right.slice(right.indexOf(`id="${id}"`), right.indexOf(`id="${next}"`));
+  assert.ok(part("sec-light", "sec-color").includes('id="ctrl-blacks"'));
+  assert.ok(!part("sec-light", "sec-color").includes('id="ctrl-temperature"'));
+  assert.ok(part("sec-color", "sec-detail").includes('id="btn-bw-toggle"'));
+  assert.match(right, /<details id="sec-crop"[\s\S]*<div id="crop-panel"/);
+});
+
+test("F37: the new panels are remembered and opening the crop opens Corte", async () => {
+  const h = await bench(2, { storage: { "fotolote.secoes": '{"sec-color":false,"sec-crop":false}' } });
+  assert.equal(h.el("sec-color").open, false);
+  assert.equal(h.el("sec-crop").open, false);
+  const { h: c } = await cropBench();
+  c.el("sec-crop").open = false;
+  await cropOpen(c);
+  assert.equal(c.el("sec-crop").open, true);
+  assert.ok(style37("#step2-bench.crop-active .panel-scroll > *:not(#sec-crop)").display);
+  assert.equal(style37("#step2-bench.crop-active #sec-crop > summary").display, "none");
+});
+
+test("F37: Voltar ao automático does not make the line of Detalhe grow", () => {
+  const head = style37(".det-head");
+  const auto = style37(".det-auto");
+  assert.ok(parseInt(head["min-height"], 10) >= parseInt(auto["min-height"], 10));
+  assert.equal(head["align-items"], "center");
+  assert.equal(head["flex-wrap"], "nowrap");
+});
+
+test("F37: one strong button at a time", () => {
+  const page = PAGE37();
+  for (const id of ["btn-loupe-close", "btn-cache-clear", "btn-update-apply"])
+    assert.doesNotMatch(page.match(new RegExp(`<button[^>]*id="${id}"[^>]*>`))[0], /btn-primary/, id);
+  const selectors = rules37().flatMap((r) => names37(r.selector));
+  for (const selector of [
+    ".start:has(#session-summary-box:not(.hidden)) #btn-open-folder",
+    ".library-list > li ~ li .btn-primary",
+    ".crop-active #btn-apply-group",
+    ".workspace:has(#selection-bar:not(.hidden) #btn-sel-apply:not(:disabled)) #btn-ov-export",
+  ])
+    assert.ok(selectors.includes(selector), selector);
+  assert.notEqual(style37(".step-btn.active").background, "var(--accent)");
+});
+
+test("F37: each recent ensaio has a neutral drawing, never a thumbnail", () => {
+  const row = APP37().split("function libRow(item)")[1].split("function libRender")[0];
+  assert.match(row, /iconNode\("i-folder"/);
+  assert.doesNotMatch(row, /createElement\("img"\)/);
+});
+
+/* ---- repair after the review ---- */
+test("F37 repair: no variable points at itself, and windows darken what is behind", () => {
+  const root = root37();
+  for (const [name, value] of Object.entries(root))
+    if (name.startsWith("--")) assert.doesNotMatch(value, /var\(/, name);
+  const alpha = (name) => Number(root[name].match(/^rgba\(0, 0, 0, ([\d.]+)\)$/)[1]);
+  assert.ok(alpha("--backdrop") >= 0.6);
+  assert.ok(alpha("--shadow") >= 0.3);
+  assert.equal(style37(".modal-backdrop").background, "var(--backdrop)");
+});
+
+test("F37 repair: Gravar steps back only when the selection button can be used", () => {
+  const rule = rules37().find((r) => /btn-ov-export/.test(r.selector) && /has\(/.test(r.selector));
+  assert.match(rule.selector, /:has\(#selection-bar:not\(\.hidden\) #btn-sel-apply:not\(:disabled\)\) #btn-ov-export/);
+});
+
+test("F37 repair: a photo left out still shows that it is selected or current", () => {
+  for (const s of [".ov-cell.selected.left-out .ov-cell-photo", ".ov-cell.current.left-out .ov-cell-photo",
+    ".film-thumb.selected.left-out", ".film-thumb.current.left-out"])
+    assert.equal(style37(s)["border-color"], "var(--accent)", s);
+  for (const r of rules37())
+    if (/left-out/.test(r.selector))
+      for (const [prop] of decls37(r.body)) assert.doesNotMatch(prop, /^(opacity|filter)$/, r.selector);
+});
+
+test("F37 repair: closed groups, hidden things and the sprite are gone, and focus is never removed", () => {
+  assert.equal(style37(".left-collapsed .left-body").display, "none");
+  assert.match(style37(".hidden").display, /^none/);
+  assert.notEqual(style37(".icon-sprite").display, "none"); /* <use> needs it drawn */
+  for (const r of rules37())
+    if (/:focus-visible/.test(r.selector))
+      assert.ok(!decls37(r.body).some(([p, v]) => p === "outline" && /none|^0/.test(v)), r.selector);
+});
+
+test("F37 repair: a small window hides no command", () => {
+  const css = CSS37().replace(/\/\*[\s\S]*?\*\//g, "");
+  const hidden = [];
+  for (const part of css.split("@media").slice(1)) {
+    if (!/^[^{]*(max-height|max-width)/.test(part)) continue;
+    let depth = 0, end = part.indexOf("{");
+    for (let i = end; i < part.length; i++) {
+      if (part[i] === "{") depth++;
+      if (part[i] === "}" && !--depth) { end = i; break; }
+    }
+    for (const m of part.slice(part.indexOf("{") + 1, end).matchAll(/([^{}]+)\{([^{}]*)\}/g))
+      if (/display:\s*none|visibility:\s*hidden/.test(m[2])) hidden.push(m[1].trim());
+  }
+  assert.deepEqual([...new Set(hidden)].sort(), HIDDEN37);
+});
+/* Keys and marks are explained by the "?" button too. */
+const HIDDEN37 = [".filmstrip-help", ".filmstrip-legend", ".ov-foot .filmstrip-legend"];
+/* F37-END */
+
+// F37-BEGIN: a hint in two lines gets its own room under the crop frame.
+test("F37: the crop frame stays clear of a hint that wraps in narrow windows", async () => {
+  const bottomGap = async (hintHeight) => {
+    const { h } = await cropBench();
+    h.el("crop-hint").offsetHeight = hintHeight;
+    await cropOpen(h);
+    const box = cropBox(h);
+    return 500 - (box.top + box.height);
+  };
+  cNear(await bottomGap(18), 24, 0.6);
+  assert.ok((await bottomGap(36)) >= 44, "the frame runs under a two-line hint");
+});
+// F37-END

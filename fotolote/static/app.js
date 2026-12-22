@@ -1616,17 +1616,17 @@
   function stripMarks(photo) {
     const marks = [];
     if (photo.is_reference) {
-      marks.push(["film-mark film-mark-ref", "★", "Foto de referência do grupo"]);
+      marks.push(["film-mark film-mark-ref", "i-star", "Foto de referência do grupo"]);
     }
 
     if (photo.is_exception) {
-      marks.push(["film-mark film-mark-single", "✎", "Tem ajuste só dela"]);
+      marks.push(["film-mark film-mark-single", "i-pencil", "Tem ajuste só dela"]);
     }
     if (photo.left_out) {
-      marks.push(["film-mark film-mark-out", "✕", "Fora da gravação"]);
+      marks.push(["film-mark film-mark-out", "i-close", "Fora da gravação"]);
     }
     if (photo.geometria) {
-      marks.push(["film-mark film-mark-geo", "⟲", "Foto cortada ou girada"]);
+      marks.push(["film-mark film-mark-geo", "i-rotate", "Foto cortada ou girada"]);
     }
     return marks;
   }
@@ -1656,13 +1656,7 @@
     }
     if (marks.length) {
       const row = makeEl("span", undefined, "film-marks");
-      marks.forEach(function (m) {
-        const mark = makeEl("span", m[1], m[0]);
-        mark.setAttribute("role", "img");
-        mark.setAttribute("aria-label", m[2]);
-        mark.setAttribute("title", m[2]);
-        row.appendChild(mark);
-      });
+      marks.forEach(function (m) { row.appendChild(markNode(m)); });
       node.appendChild(row);
     }
     node.addEventListener("click", function (ev) { stripClick(photo.id, ev); });
@@ -1840,8 +1834,8 @@
   /* BENCH-UI-BEGIN: seções que abrem e fecham e painel esquerdo que se recolhe */
   const SECTIONS_KEY = "fotolote.secoes";
   const LEFT_PANEL_KEY = "fotolote.painelEsquerdo";
-  const SECTION_IDS = ["sec-light", "sec-detail", "presets-panel"];
-  const LEFT_PANEL_NAMES = { 2: "a lista de grupos" };
+  const SECTION_IDS = ["sec-light", "sec-detail", "presets-panel", "sec-color", "sec-crop"];
+  const LEFT_PANEL_NAMES = { 2: "os grupos" };
 
   /* Remembering is a comfort: a browser that refuses storage must not break the screen. */
   function readStored(key) {
@@ -1874,7 +1868,6 @@
       byId("step-" + n).classList.toggle("left-collapsed", collapsed);
       const button = byId("btn-left-toggle-" + n);
       const words = (collapsed ? "Mostrar " : "Esconder ") + LEFT_PANEL_NAMES[n];
-      button.textContent = collapsed ? "›" : "‹";
       button.setAttribute("aria-expanded", collapsed ? "false" : "true");
       button.setAttribute("aria-label", words);
       button.setAttribute("title", words);
@@ -1899,10 +1892,43 @@
         collapsed = !collapsed;
         setLeftCollapsed(collapsed);
         writeStored(LEFT_PANEL_KEY, collapsed ? "fechado" : "aberto");
+        /* F37: the keyboard stays on the button, never inside the panel that closed. */
+        byId("btn-left-toggle-" + n).focus();
+        benchRelayout();
       });
     });
   })();
+  /* F37: the photo gained or lost room: the same work a resize of the window does. */
+  function benchRelayout() {
+    viewerLayout();
+    loupeResized();
+    if (!crop.open) return;
+    cropLayout();
+    cropRender();
+  }
   /* BENCH-UI-END */
+
+  /* F37-BEGIN: one of the drawings of the sprite in index.html */
+  function iconNode(name) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "icon");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    use.setAttribute("href", "#" + name);
+    svg.appendChild(use);
+    return svg;
+  }
+
+  function markNode(mark) {
+    const node = makeEl("span", undefined, mark[0]);
+    node.setAttribute("role", "img");
+    node.setAttribute("aria-label", mark[2]);
+    node.setAttribute("title", mark[2]);
+    node.appendChild(iconNode(mark[1]));
+    return node;
+  }
+  /* F37-END */
 
   /* AUTOSAVE-UI-BEGIN: o ajuste da foto é guardado sozinho, um passo de Desfazer por controle (F25) */
   const AUTOSAVE_WORDS = {
@@ -2932,14 +2958,14 @@
   function ovMarks(item) {
     const marks = [];
     if (item.referencia) {
-      marks.push(["film-mark film-mark-ref", "★", "Foto de referência do grupo"]);
+      marks.push(["film-mark film-mark-ref", "i-star", "Foto de referência do grupo"]);
     }
 
     if (item.excecao) {
-      marks.push(["film-mark film-mark-single", "✎", "Tem ajuste só dela"]);
+      marks.push(["film-mark film-mark-single", "i-pencil", "Tem ajuste só dela"]);
     }
     if (item.fora_da_gravacao) {
-      marks.push(["film-mark film-mark-out", "✕", "Fora da gravação"]);
+      marks.push(["film-mark film-mark-out", "i-close", "Fora da gravação"]);
     }
     return marks;
   }
@@ -2997,13 +3023,7 @@
     }
     if (plan.marks.length) {
       const row = makeEl("span", undefined, "film-marks");
-      plan.marks.forEach(function (m) {
-        const mark = makeEl("span", m[1], m[0]);
-        mark.setAttribute("role", "img");
-        mark.setAttribute("aria-label", m[2]);
-        mark.setAttribute("title", m[2]);
-        row.appendChild(mark);
-      });
+      plan.marks.forEach(function (m) { row.appendChild(markNode(m)); });
       frame.appendChild(row);
     }
     if (plan.groupStart) frame.appendChild(makeEl("span", ovGroupName(item), "ov-cell-group"));
@@ -6462,6 +6482,10 @@
   function libRow(item) {
     const li = makeEl("li", undefined, "lib-item" + (item.oculto ? " lib-hidden" : ""));
     li.setAttribute("data-id", item.id);
+    /* F37: a neutral drawing, never a picture of the ensaio */
+    const icon = makeEl("span", undefined, "lib-icon");
+    icon.appendChild(iconNode("i-folder"));
+    li.appendChild(icon);
     const info = makeEl("div", undefined, "lib-info");
     const head = makeEl("div", undefined, "lib-head");
     head.appendChild(makeEl("strong", item.nome, "lib-name"));
@@ -8073,7 +8097,11 @@
     const stage = byId("crop-stage");
     const rect = typeof stage.getBoundingClientRect === "function"
       ? stage.getBoundingClientRect() : { left: 0, top: 0, width: 800, height: 500 };
-    const room = { w: Math.max(40, rect.width - 2 * CROP_PAD), h: Math.max(40, rect.height - 2 * CROP_PAD) };
+    // F37-BEGIN: a hint wrapped in two lines needs more room than the usual margin.
+    const hint = byId("crop-hint").offsetHeight || 0;
+    const pad = hint + 8 > CROP_PAD + 4 ? hint + 8 : CROP_PAD;
+    // F37-END
+    const room = { w: Math.max(40, rect.width - 2 * pad), h: Math.max(40, rect.height - 2 * pad) };
     const shape = crop.frameW / crop.frameH;
     let width = room.w;
     let height = width / shape;
@@ -8396,6 +8424,7 @@
     autosaveFlush();
     loupeClose(false);  /* DETALHE */
     crop.open = true;
+    byId("sec-crop").open = true;  /* F37: its controls live in this panel */
     crop.photoId = photo.id;
     crop.ready = false;
     crop.proposal = null;

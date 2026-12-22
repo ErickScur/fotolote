@@ -1,5 +1,6 @@
 """F27: the packaging files say what the release process relies on (checked as text)."""
 
+import importlib.util
 import re
 import tomllib
 from pathlib import Path
@@ -37,8 +38,33 @@ def test_spec_is_folder_mode_without_console_and_named_fotolote():
 
 def test_icon_has_the_windows_sizes():
     with Image.open(PKG / "fotolote.ico") as icon:
-        assert {(16, 16), (32, 32), (256, 256)} <= set(icon.info["sizes"])
+        sizes = {(n, n) for n in (16, 24, 32, 48, 64, 128, 256)}
+        assert sizes <= set(icon.info["sizes"])
     assert (PKG / "make_icon.py").is_file()
+
+
+def test_page_and_program_share_the_icon_the_script_draws():
+    """F37: the two blades of the brand, drawn by the script and never edited by hand."""
+    spec = importlib.util.spec_from_file_location("make_icon", PKG / "make_icon.py")
+    maker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(maker)
+    assert (ROOT / "fotolote" / "static" / "icone.ico").read_bytes() == (
+        PKG / "fotolote.ico"
+    ).read_bytes()
+    with Image.open(PKG / "fotolote.ico") as icon:
+        for size in maker.SIZES:
+            icon.size = (size, size)
+            saved, drawn = icon.convert("RGBA"), maker.draw(size)
+            # Another Pillow may round an edge differently; another drawing goes far beyond this.
+            off = zip(saved.tobytes(), drawn.tobytes(), strict=True)
+            assert sum(abs(a - b) for a, b in off) / len(saved.tobytes()) < 1, size
+            for (x, y), wanted in SPOTS.items():
+                found = saved.getpixel((round(size * x), round(size * y)))
+                near = max(abs(a - b) for a, b in zip(found, getattr(maker, wanted), strict=True))
+                assert near <= 12, (size, wanted)
+
+
+SPOTS = {(0.5, 0.5): "TILE", (0.2, 0.42): "DISC"}  # the opening, and the blade beside it
 
 
 def test_installer_script_is_utf8_with_bom_so_accents_survive():
