@@ -380,7 +380,7 @@
               <!-- VIEWER-ZOOM-BEGIN -->
               <div class="zoom-pair" role="group" aria-label="Ampliação">
                 <button type="button" id="btn-zoom-reset" class="btn btn-quiet" title="Mostra a foto inteira">Ajustar</button>
-                <button type="button" id="btn-zoom-actual" class="btn btn-quiet" title="Amplia até 100%: um ponto da imagem para cada ponto da tela. É uma prévia ampliada, não o arquivo final. Clique na foto para alternar entre Ajustar e 100%.">100%</button>
+                <button type="button" id="btn-zoom-actual" class="btn btn-quiet" title="Aproxima a foto até um ponto da imagem para cada ponto da tela. É uma prévia ampliada, não o arquivo final. Clique na foto para alternar entre Ajustar e Ampliar.">Ampliar</button>
               </div>
               <label class="zoom-control" for="zoom-range" title="Aproxima a foto. Com a foto aproximada, arraste para ver outra parte. Ctrl (ou Cmd) com a roda do mouse também aproxima.">
                 <input id="zoom-range" type="range" min="100" max="500" step="10" value="100" aria-label="Ampliação">
@@ -419,6 +419,24 @@
                 <img id="img-after" alt="Foto com proposta de ajustes">
               </div>
             </figure>
+            <!-- DETALHE-BEGIN: a piece of the photo at its real size -->
+            <div id="loupe-stage" class="loupe-stage hidden" role="group" aria-label="Foto em tamanho real">
+              <div class="loupe-bar">
+                <strong id="loupe-tag" class="loupe-tag">Com Detalhe</strong>
+                <button type="button" id="btn-loupe-compare" class="btn btn-secondary" title="Compara com a foto sem redução de ruído e sem nitidez, nem a automática">Ver sem Detalhe</button>
+                <button type="button" id="btn-loupe-mask" class="btn btn-secondary" aria-pressed="false" title="Branco é onde a nitidez vale; preto é o que ela poupa">Ver máscara</button>
+                <button type="button" id="btn-loupe-close" class="btn btn-primary">Fechar (Esc)</button>
+              </div>
+              <div id="loupe-view" class="loupe-view" tabindex="0" role="group" aria-label="Pedaço da foto a 100%. Arraste ou use as setas para andar.">
+                <img id="loupe-img" alt="Pedaço da foto em tamanho real" draggable="false">
+              </div>
+              <div class="loupe-lines">
+                <p id="loupe-status" class="loupe-line" role="status" aria-live="polite"></p>
+                <p id="loupe-error" class="loupe-line loupe-error" role="alert"></p>
+                <p id="loupe-note" class="loupe-line" role="status"></p>
+              </div>
+            </div>
+            <!-- DETALHE-END -->
             <!-- CROP-UI-BEGIN: moldura de corte sobre a foto inteira -->
             <div id="crop-stage" class="crop-stage hidden" aria-label="Cortar e girar a foto">
               <div id="crop-canvas" class="crop-canvas">
@@ -505,6 +523,96 @@
                 <p class="helper-text">Duplo clique no nome zera só aquele controle.</p>
               </div>
             </details>
+
+            <!-- DETALHE-BEGIN (F30) -->
+            <details id="sec-detail" class="panel-section">
+              <summary>Detalhe</summary>
+              <div class="section-body det-body">
+                <p class="helper-text">A foto na tela é reduzida e não mostra textura: confira em Ver a 100%.</p>
+                <button type="button" id="btn-detail-view" class="btn btn-secondary btn-block" title="Mostra um pedaço da foto em tamanho real. Arraste ou use as setas para andar; Esc fecha.">Ver a 100%</button>
+                <div class="det-family">
+                  <div class="det-head">
+                    <label for="det-sharpen-amount">Nitidez</label>
+                    <span id="det-sharpen-state" class="det-state">Automático</span>
+                    <button type="button" id="det-sharpen-auto" class="det-auto hidden" aria-label="Nitidez: voltar ao automático">Voltar ao automático</button>
+                  </div>
+                  <input id="det-sharpen-amount" aria-label="Nitidez: intensidade" class="det-amount" type="range" min="0" max="100" step="1" value="30" aria-valuetext="Automático">
+                </div>
+                <div class="det-family">
+                  <div class="det-head">
+                    <label for="det-luma-amount">Granulado</label>
+                    <span id="det-luma-state" class="det-state">Automático</span>
+                    <button type="button" id="det-luma-auto" class="det-auto hidden" aria-label="Granulado: voltar ao automático">Voltar ao automático</button>
+                  </div>
+                  <input id="det-luma-amount" aria-label="Granulado: intensidade" class="det-amount" type="range" min="0" max="100" step="1" value="30" aria-valuetext="Automático">
+                </div>
+                <div class="det-family">
+                  <div class="det-head">
+                    <label for="det-color-amount">Pontos de cor</label>
+                    <span id="det-color-state" class="det-state">Automático</span>
+                    <button type="button" id="det-color-auto" class="det-auto hidden" aria-label="Pontos de cor: voltar ao automático">Voltar ao automático</button>
+                  </div>
+                  <input id="det-color-amount" aria-label="Pontos de cor: intensidade" class="det-amount" type="range" min="0" max="100" step="1" value="30" aria-valuetext="Automático">
+                </div>
+                <button type="button" id="btn-detail-reset" class="btn btn-quiet" title="As três intensidades voltam ao automático">Restaurar automático</button>
+                <details id="det-advanced" class="det-advanced">
+                  <summary>Opções avançadas</summary>
+                  <h3>Nitidez</h3>
+                    <div class="slider-field">
+                      <label for="det-sharpen-radius">Raio</label>
+                      <input id="det-sharpen-radius" aria-label="Nitidez: Raio" type="range" min="0.5" max="3" step="0.1" value="1" aria-describedby="det-sharpen-radius-help">
+                      <output id="det-sharpen-radius-out" for="det-sharpen-radius">Automático</output>
+                    </div>
+                    <p id="det-sharpen-radius-help" class="helper-text det-help">Largura da borda reforçada: pequeno para fios finos, grande para contornos.</p>
+                    <div class="slider-field">
+                      <label for="det-sharpen-detail">Detalhe</label>
+                      <input id="det-sharpen-detail" aria-label="Nitidez: Detalhe" type="range" min="0" max="100" step="1" value="25" aria-describedby="det-sharpen-detail-help">
+                      <output id="det-sharpen-detail-out" for="det-sharpen-detail">Automático</output>
+                    </div>
+                    <p id="det-sharpen-detail-help" class="helper-text det-help">Quanto a textura miúda é reforçada junto com as bordas.</p>
+                    <div class="slider-field">
+                      <label for="det-sharpen-mask">Máscara</label>
+                      <input id="det-sharpen-mask" aria-label="Nitidez: Máscara" type="range" min="0" max="100" step="1" value="0" aria-describedby="det-sharpen-mask-help">
+                      <output id="det-sharpen-mask-out" for="det-sharpen-mask">Automático</output>
+                    </div>
+                    <p id="det-sharpen-mask-help" class="helper-text det-help">Poupa as áreas lisas, como a pele: quanto maior, só as bordas ganham nitidez.</p>
+                  <h3>Granulado</h3>
+                    <div class="slider-field">
+                      <label for="det-luma-detail">Detalhe</label>
+                      <input id="det-luma-detail" aria-label="Granulado: Detalhe" type="range" min="0" max="100" step="1" value="50" aria-describedby="det-luma-detail-help">
+                      <output id="det-luma-detail-out" for="det-luma-detail">Automático</output>
+                    </div>
+                    <p id="det-luma-detail-help" class="helper-text det-help">Quanto maior, mais textura fica, e mais grão também.</p>
+                    <div class="slider-field">
+                      <label for="det-luma-contrast">Contraste</label>
+                      <input id="det-luma-contrast" aria-label="Granulado: Contraste" type="range" min="0" max="100" step="1" value="0" aria-describedby="det-luma-contrast-help">
+                      <output id="det-luma-contrast-out" for="det-luma-contrast">Automático</output>
+                    </div>
+                    <p id="det-luma-contrast-help" class="helper-text det-help">Devolve o contraste local que a suavização tira.</p>
+                  <h3>Pontos de cor</h3>
+                    <div class="slider-field">
+                      <label for="det-color-detail">Detalhe</label>
+                      <input id="det-color-detail" aria-label="Pontos de cor: Detalhe" type="range" min="0" max="100" step="1" value="50" aria-describedby="det-color-detail-help">
+                      <output id="det-color-detail-out" for="det-color-detail">Automático</output>
+                    </div>
+                    <p id="det-color-detail-help" class="helper-text det-help">Protege a passagem entre uma cor e outra.</p>
+                    <div class="slider-field">
+                      <label for="det-color-smooth">Suavidade</label>
+                      <input id="det-color-smooth" aria-label="Pontos de cor: Suavidade" type="range" min="0" max="100" step="1" value="50" aria-describedby="det-color-smooth-help">
+                      <output id="det-color-smooth-out" for="det-color-smooth">Automático</output>
+                    </div>
+                    <p id="det-color-smooth-help" class="helper-text det-help">Alcança manchas de cor maiores.</p>
+                </details>
+                <fieldset class="det-take">
+                  <legend>Levar também</legend>
+                  <label><input type="checkbox" id="det-take-sharpen" aria-label="Levar também: Nitidez"> Nitidez</label>
+                  <label><input type="checkbox" id="det-take-luma" aria-label="Levar também: Granulado"> Granulado</label>
+                  <label><input type="checkbox" id="det-take-color" aria-label="Levar também: Pontos de cor"> Pontos de cor</label>
+                  <p id="det-take-note" class="helper-text" role="status"></p>
+                </fieldset>
+              </div>
+            </details>
+            <!-- DETALHE-END -->
 
             <!-- CROP-UI-BEGIN: cortar e girar -->
             <section id="crop-panel" class="crop-panel panel-section" aria-label="Cortar e girar">

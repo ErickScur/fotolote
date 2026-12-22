@@ -3,6 +3,7 @@
 import argparse
 import errno
 import http.cookies
+import io
 import json
 import math
 import os
@@ -36,6 +37,7 @@ from . import (
     update,
 )
 from . import queue as fila
+from .color import SRGB
 
 STATIC_DIR = frozen.static_dir()
 ALLOWED_HOST_NAMES = {"127.0.0.1", "localhost"}
@@ -106,6 +108,9 @@ CACHE_CLOSED_TEXT = "Não consegui abrir a pasta das prévias. Nada foi apagado.
 # F34-END
 FOLDER_TEXT = "Informe o caminho completo da pasta."
 UNEXPECTED = (TypeError, AttributeError, KeyError)
+CROP_MIN_SIDE, CROP_MAX_SIDE = 64, 1600  # DETALHE: the piece shown at 100%
+CROP_REFUSED_TEXT = "Pedido de visualização a 100% inválido."
+CROP_FAILED_TEXT = "Não foi possível mostrar esta foto a 100%."
 
 PROFILE_CHOICES = "Escolha Pen Drive, Banlek, Prova com marca ou Impressão."
 PASSAGE_LIMIT = f"Escolha de 1 a {export.MAX_DESTINATIONS} destinos para a gravação."
@@ -1026,6 +1031,7 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         self._closed = False
         self.open_jobs = OpenJobManager(self)
         self.drafts = DraftTurns()
+        self.crops = DraftTurns()  # DETALHE: the 100% view has a queue of its own
         # SERVIDOR-RAPIDO-END
         options = {
             "render": export_render,
@@ -1611,6 +1617,13 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 self._handle_diagnostics()
                 return
 
+            m_crop = re.fullmatch(
+                r"/api/sessions/([A-Za-z0-9_]+)/photos/([A-Za-z0-9_]+)/recorte", path
+            )
+            if m_crop:
+                self._handle_crop(m_crop.group(1), m_crop.group(2), payload)
+                return
+
             m_draft_prev = re.fullmatch(
                 r"/api/sessions/([A-Za-z0-9_]+)/preview/([A-Za-z0-9_]+)", path
             )
@@ -2177,6 +2190,82 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             if not self._save_failure(path, failure):  # F33
                 self._send_json(400, {"erro": "Não foi possível concluir a operação solicitada."})
         return True
+
+    # DETALHE-BEGIN: a piece of the photo at 100%, never under the server lock
+    def _handle_crop(self, session_id, source_id, payload):
+        try:
+            x, y, width, height, mode = self._crop_request(payload)
+            rev = self.server.get_session(session_id)
+            info = rev.get_source_for_preview(source_id, draft_controls=payload.get("controls"))
+
+            def draw():
+                image, box = self.server.cache.native_crop(
+                    info["source_dir"],
+                    info["rel_path"],
+                    info["kind"],
+                    info["sha256"],
+                    info["controls"],
+                    x,
+                    y,
+                    width,
+                    height,
+                    mode=mode,
+                )
+                buffer = io.BytesIO()
+                image.save(buffer, "PNG", compress_level=0, icc_profile=SRGB.tobytes())
+                return buffer.getvalue(), box
+
+            if payload.get("ultimo_vale") is True:
+                key = (session_id, source_id)
+                number, turn = self.server.crops.take(key)
+                with turn:
+                    if number != self.server.crops.latest(key):
+                        self._send_json(409, {"erro": DRAFT_REPLACED_TEXT})
+                        return
+                    data, box = draw()
+            else:
+                data, box = draw()
+        except session.SessionNotFound as missing:
+            self._send_json(404, {"erro": str(missing)})
+            return
+        except ValueError as refused:  # plain messages written for the screen
+            self._send_json(400, {"erro": str(refused)})
+            return
+        except Exception:  # noqa: BLE001 - decoder errors carry paths: never shown
+            self._send_json(400, {"erro": CROP_FAILED_TEXT})
+            return
+        self._send_bytes(
+            200,
+            "image/png",
+            data,
+            extra_headers={"Cache-Control": "no-store", "X-Fotolote-Recorte": json.dumps(box)},
+        )
+
+    @staticmethod
+    def _crop_request(payload):
+        def number(key):
+            value = payload.get(key)
+            if type(value) not in (int, float) or not 0 <= value <= 1:  # NaN fails too
+                raise ValueError(CROP_REFUSED_TEXT)
+            return float(value)
+
+        def side(key):
+            value = payload.get(key)
+            if type(value) is not int or not CROP_MIN_SIDE <= value <= CROP_MAX_SIDE:
+                raise ValueError(CROP_REFUSED_TEXT)
+            return value
+
+        mode = payload.get("modo", "com")
+        controls = payload.get("controls")
+        if (
+            mode not in preview.CROP_MODES
+            or (controls is not None and type(controls) is not dict)
+            or type(payload.get("ultimo_vale", False)) is not bool
+        ):
+            raise ValueError(CROP_REFUSED_TEXT)
+        return number("x"), number("y"), side("largura"), side("altura"), mode
+
+    # DETALHE-END
 
     # ---------------------------------------------------- F20: relink, previews, decisions
     @staticmethod

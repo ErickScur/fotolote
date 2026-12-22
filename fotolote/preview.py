@@ -32,6 +32,8 @@ DETAIL_MIN_BYTES = 32 * 1024 * 1024  # ...but never less than this (a dozen big 
 THUMB_SIZE = 240  # long side of the overview thumbnails (F25)
 THUMB_EVICT_EVERY = 50  # thumbnails are tiny: the byte budget is checked once per so many
 THUMB_WORKERS = 3  # thumbnails decoded side by side; more only fights for the disk and memory
+CROP_MODES = ("com", "sem", "mascara")  # DETALHE: the 100% view
+CROP_STRIPS = 4  # rows of a 100% piece worked side by side
 JPEG_START, JPEG_END = b"\xff\xd8", b"\xff\xd9"
 RESERVED_NAME = re.compile(r"fotolote-[0-9a-f]{32}\.jpg")
 # E1-IMAGEM-BEGIN
@@ -40,6 +42,7 @@ BASE_ENTRIES = 8  # reduced linear pictures kept in memory: a new adjustment ski
 BASE_MAX_BYTES = 192 * 1024 * 1024  # ...and never more than this (a detail picture is ~46 MB)
 DIGEST_MEMORY = 4096  # originals whose checked hash is remembered by size and date
 _PLANES = ThreadPoolExecutor(max_workers=3)  # colour planes of one exact reduction
+_STRIPS = ThreadPoolExecutor(max_workers=CROP_STRIPS)  # DETALHE: its own, filters use theirs
 # E1-IMAGEM-END
 
 
@@ -135,6 +138,41 @@ def _fit_long_side(linear, size):
     return np.clip(np.stack(planes, axis=-1), 0.0, None).astype(np.float32)
 
 
+def _pack(linear):
+    """(16-bit codes, top): the square root of the light, finer than half precision (DETALHE).
+
+    Half precision has 2048 steps up to white, too few once a strong recipe multiplies them.
+    `linear` is only read; it is worked by rows to keep the temporaries small.
+    """
+    top = max(float(linear.max()), 1e-6)
+    codes = np.empty(linear.shape, np.uint16)
+    for start in range(0, len(linear), 256):
+        rows = np.clip(linear[start : start + 256], 0, None) / top
+        codes[start : start + 256] = np.rint(np.sqrt(rows, dtype=np.float32) * 65535)
+    codes.setflags(write=False)
+    return codes, top
+
+
+def _unpack(codes, top):
+    root = codes.astype(np.float32) * np.float32(np.sqrt(top) / 65535)
+    return root * root
+
+
+def _apply_strips(piece, controls):
+    """`tone.apply` in overlapping horizontal strips: the same pixels, sooner (DETALHE)."""
+    rows, margin = piece.shape[0], tone.DETAIL_MARGIN
+    step = max(-(-rows // CROP_STRIPS), 4 * margin)
+
+    def one(top):
+        up = max(top - margin, 0)
+        done = tone.apply(piece[up : top + step + margin], controls)
+        return done[top - up : top - up + step]
+
+    if step >= rows:
+        return tone.apply(piece, controls)
+    return np.concatenate(list(_STRIPS.map(one, range(0, rows, step))))
+
+
 def _load_proxy_linear(path, kind, max_size, native=False):
     """Load half-resolution linear sRGB bounded by max_size, opening NEF only once.
 
@@ -219,6 +257,9 @@ class ProxyCache:
         self._bytes = 0
         self._bases = OrderedDict()
         self._digests = {}
+        # DETALHE: one native picture for the 100% view, one native decoding at a time
+        self._native = None  # (key, codes, top): see _pack; after crop and turn
+        self._native_decoding = threading.Lock()
         if self.cache_dir.exists():
             entries = []
             for item in self._managed_files():
@@ -324,6 +365,8 @@ class ProxyCache:
             if variant == "before"
             else tone.normalize_controls(controls if controls is not None else tone.neutral())
         )
+        # DETALHE: manual detail is only real at full size (native_crop); same key, same pixels
+        effective = tone.without_detail(effective)
         key = self._cache_key(expected_sha256, variant, effective, size)
         self.cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         target = self.cache_dir / f"{key}.jpg"
@@ -439,6 +482,76 @@ class ProxyCache:
 
     # E1-IMAGEM-END
 
+    # DETALHE-BEGIN: the 100% view, at the size and with the calculation of the recording
+
+    def native_crop(
+        self, source_dir, rel_path, kind, expected_sha256, controls, x, y, width, height, mode="com"
+    ):
+        """(picture, box) of a piece of the photo as it will be recorded, before compression.
+
+        `x`, `y` (0..1) are the centre on the photo already cropped and turned. `mode`: "com";
+        "sem" (noise reduction and sharpening off); "mascara" (where the sharpening acts).
+        A photo smaller than asked gives what there is. Only the piece, with the reach of the
+        filters around it, goes through the recipe.
+        """
+        if mode not in CROP_MODES:
+            raise ValueError("Modo de visualização inválido")
+        validate_outside_source(self.cache_dir, source_dir)
+        rel = Path(rel_path)
+        if rel.is_absolute() or ".." in rel.parts:
+            raise ValueError("Caminho relativo inválido")
+        effective = tone.normalize_controls(controls if controls is not None else tone.neutral())
+        if mode == "sem":
+            effective = {**tone.without_detail(effective), "denoise": 0.0, "sharpen": 0.0}
+        base, top = self._native_base(
+            Path(source_dir) / rel, kind, expected_sha256, effective.get("geometry")
+        )
+        full_height, full_width = base.shape[:2]
+        width, height = min(width, full_width), min(height, full_height)
+        x0 = min(max(round(x * full_width - width / 2), 0), full_width - width)
+        y0 = min(max(round(y * full_height - height / 2), 0), full_height - height)
+        margin = tone.DETAIL_MARGIN
+        left, up = max(x0 - margin, 0), max(y0 - margin, 0)
+        piece = _unpack(base[up : y0 + height + margin, left : x0 + width + margin], top)
+        inner = (slice(y0 - up, y0 - up + height), slice(x0 - left, x0 - left + width))
+        if mode == "mascara":
+            plane = tone.sharpen_mask(piece, effective)[inner]
+            grey = np.rint(plane * 255).astype(np.uint8)
+            image = Image.fromarray(np.stack([grey, grey, grey], axis=-1), "RGB")
+        else:
+            image = encode(_apply_strips(piece, effective)[inner])
+        box = {
+            "x0": x0,
+            "y0": y0,
+            "largura": width,
+            "altura": height,
+            "foto_largura": full_width,
+            "foto_altura": full_height,
+        }
+        return image, box
+
+    def _native_base(self, src_file, kind, expected_sha256, geo):
+        """The full photo after crop and turn, as `_pack` gives it (~144 MB at 24 MP)."""
+        from . import export  # export imports this module
+
+        self._check_source(src_file, expected_sha256)
+        key = (expected_sha256, kind, json.dumps(geo, sort_keys=True))
+        with self._native_decoding:  # a second request waits instead of decoding again
+            with self._state:
+                held = self._native
+            if held is not None and held[0] == key:
+                return held[1:]
+            with self._state:
+                self._native = None  # the old picture leaves before the new one is read
+            held = None
+            linear = geometry.apply(export.load_full_linear(src_file, kind), geo)
+            packed = _pack(linear)
+            with self._state:
+                self._native = (key, *packed)
+        return packed
+
+    # DETALHE-END
+
     # ------------------------------------------------ small thumbnails of the edited photo (F25)
 
     def _write_jpeg(self, image, target, quality):
@@ -503,7 +616,7 @@ class ProxyCache:
     @staticmethod
     def _thumb_controls(controls):
         effective = tone.normalize_controls(controls if controls is not None else tone.neutral())
-        return {**effective, "denoise": 0.0, "sharpen": 0.0}
+        return {**tone.without_detail(effective), "denoise": 0.0, "sharpen": 0.0}
 
     def thumbnail_tag(self, expected_sha256, controls=None, size=THUMB_SIZE):
         """Name of the thumbnail of these controls (its ETag), known without building it."""
@@ -665,6 +778,7 @@ class ProxyCache:
             freed += size
         with self._state:  # E1-IMAGEM: what was cleared is decoded again when asked
             self._bases.clear()
+            self._native = None  # DETALHE
         return {
             "arquivos_removidos": removed,
             "bytes_liberados": freed,

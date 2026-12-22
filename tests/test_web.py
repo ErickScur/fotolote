@@ -1790,7 +1790,7 @@ def test_preset_export_and_import_routes(running_server):
     for bad in (
         {"conteudo": {"esquema": "x"}},
         {"conteudo": "texto"},
-        {"conteudo": {**exported["conteudo"], "versao": 2}},
+        {"conteudo": {**exported["conteudo"], "versao": 3}},
         {},
     ):
         code, body = _api(base, tok, f"{root}/import", "POST", bad)
@@ -5116,7 +5116,7 @@ def test_f34_inspect_reads_only(make_server, tmp_path):
     body = call(server, "/api/archive/inspect", "POST", {"arquivo": str(file)})[1]
     assert body["aviso_motor"] and body["nome"] == "segredo"
     assert "escolhidas" in body["aviso_escopo"]
-    document["versao"] = 3
+    document["versao"] = 4
     file.write_text(json.dumps(document), encoding="utf-8")
     code, body = call(server, "/api/archive/inspect", "POST", {"arquivo": str(file)})
     assert code == 400 and "versão" in body["erro"] and str(tmp_path) not in body["erro"]

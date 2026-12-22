@@ -294,7 +294,7 @@ def test_import_refuses_hostile_documents(doc):
 
 def test_import_refuses_other_version_with_specific_text():
     doc = hostile()
-    doc["versao"] = 2
+    doc["versao"] = 3
     with pytest.raises(presets.PresetError, match="outra versão do programa"):
         presets.import_document(doc)
     doc["versao"] = True

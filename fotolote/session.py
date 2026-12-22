@@ -879,8 +879,11 @@ def _merge_controls_for_photo(existing_controls, incoming, iso, *, allow_geometr
             candidate["geometry"] = base["geometry"]
     if incoming.get("wb") is None:
         candidate["wb"] = base["wb"]
+    if "detail" in incoming:  # DETALHE: by family; object is manual, None is automatic
+        candidate["detail"] = _merge_detail(base.get("detail"), incoming["detail"])
     normalized = tone.normalize_controls(candidate)
-    if "denoise" not in incoming or "sharpen" not in incoming:
+    only_detail = set(incoming) == {"detail"}  # DETALHE: nothing else was asked to change
+    if not only_detail and ("denoise" not in incoming or "sharpen" not in incoming):
         if iso is not None and int(iso) > 0:
             auto_denoise, auto_sharpen = tone.noise(int(iso), normalized["exposure_ev"])
         else:
@@ -890,6 +893,17 @@ def _merge_controls_for_photo(existing_controls, incoming, iso, *, allow_geometr
         if "sharpen" not in incoming:
             normalized["sharpen"] = auto_sharpen
     return normalized
+
+
+# DETALHE-BEGIN
+def _merge_detail(existing, incoming):
+    """The families sent replace the stored ones; the others stay. None clears them all."""
+    if incoming is None:
+        return None
+    return {**(existing or {}), **tone.check_detail(incoming)}
+
+
+# DETALHE-END
 
 
 class StackNotFound(ValueError):
@@ -2044,7 +2058,10 @@ class ReviewSession:
         if ref_read is None:
             raise ValueError("Não consegui ler a foto de referência.")
         ref_controls = _merge_controls_for_photo(existing_of[ref_id], controls, ref_row["iso"])
-        reference = autoadjust.measure_reference(ref_read[0], ref_controls, ref_read[1]["boxes"])
+        # DETALHE: thumbnails are measured without the manual filters, real only at full size
+        reference = autoadjust.measure_reference(
+            ref_read[0], tone.without_detail(ref_controls), ref_read[1]["boxes"]
+        )
 
         def target(row):  # SESSAO-RAPIDA: one photo, computed side by side with the others
             existing = tone.normalize_controls(existing_of[row["id"]])
@@ -2056,7 +2073,7 @@ class ReviewSession:
                 got = read(row)
                 if got is None:
                     return None
-                solve_in = {**ref_controls, "wb": existing["wb"]}
+                solve_in = {**tone.without_detail(ref_controls), "wb": existing["wb"]}
                 result = autoadjust.adapt(got[0], reference, solve_in, got[1]["boxes"])
                 incoming = {
                     **controls,
@@ -3124,8 +3141,10 @@ class ReviewSession:
         if found and row["readable"]:
             frame = self._photo_frame(sess, row, existing)
             reference = self._reference_controls(row)
+            reference = reference and tone.without_detail(reference)
         if frame is not None:
-            measured = alerts.alert_details(frame, controls=existing, detector=self._detector)
+            shown = tone.without_detail(existing)  # DETALHE: the frame is a thumbnail
+            measured = alerts.alert_details(frame, controls=shown, detector=self._detector)
             details = measured["detalhes"]
             faces = {"boxes": measured["faces"], "status": measured["detector_status"]}
         cards = []
@@ -3156,7 +3175,7 @@ class ReviewSession:
                 suggested = alerts.suggest_fix(
                     name,
                     frame,
-                    existing,
+                    shown,
                     detector=self._detector,
                     face_result=faces,
                     reference_controls=reference,
@@ -3824,7 +3843,7 @@ class ReviewSession:
     ):
         if type(include_left_out) is not bool:
             raise ReviewRefused(BAD_REQUEST_TEXT)
-        allowed = set(alerts.LIGHT_KEYS) - {"wb"} | {"denoise", "sharpen"}
+        allowed = set(alerts.LIGHT_KEYS) - {"wb"} | {"denoise", "sharpen", "detail"}
         if preset_id is None and (
             type(controls) is not dict or not controls or set(controls) - allowed
         ):

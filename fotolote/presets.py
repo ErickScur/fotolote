@@ -24,6 +24,9 @@ CONTROLS = (
     "bw",
     "denoise",
     "sharpen",
+    "detail_sharpen",
+    "detail_luma",
+    "detail_color",
 )
 LABELS = {
     "exposure_ev": "Exposição",
@@ -35,7 +38,13 @@ LABELS = {
     "bw": "Preto e Branco",
     "denoise": "Redução de ruído",
     "sharpen": "Nitidez",
+    "detail_sharpen": "Nitidez detalhada",
+    "detail_luma": "Granulado",
+    "detail_color": "Pontos de cor",
 }
+# DETALHE: model control -> family of the recipe's `detail` block (manter, definir, adaptar)
+DETAIL = {f"detail_{family}": family for family in tone.DETAIL_DEFAULTS}
+DETAIL_VERSION = 2  # of a model file that mentions any of them; the others stay VERSION
 # Allowed value range of "definir" per control, the same ones tone.normalize_controls clamps to.
 SET_RANGE = {
     "exposure_ev": (-tone.MANUAL_EV_LIMIT, tone.MANUAL_EV_LIMIT),
@@ -112,6 +121,8 @@ def _control(name, spec):
         raise PresetError(f"A operação escolhida para {label} não existe.")
     if op == "manter":
         return {"op": "manter"}
+    if name in DETAIL:
+        return _detail_control(name, op, spec.get("valor"))
     if name == "bw":
         if op not in ("definir",) or type(spec.get("valor")) is not bool:
             raise PresetError("Preto e Branco só pode ser mantido, ligado ou desligado.")
@@ -126,6 +137,46 @@ def _control(name, spec):
         "op": "somar" if op == "somar" else "definir",
         "valor": _number(spec["valor"], low, high, label),
     }
+
+
+# DETALHE-BEGIN
+def _detail_control(name, op, value):
+    """ "definir" carries the whole family; "adaptar" gives it back to the automatic."""
+    label = LABELS[name]
+    if op == "adaptar":
+        return {"op": "adaptar"}
+    if op != "definir" or type(value) is not dict:
+        raise PresetError(f"O ajuste de {label} está incompleto.")
+    for key, number in value.items():
+        if key not in tone.DETAIL_DEFAULTS[DETAIL[name]]:
+            raise PresetError(f"O ajuste de {label} tem campos que o programa não conhece.")
+        _number(number, *tone.DETAIL_LIMITS[key], label)
+    return {"op": "definir", "valor": tone.normalize_detail_family(DETAIL[name], value)}
+
+
+def _resolve_detail(base, spec, strength):
+    """Base block with the model's families: between two manual values the intensity
+    interpolates; from automatic (or back to it) the change happens from half way."""
+    block = dict(base.get("detail") or {})
+    for name, family in DETAIL.items():
+        item = spec.get(name)
+        if item is None or item["op"] == "manter":
+            continue
+        if item["op"] == "definir" and family in block:
+            block[family] = {
+                key: value + (item["valor"][key] - value) * strength
+                for key, value in block[family].items()
+            }
+        elif strength >= 0.5:
+            if item["op"] == "definir":
+                block[family] = dict(item["valor"])
+            else:
+                block.pop(family, None)
+    block.pop("v", None)
+    return block or None
+
+
+# DETALHE-END
 
 
 def _suggestion(raw):
@@ -198,7 +249,7 @@ def resolve(base_controls, model, intensity, iso):
     # Exposure first: the adaptive noise controls depend on the final gain.
     for name in CONTROLS:
         item = spec.get(name)
-        if item is None or item["op"] == "manter" or name in ADAPTIVE:
+        if item is None or item["op"] == "manter" or name in ADAPTIVE or name in DETAIL:
             continue
         if name == "bw":
             if strength >= 0.5:
@@ -220,6 +271,7 @@ def resolve(base_controls, model, intensity, iso):
             else:
                 target = item["valor"]
             out[name] = base[name] + (target - base[name]) * strength
+    out["detail"] = _resolve_detail(base, spec, strength)
     return tone.normalize_controls(out)
 
 
@@ -227,14 +279,18 @@ def from_controls(nome, cena, controles):
     """Build a model from the control values currently shown on screen."""
     if type(controles) is not dict:
         raise PresetError("Os ajustes do modelo são inválidos.")
-    present = {k: v for k, v in controles.items() if k in CONTROLS}
+    present = {k: v for k, v in controles.items() if k in CONTROLS or k == "detail"}
     try:
         values = tone.normalize_controls(present)
     except ValueError:
         raise PresetError("Algum ajuste atual tem um valor inválido.") from None
     spec = {}
+    manual = values.get("detail") or {}
     for name in CONTROLS:
-        if name == "bw":
+        if name in DETAIL:
+            if DETAIL[name] in manual:
+                spec[name] = {"op": "definir", "valor": manual[DETAIL[name]]}
+        elif name == "bw":
             if values["bw"]:
                 spec["bw"] = {"op": "definir", "valor": True}
         elif name in present:
@@ -265,7 +321,16 @@ def describe(model, intensity):
                     {"controle": LABELS[name], "texto": "liga" if item["valor"] else "desliga"}
                 )
             continue
-        if item["op"] == "somar":
+        if name in DETAIL:
+            if item["op"] == "definir" and strength >= 0.5:
+                text = "passa a valer o ajuste manual do modelo"
+            elif item["op"] == "definir":
+                text = "aproxima quem já tem ajuste manual do ajuste do modelo"
+            elif strength >= 0.5:
+                text = "volta ao automático"
+            else:
+                continue
+        elif item["op"] == "somar":
             text = f"soma {_fmt(item['valor'] * strength, signed=True)}"
         elif item["op"] == "adaptar" and name in ADAPTIVE:
             text = "ajusta pelo ISO de cada foto"
@@ -319,7 +384,7 @@ def export_document(model):
     clean = validate(model)
     return {
         "esquema": SCHEMA,
-        "versao": VERSION,
+        "versao": DETAIL_VERSION if set(clean["controles"]) & set(DETAIL) else VERSION,
         "modelo": {key: clean[key] for key in ("nome", "cena", "controles", "sugestao")},
     }
 
@@ -348,10 +413,13 @@ def import_document(doc):
         version = doc["versao"]
         if type(version) is not int:
             raise PresetError(UNREADABLE)
-        if version != VERSION:
+        if version not in (VERSION, DETAIL_VERSION):
             raise PresetError(OTHER_VERSION)
         raw = doc["modelo"]
         if type(raw) is not dict or set(raw) - IMPORT_KEYS:
+            raise PresetError(UNREADABLE)
+        controls = raw.get("controles")
+        if version == VERSION and type(controls) is dict and set(controls) & set(DETAIL):
             raise PresetError(UNREADABLE)
         for text in _strings(raw):
             if "/" in text or "\\" in text or "://" in text:

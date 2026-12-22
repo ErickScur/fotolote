@@ -946,7 +946,7 @@ def refused(tmp_path, source, path):
 
 def test_restore_refuses_wrong_version_schema_and_garbage(tmp_path):
     source, _, doc = valid_document(tmp_path)
-    assert "outra versão" in refused(tmp_path, source, write_doc(tmp_path, {**doc, "versao": 3}))
+    assert "outra versão" in refused(tmp_path, source, write_doc(tmp_path, {**doc, "versao": 4}))
     refused(tmp_path, source, write_doc(tmp_path, {**doc, "versao": "1"}))
     refused(tmp_path, source, write_doc(tmp_path, {**doc, "esquema": "outro"}))
     refused(tmp_path, source, write_doc(tmp_path, [1, 2]))

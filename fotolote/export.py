@@ -518,8 +518,8 @@ def _estimate_for(rev, plan, source_dir, target, params, disk_usage):
 # ------------------------------------------------------------------------------- rendering
 
 
-def render_linear(path, kind, controls):
-    """Full-resolution linear sRGB (float32, upright) with the recipe applied."""
+def load_full_linear(path, kind):
+    """The whole photo at native size as linear sRGB (float32, upright), before any change."""
     if kind == "nef":
         with rawpy.imread(str(path)) as raw:
             if raw.sizes.raw_height * raw.sizes.raw_width > develop.MAX_PIXELS:
@@ -539,6 +539,12 @@ def render_linear(path, kind, controls):
         with Image.open(path) as original:
             size = max(original.size)
         linear = develop.load_linear(path, "jpeg", size)
+    return linear
+
+
+def render_linear(path, kind, controls):
+    """Full-resolution linear sRGB (float32, upright) with the recipe applied."""
+    linear = load_full_linear(path, kind)
     linear = geometry.apply(linear, controls.get("geometry"))  # turn and crop before tone
     return tone.apply(linear, controls)
 

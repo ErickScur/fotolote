@@ -341,6 +341,7 @@ class RelinkManager:
 
 SCHEMA_NAME = "fotolote-arquivo"
 SCHEMA_VERSION = 2
+DETAIL_SCHEMA_VERSION = 3  # DETALHE: only when some photo has manual detail
 MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
 MAX_PHOTOS = 200_000
 MAX_GROUPS = 100_000
@@ -375,6 +376,7 @@ CONTROL_KEYS = {
     "wb",
     "denoise",
     "sharpen",
+    "detail",
 }
 HEX64 = frozenset("0123456789abcdef")
 
@@ -548,7 +550,9 @@ def _build(rev):
     document = {
         "escopo": scope,
         "esquema": SCHEMA_NAME,
-        "versao": SCHEMA_VERSION,
+        "versao": DETAIL_SCHEMA_VERSION
+        if any("detail" in photo["controles"] for photo in photos)
+        else SCHEMA_VERSION,
         "criado_em": datetime.now().astimezone().isoformat(timespec="seconds"),
         "motor": {"nome": "fotolote-export", "versao": export.ENGINE_VERSION},
         "ensaio": {"nome": source_dir.name},
@@ -589,6 +593,26 @@ def _number(value, low, high, label):
     return value
 
 
+# DETALHE-BEGIN
+def _strict_detail(raw):
+    """The stored block as written by the program: only manual families, all in range."""
+    from . import tone
+
+    if type(raw) is not dict or raw.get("v") != 1 or type(raw.get("v")) is not int:
+        raise ValueError(NOT_AN_ARCHIVE_TEXT)
+    families = {key: value for key, value in raw.items() if key != "v"}
+    if not families or set(families) - set(tone.DETAIL_DEFAULTS):
+        raise ValueError(NOT_AN_ARCHIVE_TEXT)
+    for family, params in families.items():
+        if type(params) is not dict or set(params) - set(tone.DETAIL_DEFAULTS[family]):
+            raise ValueError(NOT_AN_ARCHIVE_TEXT)
+        for key, value in params.items():
+            _number(value, *tone.DETAIL_LIMITS[key], NOT_AN_ARCHIVE_TEXT)
+
+
+# DETALHE-END
+
+
 def _strict_controls(raw):
     from . import tone
 
@@ -607,6 +631,8 @@ def _strict_controls(raw):
     for key, (low, high) in limits.items():
         if key in raw:
             _number(raw[key], low, high, NOT_AN_ARCHIVE_TEXT)
+    if "detail" in raw:
+        _strict_detail(raw["detail"])
     if "bw" in raw and type(raw["bw"]) is not bool:
         raise ValueError(NOT_AN_ARCHIVE_TEXT)
     wb = raw.get("wb")
@@ -623,6 +649,12 @@ def _strict_controls(raw):
                 raise ValueError(NOT_AN_ARCHIVE_TEXT)
             raw = {**raw, "wb": {**wb, "mode": _clean_text(wb["mode"])}}
     return tone.normalize_controls(raw)
+
+
+def _versioned_controls(raw, version):
+    if version < DETAIL_SCHEMA_VERSION and type(raw) is dict and "detail" in raw:
+        raise ValueError(NOT_AN_ARCHIVE_TEXT)  # DETALHE: older versions never carried it
+    return _strict_controls(raw)
 
 
 def _clean_text(value):
@@ -660,7 +692,7 @@ def validate_document(document):
     version = document.get("versao")
     if type(version) is not int:
         raise ValueError(NOT_AN_ARCHIVE_TEXT)
-    if version not in (1, SCHEMA_VERSION):
+    if version not in (1, SCHEMA_VERSION, DETAIL_SCHEMA_VERSION):
         raise ValueError(OTHER_VERSION_TEXT)
     motor = document.get("motor")
     if type(motor) is not dict:
@@ -707,7 +739,7 @@ def validate_document(document):
                 "sha256": checksum,
                 "tipo": raw["tipo"],
                 "grupo": group,
-                "controles": _strict_controls(raw.get("controles")),
+                "controles": _versioned_controls(raw.get("controles"), version),
                 "revisao": revision,
                 "excecao": raw["excecao"],
                 "motivo": _text(raw.get("motivo_excecao"), 200, optional=True),

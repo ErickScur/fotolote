@@ -69,6 +69,75 @@ REVIEW_ATTENTION = (REVIEW_UNCERTAIN, REVIEW_FIT_LIMIT, REVIEW_UNLIT)
 
 LUMA = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
 
+# DETALHE-BEGIN (F30): the optional `detail` block of a recipe; one entry per manual family
+DETAIL_VERSION = 1
+DETAIL_DEFAULTS = {
+    "sharpen": {"amount": 0.3, "radius": 1.0, "detail": 0.25, "mask": 0.0},
+    "luma": {"amount": 0.3, "detail": 0.5, "contrast": 0.0},
+    "color": {"amount": 0.3, "detail": 0.5, "smooth": 0.5},
+}
+DETAIL_LIMITS = {
+    "amount": (0.0, 1.0),
+    "radius": (0.5, 3.0),
+    "detail": (0.0, 1.0),
+    "mask": (0.0, 1.0),
+    "contrast": (0.0, 1.0),
+    "smooth": (0.0, 1.0),
+}
+DETAIL_MARGIN = 30  # pixels; farthest reach of every filter together (detail.reach, tested)
+BAD_DETAIL = "Ajuste de detalhe inválido"
+
+
+def normalize_detail_family(family, raw):
+    """One manual family, complete and inside its limits; the input is not modified."""
+    defaults = DETAIL_DEFAULTS[family]
+    if type(raw) is not dict or set(raw) - set(defaults):
+        raise ValueError(BAD_DETAIL)
+    out = {}
+    for name, default in defaults.items():
+        value = raw.get(name, default)
+        if value is None:
+            raise ValueError(BAD_DETAIL)
+        out[name] = r4(clamp(_finite_number(value), *DETAIL_LIMITS[name]))
+    return out
+
+
+def check_detail(raw):
+    """The block as a dict of the families it mentions (None means automatic), or ValueError."""
+    if type(raw) is not dict or set(raw) - {"v", *DETAIL_DEFAULTS}:
+        raise ValueError(BAD_DETAIL)
+    version = raw.get("v", DETAIL_VERSION)
+    if type(version) is not int or version != DETAIL_VERSION:
+        raise ValueError(BAD_DETAIL)
+    return {
+        family: None if raw[family] is None else normalize_detail_family(family, raw[family])
+        for family in DETAIL_DEFAULTS
+        if family in raw
+    }
+
+
+def normalize_detail(raw):
+    """The stored form of the block, or None when nothing is manual."""
+    if raw is None:
+        return None
+    manual = {k: v for k, v in check_detail(raw).items() if v is not None}
+    return {"v": DETAIL_VERSION, **manual} if manual else None
+
+
+def without_detail(controls):
+    """The controls for a reduced picture: manual detail is only real at full size."""
+    return {key: value for key, value in controls.items() if key != "detail"}
+
+
+def sharpen_mask(linear, controls):
+    """Plane 0..1 of where the sharpening of this recipe acts, at the size given."""
+    from . import detail
+
+    return detail.mask(_toned(linear, controls), controls)
+
+
+# DETALHE-END
+
 
 def clamp(value, low, high):
     return min(max(value, low), high)
@@ -138,6 +207,9 @@ def normalize_controls(controls):
     geo = geometry.normalize(controls.get("geometry"))
     if geo is not None:  # absent when neutral: old recipes keep their exact shape
         result["geometry"] = geo
+    block = normalize_detail(controls.get("detail"))
+    if block is not None:  # absent when all automatic: the same rule
+        result["detail"] = block
     return result
 
 
@@ -411,8 +483,8 @@ def scale(x, factor):
     return x * factor[..., None]
 
 
-def apply(linear, controls):
-    """Run the recipe on linear RGB; the input is never modified."""
+def _toned(linear, controls):
+    """White balance, temperature, Exposure and curve: everything before the spatial filters."""
     x = np.asarray(linear, dtype=np.float32) * np.asarray(controls["wb"]["gains"], np.float32)
     temperature = float(controls.get("temperature", 0.0))
     if temperature != 0.0:
@@ -432,8 +504,18 @@ def apply(linear, controls):
         whites=whites,
         blacks=blacks,
     )
-    x = scale(x, (ratio / np.maximum(y, 1e-6)).astype(np.float32))
+    return scale(x, (ratio / np.maximum(y, 1e-6)).astype(np.float32))
+
+
+def apply(linear, controls):
+    """Run the recipe on linear RGB; the input is never modified."""
+    x = _toned(linear, controls)
     d = controls["denoise"]
+    if controls.get("detail"):  # F30: manual families; an old recipe never comes here
+        from . import detail
+
+        x = detail.run(x, controls)
+        d = 0
     if d > 0:
         y = x @ LUMA
         chroma = x - y[..., None]
@@ -441,7 +523,7 @@ def apply(linear, controls):
         chroma = (1 - d) * chroma + d * smooth
         y = (1 - 0.3 * d) * y + 0.3 * d * blur(y, 0.8)
         x = (y[..., None] + chroma).astype(np.float32)
-    if controls["sharpen"] > 0:
+    if controls["sharpen"] > 0 and not controls.get("detail"):
         y = x @ LUMA
         delta = controls["sharpen"] * np.clip(y - blur(y, 1.0), -0.05, 0.05)
         x = scale(x, ((y + delta) / np.maximum(y, 1e-6)).astype(np.float32))
@@ -500,7 +582,7 @@ def fit(linear, proposal, iso, *, relax_shadows=True):
     allowed_frame = CLIP_SOFT + BACKGROUND_CLIP_SHARE * float((background & ~gone).mean())
 
     def over(sharpened=False):
-        plain = {**controls, "denoise": 0.0}
+        plain = {**without_detail(controls), "denoise": 0.0}
         if not sharpened:
             plain["sharpen"] = 0.0
         after_channel, after_blown = _clip_marks(apply(linear, plain))

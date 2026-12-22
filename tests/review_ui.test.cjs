@@ -41,7 +41,10 @@ function harness(opts = {}) {
     careApi = null,
     groupApi = null,
     extraApi = opts.extra || null,
-    stacksApi = null;
+    stacksApi = null,
+    cropApi = null; /* DETALHE: the piece shown at 100% */
+  const cropCalls = [],
+    revoked = [];
   /* F33: the list of ensaios; by default one session is open and the list is empty. */
   let libraryApi = opts.library || null;
   const stacksCalls = [],
@@ -93,6 +96,7 @@ function harness(opts = {}) {
       this.attrs = {};
       this.disabled = false;
       this.checked = false;
+      this.dataset = {};
       this.scrollLeft = 0;
       this.focus = () => {
         focusLog.push(this.id);
@@ -252,7 +256,10 @@ function harness(opts = {}) {
           },
         }
       : {}),
-    URL: { createObjectURL: () => `blob:${++blobId}`, revokeObjectURL() {} },
+    URL: {
+      createObjectURL: () => `blob:${++blobId}`,
+      revokeObjectURL: (url) => revoked.push(url),
+    },
     setInterval() {},
     localStorage: {
       getItem: (k) => {
@@ -290,6 +297,11 @@ function harness(opts = {}) {
         return { ok: out.status < 400, status: out.status, json: async () => out.body };
       }
       if (netFail) throw new TypeError("Failed to fetch");
+      if (/\/recorte$/.test(path)) { /* DETALHE */
+        const body = JSON.parse(opts.body);
+        cropCalls.push({ path, body, signal: opts.signal });
+        return cropApi ? cropApi(body) : cropAnswer(body);
+      }
       if (isThumb) {
         // Filmstrip thumbnails: kept apart so they never mix with the viewer requests.
         thumbCalls.push(path);
@@ -426,6 +438,9 @@ function harness(opts = {}) {
     presetCalls,
     library: (fn) => (libraryApi = fn),
     queueCalls,
+    cropCalls,
+    revoked,
+    crop: (fn) => (cropApi = fn),
     careCalls,
     care: (fn) => (careApi = fn),
     group: (fn) => (groupApi = fn),
@@ -4625,7 +4640,12 @@ function l05Server(h, over = {}) {
       const p = byId(auto[1]);
       if (body.recipe_revision_id !== p.recipe_revision_id)
         return { status: 409, body: { erro: "A foto mudou. Recarregue a página." } };
+      /* DETALHE: the server merges the detail block family by family */
+      const detail = { ...(p.controls.detail || {}), ...(body.controls.detail || {}) };
+      for (const family of Object.keys(detail)) if (detail[family] === null) delete detail[family];
       p.controls = { ...p.controls, ...body.controls };
+      if (Object.keys(detail).length) p.controls.detail = { v: 1, ...detail };
+      else delete p.controls.detail;
       p.recipe_revision_id = ++rev;
       p.is_exception = true;
       p.approval = null;
@@ -7606,7 +7626,7 @@ test("F26 repair: the zoom readout never contradicts the 100% button", async () 
   await setZoom(h, 150);
   assert.equal(h.el("zoom-value").textContent, "×1,5");
   assert.doesNotMatch(h.el("zoom-value").textContent, /%/);
-  assert.match(PAGE25(), /id="btn-zoom-actual"[^>]*>100%</);
+  assert.match(PAGE25(), /id="btn-zoom-actual"[^>]*>Ampliar</); /* F30: "100%" was a preview */
 });
 
 test("F26 repair: the single view asks for the detail only of the side on show", async () => {
@@ -9841,3 +9861,898 @@ test("F34-R6: a long name shrinks with dots instead of breaking the top line", a
   assert.equal(h.el("session-name").getAttribute("title"), long);
 });
 /* F34-END */
+
+/* DETALHE-BEGIN (F30): the Detalhe panel, "Levar também" and the 100% view */
+function cropAnswer(body, extra = {}) {
+  const box = {
+    x0: Math.round(body.x * 6000 - body.largura / 2),
+    y0: Math.round(body.y * 4000 - body.altura / 2),
+    largura: body.largura,
+    altura: body.altura,
+    foto_largura: 6000,
+    foto_altura: 4000,
+    ...extra,
+  };
+  return {
+    ok: true,
+    status: 200,
+    headers: { get: (name) => (name === "X-Fotolote-Recorte" ? JSON.stringify(box) : null) },
+    blob: async () => ({}),
+  };
+}
+const SHARPEN0 = { amount: 0.3, radius: 1, detail: 0.25, mask: 0 };
+const LUMA0 = { amount: 0.3, detail: 0.5, contrast: 0 };
+const COLOR0 = { amount: 0.3, detail: 0.5, smooth: 0.5 };
+const NO_DETAIL = { sharpen: null, luma: null, color: null };
+/* Objects made inside the page have the page's prototypes: compared by their content. */
+const plain = (value) => JSON.parse(JSON.stringify(value));
+async function bench30(prepare = () => {}, over = {}) {
+  const h = harness();
+  prepare(h);
+  const srv = l05Server(h, over);
+  h.el("loupe-view").clientWidth = 400;
+  h.el("loupe-view").clientHeight = 300;
+  await settle();
+  await goBench(h);
+  return { h, srv };
+}
+async function det(h, family, param, value, release = true) {
+  const el = h.el(`det-${family}-${param}`);
+  el.value = String(value);
+  await el.emit("input");
+  if (release) await el.emit("change");
+  await settle();
+}
+const press30 = async (h, id) => {
+  await h.el(id).emit("click");
+  await settle();
+};
+const tickBox = async (h, family) => {
+  h.el(`det-take-${family}`).checked = true;
+  await h.el(`det-take-${family}`).emit("change");
+  await settle();
+};
+const detState = (h) => ["sharpen", "luma", "color"].map((f) => h.el(`det-${f}-state`).textContent);
+const loupeShown = (h) => !h.el("loupe-stage").classList.contains("hidden");
+const lastCrop = (h) => h.cropCalls[h.cropCalls.length - 1].body;
+async function loupeKeyPress(h, key, target = { tagName: "DIV" }) {
+  for (const f of h.listeners.keydown || []) f({ key, code: "", target, preventDefault() {} });
+  await settle();
+}
+const groupRecorder = (h) => {
+  const sent = [];
+  h.group(async (action, body) => {
+    sent.push(body);
+    return { status: 200, body: { texto: "t", will_update: 1, total_in_group: 2 } };
+  });
+  return sent;
+};
+async function allPreview(h) {
+  h.el("all-options").open = true;
+  h.el("all-fields").querySelectorAll = () => [];
+  await press30(h, "btn-all-preview");
+  return h.bodies.filter((b) => /all\/preview-apply$/.test(b.path)).pop().body;
+}
+
+test("F30 tela: the Detalhe section starts closed, with plain names and advanced options", () => {
+  const page = PAGE25();
+  assert.match(
+    page, /<details id="sec-detail" class="panel-section">\s*<summary>Detalhe<\/summary>/);
+  for (const name of ["Nitidez", "Granulado", "Pontos de cor", "Opções avançadas", "Raio",
+    "Máscara", "Contraste", "Suavidade", "Restaurar automático", "Ver a 100%", "Levar também"])
+    assert.ok(page.includes(name), name);
+  assert.match(page, /<details id="det-advanced"[^>]*>\s*<summary>Opções avançadas<\/summary>/);
+  assert.doesNotMatch(page, /<details id="det-advanced"[^>]*\sopen/);
+  assert.match(APP25(), /SECTION_IDS = \["sec-light", "sec-detail", "presets-panel"\]/);
+});
+
+test("F30 tela: the old 100% button is now Ampliar", () => {
+  const button = PAGE25().match(/<button[^>]*id="btn-zoom-actual"[^>]*>[^<]*<\/button>/)[0];
+  assert.match(button, />Ampliar</);
+  assert.match(button, /entre Ajustar e Ampliar/);
+  assert.doesNotMatch(button, /100%/);
+});
+
+test("F30 tela: automatic is said in words and shows no number; manual zero shows 0", async () => {
+  const { h } = await bench30();
+  assert.deepEqual(detState(h), ["Automático", "Automático", "Automático"]);
+  assert.equal(h.el("det-sharpen-radius-out").textContent, "Automático");
+  assert.equal(h.el("det-luma-amount").getAttribute("aria-valuetext"), "Automático");
+  await det(h, "luma", "amount", 0);
+  assert.deepEqual(detState(h), ["Automático", "Manual · 0", "Automático"]);
+  assert.equal(h.el("det-luma-contrast-out").textContent, "0");
+  assert.equal(h.el("det-luma-detail-out").textContent, "50");
+});
+
+test("F30 tela: a saved manual family comes back on its sliders, per photo", async () => {
+  const { h } = await bench30((h) => {
+    const sharpen = { ...SHARPEN0, radius: 2, amount: 0.7 };
+    h.data.photos[0].controls = { detail: { v: 1, sharpen } };
+  });
+  assert.deepEqual(detState(h), ["Manual · 70", "Automático", "Automático"]);
+  assert.equal(h.el("det-sharpen-amount").value, "70");
+  assert.equal(h.el("det-sharpen-radius-out").textContent, "2,0 px");
+  await stripGo(h, "p2");
+  await settle();
+  assert.deepEqual(detState(h), ["Automático", "Automático", "Automático"]);
+});
+
+test("F30 tela: a gesture saves only the family, whole, once, without the light", async () => {
+  const { h } = await bench30();
+  await det(h, "sharpen", "amount", 40, false);
+  assert.equal(saves(h).length, 0, "nothing is saved while she is still dragging");
+  await det(h, "sharpen", "amount", 45);
+  assert.equal(saves(h).length, 1);
+  const sharpen = { ...SHARPEN0, amount: 0.45 };
+  assert.deepEqual(saves(h)[0].body.controls, { detail: { sharpen } });
+  assert.equal(saves(h)[0].body.chave, "detail_sharpen_amount");
+  await det(h, "sharpen", "radius", 2.5);
+  assert.deepEqual(saves(h)[1].body.controls.detail.sharpen,
+    { ...SHARPEN0, amount: 0.45, radius: 2.5 });
+  assert.equal(saves(h)[1].body.chave, "detail_sharpen_radius");
+});
+
+test("F30 tela: Restaurar automático sends null, per family and for the three", async () => {
+  const { h } = await bench30();
+  await det(h, "color", "amount", 80);
+  await det(h, "luma", "amount", 10);
+  await press30(h, "det-color-auto");
+  assert.deepEqual(saves(h)[2].body.controls, { detail: { color: null } });
+  assert.deepEqual(detState(h), ["Automático", "Manual · 10", "Automático"]);
+  assert.equal(h.doc.activeElement, h.el("det-color-amount"), "the button that leaves hands over");
+  await press30(h, "btn-detail-reset");
+  assert.deepEqual(saves(h)[3].body.controls, { detail: NO_DETAIL });
+  assert.deepEqual(detState(h), ["Automático", "Automático", "Automático"]);
+});
+
+test("F30 tela: two families that failed go again together, and leaving sends them", async () => {
+  const { h } = await bench30(() => {}, {
+    "photos/p1/autosave": () => ({ status: 500, body: { erro: "Não foi possível." } }),
+  });
+  await det(h, "sharpen", "amount", 50);
+  await det(h, "luma", "amount", 60);
+  for (const fn of h.listeners.pagehide) fn({});
+  await settle();
+  const last = h.fetchLog.filter((c) => /p1\/autosave$/.test(c.path)).pop();
+  assert.equal(last.keepalive, true);
+  const sent = JSON.parse(last.body).controls.detail;
+  assert.equal(sent.sharpen.amount, 0.5);
+  assert.equal(sent.luma.amount, 0.6);
+});
+
+test("F30 tela: a control being moved goes when the page is left, and before another photo", async () => {
+  const { h } = await bench30();
+  await det(h, "color", "smooth", 90, false);
+  await stripGo(h, "p2");
+  await settle();
+  assert.match(saves(h)[0].path, /p1\/autosave$/);
+  assert.deepEqual(saves(h)[0].body.controls, { detail: { color: { ...COLOR0, smooth: 0.9 } } });
+  await det(h, "luma", "detail", 20, false);
+  for (const fn of h.listeners.pagehide) fn({});
+  await settle();
+  const last = h.fetchLog.filter((c) => /p2\/autosave$/.test(c.path)).pop();
+  assert.deepEqual(JSON.parse(last.body).controls, { detail: { luma: { ...LUMA0, detail: 0.2 } } });
+});
+
+test("F30 tela: coming back to a photo still being saved shows what she set", async () => {
+  const gate = deferred();
+  const { h } = await bench30(() => {}, {
+    "photos/p1/autosave": async () => {
+      await gate.promise;
+      return null;
+    },
+  });
+  await det(h, "sharpen", "amount", 90);
+  await stripGo(h, "p2");
+  await stripGo(h, "p1");
+  assert.deepEqual(detState(h), ["Manual · 90", "Automático", "Automático"]);
+  gate.resolve();
+  await settle();
+});
+
+test("F30 tela: without Levar também, group, selection and all send exactly today's request", async () => {
+  const { h } = await bench30((h) => {
+    h.data.photos[0].controls = { detail: { v: 1, sharpen: SHARPEN0 } };
+  });
+  const group = groupRecorder(h);
+  await press30(h, "btn-apply-group");
+  assert.deepEqual(Object.keys(group[0].controls),
+    ["exposure_ev", "highlights", "shadows", "whites", "blacks", "temperature", "bw"]);
+  assert.doesNotMatch(h.el("modal-reach-text").textContent, /Nitidez|Granulado|Pontos de cor/
+  );
+  await press30(h, "btn-modal-cancel");
+  assert.deepEqual((await allPreview(h)).controls, {});
+});
+
+test("F30 tela: Levar também takes only the marked families; automatic goes as null and is said", async () => {
+  const { h } = await bench30((h) => {
+    h.data.photos[0].controls = { detail: { v: 1, sharpen: { ...SHARPEN0, amount: 0.8 } } };
+  });
+  for (const f of ["sharpen", "luma", "color"]) assert.equal(h.el(`det-take-${f}`).checked, false);
+  await tickBox(h, "sharpen");
+  await tickBox(h, "color");
+  assert.match(h.el("det-take-note").textContent, /Pontos de cor.*Automático/);
+  const group = groupRecorder(h);
+  await press30(h, "btn-apply-group");
+  const wanted = { sharpen: { ...SHARPEN0, amount: 0.8 }, color: null };
+  assert.deepEqual(plain(group[0].controls.detail), wanted);
+  assert.match(h.el("modal-reach-text").textContent, /Nitidez.*Pontos de cor/);
+  await press30(h, "btn-modal-cancel");
+  assert.deepEqual((await allPreview(h)).controls, { detail: wanted });
+});
+
+test("F30 tela: the selection takes the light of the source plus the marked detail", async () => {
+  const { h, srv } = await overview({}, (h) => {
+    ovData(h);
+    /* p1 is the open photo: the source of the adjustments */
+    h.data.photos[0].controls = { exposure_ev: 0.25, detail: { v: 1, luma: LUMA0 } };
+  });
+  const sent = () => srv.of(/^selection\/preview-apply$/).map((e) => e.body);
+  await cellClick(h, "p5", { ctrlKey: true });
+  await cellClick(h, "p3", { ctrlKey: true });
+  await press30(h, "btn-sel-apply");
+  assert.equal("controls" in sent()[0], false, "today's request: no controls at all");
+  await press30(h, "btn-modal-cancel");
+  await tickBox(h, "luma");
+  await press30(h, "btn-sel-apply");
+  assert.deepEqual(sent()[1].controls.detail, { luma: LUMA0 });
+  assert.equal(sent()[1].controls.exposure_ev, 0.25);
+  assert.equal("wb" in sent()[1].controls, false);
+});
+
+test("F30 tela: the boxes start unmarked again in another ensaio", async () => {
+  const { h } = await bench30();
+  await tickBox(h, "luma");
+  h.el("folder-input").value = "/outra";
+  await h.el("folder-form").emit("submit");
+  await settle();
+  await press30(h, "selection-all");
+  assert.equal(h.el("det-take-luma").checked, false);
+});
+
+test("F30 tela: Ver a 100% asks the native piece at one photo pixel per screen pixel", async () => {
+  const { h } = await bench30();
+  h.win.devicePixelRatio = 2;
+  h.el("btn-detail-view").focus();
+  await press30(h, "btn-detail-view");
+  assert.equal(loupeShown(h), true);
+  assert.equal(h.cropCalls[0].path, "/api/sessions/s/photos/p1/recorte");
+  assert.deepEqual(lastCrop(h), {
+    controls: { detail: NO_DETAIL }, x: 0.5, y: 0.5, largura: 800, altura: 600,
+    modo: "com", ultimo_vale: true,
+  });
+  assert.equal(h.el("loupe-img").style.width, "400px");
+  assert.equal(h.el("loupe-img").style.height, "300px");
+  assert.equal(h.el("loupe-img").style.left, "0px");
+  assert.equal(h.doc.activeElement, h.el("loupe-view"));
+  h.el("loupe-view").clientWidth = 1900;
+  for (const fn of h.listeners.resize) fn({});
+  await settle();
+  assert.equal(lastCrop(h).largura, 1600, "never more than the server takes");
+});
+
+test("F30 tela: the view starts where she was looking when the photo is enlarged", async () => {
+  const h = await viewerBench({ after: [800, 1200] });
+  await setZoom(h, 300);
+  const vp = vpOf(h, "after");
+  await vp.emit("pointerdown", { button: 0, clientX: 300, clientY: 200 });
+  await vp.emit("pointermove", { clientX: 300, clientY: 80 });
+  await vp.emit("pointerup", { button: 0, clientX: 300, clientY: 80 });
+  await settle();
+  const seen = centreOf(drawn(h, "after"));
+  await press30(h, "btn-detail-view");
+  assert.ok(seen.y > 0.55, "she is looking below the middle");
+  near(lastCrop(h).x, seen.x, "same place across", 0.01);
+  near(lastCrop(h).y, seen.y, "same place down", 0.01);
+});
+
+test("F30 tela: moving Detalhe opens the view by itself without taking the slider's focus", async () => {
+  const { h } = await bench30();
+  h.el("det-sharpen-amount").focus();
+  await det(h, "sharpen", "amount", 60);
+  assert.equal(loupeShown(h), true);
+  assert.equal(h.doc.activeElement, h.el("det-sharpen-amount"));
+  assert.equal(lastCrop(h).controls.detail.sharpen.amount, 0.6);
+  await loupeKeyPress(h, "Escape", h.el("det-sharpen-amount"));
+  assert.equal(loupeShown(h), false);
+  assert.equal(h.doc.activeElement, h.el("det-sharpen-amount"));
+});
+
+test("F30 tela: Esc closes, hands focus back, frees the picture, and stays on the photo", async () => {
+  const { h } = await bench30();
+  h.el("btn-detail-view").focus();
+  await press30(h, "btn-detail-view");
+  const url = h.el("loupe-img").src;
+  assert.ok(url);
+  await loupeKeyPress(h, "Escape", h.el("loupe-view"));
+  assert.equal(loupeShown(h), false);
+  assert.equal(h.doc.activeElement, h.el("btn-detail-view"));
+  assert.ok(h.revoked.includes(url));
+  assert.equal(h.el("step2-bench").classList.contains("hidden"), false, "still on the photo");
+});
+
+test("F30 tela: com/sem Detalhe and Ver máscara change the mode", async () => {
+  const { h } = await bench30();
+  await press30(h, "btn-detail-view");
+  const first = h.el("loupe-img").src;
+  await press30(h, "btn-loupe-compare");
+  assert.equal(lastCrop(h).modo, "sem");
+  assert.equal(h.el("btn-loupe-compare").textContent, "Ver com Detalhe");
+  assert.ok(h.revoked.includes(first), "the picture left behind is freed");
+  await press30(h, "btn-loupe-compare");
+  assert.equal(lastCrop(h).modo, "com");
+  await press30(h, "btn-loupe-mask");
+  assert.equal(lastCrop(h).modo, "mascara");
+  assert.equal(h.el("btn-loupe-mask").getAttribute("aria-pressed"), "true");
+  assert.match(h.el("loupe-note").textContent, /toda branca/);
+  await press30(h, "btn-loupe-mask");
+  assert.equal(lastCrop(h).modo, "com");
+});
+
+test("F30 tela: arrows and dragging move the piece; the photo does not change", async () => {
+  const { h } = await bench30();
+  await press30(h, "btn-detail-view");
+  await loupeKeyPress(h, "ArrowRight", h.el("loupe-view"));
+  assert.ok(lastCrop(h).x > 0.5);
+  await loupeKeyPress(h, "ArrowDown", h.el("loupe-view"));
+  assert.ok(lastCrop(h).y > 0.5);
+  assert.equal(h.el("step2-photo-name").textContent, "p1");
+  const x = lastCrop(h).x;
+  await h.el("loupe-view").emit("pointerdown", { button: 0, clientX: 100, clientY: 100 });
+  await h.el("loupe-view").emit("pointermove", { clientX: 160, clientY: 100 });
+  await h.el("loupe-view").emit("pointerup", {});
+  await settle();
+  assert.ok(Math.abs(lastCrop(h).x - (x - 60 / 6000)) < 1e-9);
+  const before = h.cropCalls.length;
+  await loupeKeyPress(h, "ArrowRight", { tagName: "INPUT", type: "range" });
+  assert.equal(h.cropCalls.length, before, "the arrows of a slider stay with the slider");
+});
+
+test("F30 tela: one request at a time, the newest wins and the old answer is dropped", async () => {
+  const { h } = await bench30();
+  const waiting = [];
+  h.crop((body) => {
+    const d = deferred();
+    waiting.push({ d, body });
+    return d.promise;
+  });
+  await det(h, "luma", "amount", 10);
+  await sleep(450); /* said only when it takes long */
+  assert.match(h.el("loupe-status").textContent, /Carregando/);
+  await det(h, "luma", "amount", 20);
+  await det(h, "luma", "amount", 70);
+  assert.equal(h.cropCalls.length, 1);
+  waiting[0].d.resolve(cropAnswer(waiting[0].body));
+  await settle();
+  assert.equal(h.el("loupe-img").src, "", "an answer to an older adjustment is never shown");
+  assert.equal(h.cropCalls.length, 2);
+  assert.equal(lastCrop(h).controls.detail.luma.amount, 0.7);
+  waiting[1].d.resolve(cropAnswer(waiting[1].body));
+  await settle();
+  assert.ok(h.el("loupe-img").src);
+  assert.equal(h.el("loupe-status").textContent, "");
+});
+
+test("F30 tela: errors are alerts without a path, and a repeated 409 ends in one", async () => {
+  const { h } = await bench30();
+  h.crop(async () => ({ ok: false, status: 409, json: async () => ({ erro: "antigo" }) }));
+  await press30(h, "btn-detail-view");
+  assert.match(h.el("loupe-error").textContent, /Não foi possível mostrar/);
+  assert.equal(h.el("loupe-status").textContent, "");
+  h.crop(async () => ({ ok: false, status: 400, json: async () => ({ erro: "Não deu." }) }));
+  await press30(h, "btn-loupe-compare");
+  assert.equal(h.el("loupe-error").textContent, "Não deu.");
+  h.crop(async () => {
+    throw new TypeError("C:\\segredo");
+  });
+  await press30(h, "btn-loupe-compare");
+  assert.equal(h.el("loupe-error").textContent, "Não foi possível mostrar esta foto a 100%.");
+  assert.match(PAGE25(), /id="loupe-error"[^>]*role="alert"/);
+  assert.match(PAGE25(), /id="loupe-status"[^>]*role="status"/);
+});
+
+test("F30 tela: another photo with a request on the way closes the view and drops the answer", async () => {
+  const { h } = await bench30();
+  const d = deferred();
+  h.crop(() => d.promise);
+  await press30(h, "btn-detail-view");
+  await stripGo(h, "p2");
+  await settle();
+  assert.equal(loupeShown(h), false);
+  assert.equal(h.cropCalls[0].signal.aborted, true);
+  d.resolve(cropAnswer(h.cropCalls[0].body));
+  await settle();
+  assert.equal(h.el("loupe-img").src, "");
+});
+
+test("F30 tela: crop, Antes/Depois, the grid and another step close the view", async () => {
+  const closes = [
+    ["btn-crop-open", "click"],
+    ["btn-toggle-compare", "click"],
+    ["chk-side-by-side", "change"],
+    ["btn-bench-grid", "click"],
+    ["btn-view-grid", "click"],
+  ];
+  for (const [id, event] of closes) {
+    const { h } = await bench30();
+    await press30(h, "btn-detail-view");
+    assert.equal(loupeShown(h), true, id);
+    await h.el(id).emit(event);
+    await settle();
+    assert.equal(loupeShown(h), false, id);
+  }
+  const { h } = await bench30();
+  await press30(h, "btn-detail-view");
+  await h.goStep4();
+  assert.equal(loupeShown(h), false);
+});
+
+test("F30 tela: the view follows the light, and a model that changes the detail", async () => {
+  const { h } = await bench30();
+  await press30(h, "btn-detail-view");
+  await slide(h, "exposure", 1);
+  assert.equal(lastCrop(h).controls.exposure_ev, 1);
+  const manual = { detail: { v: 1, color: { ...COLOR0, amount: 0.9 } } };
+  const state = {
+    ...h.data,
+    photos: h.data.photos.map((p) => (p.id === "p1" ? { ...p, controls: manual } : p)),
+  };
+  h.presets((path, method) =>
+    method === "GET"
+      ? { status: 200, body: { modelos: [{ id: "m", nome: "Palco" }], sugestoes: {} } }
+      : { status: 200, body: { state } });
+  await h.el("presets-panel").emit("toggle");
+  h.el("presets-panel").open = true;
+  await h.el("presets-panel").emit("toggle");
+  await settle();
+  const row = h.el("presets-list").children.find((c) => c.id === "preset-pick-m");
+  await row.emit("click");
+  await settle();
+  assert.deepEqual(detState(h), ["Automático", "Automático", "Manual · 90"]);
+  assert.equal(lastCrop(h).controls.detail.color.amount, 0.9);
+});
+/* DETALHE-END */
+
+/* DETALHE-BEGIN: repair after the independent review */
+const gated = () => {
+  const gate = deferred();
+  return { gate, route: async () => { await gate.promise; return null; } };
+};
+const pointer = (h) => {
+  for (const f of h.listeners.pointerdown || []) f({ target: {} });
+};
+const keyboard = async (h, key, target) => loupeKeyPress(h, key, target);
+const rangeOf = (h, id) => {
+  const el = h.el(id);
+  el.tagName = "INPUT";
+  el.type = "range";
+  el.blur = () => {
+    h.blurLog.push(id);
+    h.doc.activeElement = null;
+  };
+  return el;
+};
+const manualSharpen = (h) => {
+  h.data.photos[0].controls = { detail: { v: 1, sharpen: { ...SHARPEN0, amount: 0.8 } } };
+};
+const WANTED_80 = { sharpen: { ...SHARPEN0, amount: 0.8 } };
+async function changeWhileCalculating(h) {
+  h.el("det-take-sharpen").checked = false;
+  await h.el("det-take-sharpen").emit("change");
+  await press30(h, "det-sharpen-auto");
+}
+
+for (const mode of ["adaptar", "copiar"]) {
+  test(`F30 reparo A1: group (${mode}) words and body come from the same moment`, async () => {
+    const { h } = await bench30(manualSharpen);
+    await tickBox(h, "sharpen");
+    h.el(`apply-mode-${mode}`).checked = true;
+    await h.el(`apply-mode-${mode}`).emit("change");
+    const gate = deferred();
+    const sent = [];
+    h.group(async (action, body) => {
+      sent.push(plain(body));
+      await gate.promise;
+      return { status: 200, body: { texto: "t", will_update: 1, total_in_group: 2 } };
+    });
+    h.el("btn-apply-group").emit("click");
+    await settle();
+    await changeWhileCalculating(h);
+    gate.resolve();
+    await settle();
+    assert.match(h.el("modal-reach-text").textContent, /vai junto: Nitidez\./);
+    await press30(h, "btn-modal-confirm");
+    assert.deepEqual(sent.map((b) => b.controls.detail), [WANTED_80, WANTED_80]);
+  });
+}
+
+test("F30 reparo A1: all words and body come from the same moment", async () => {
+  const gate = deferred();
+  const { h, srv } = await bench30(manualSharpen, {
+    "all/preview-apply": async () => {
+      await gate.promise;
+      return { status: 200, body: { ignoradas: 0, fora: 0, excecoes_preservadas: 0,
+        sem_mudanca: 0, vao_mudar: 2, plano: "x" } };
+    },
+  });
+  await tickBox(h, "sharpen");
+  h.el("all-options").open = true;
+  h.el("all-fields").querySelectorAll = () => [];
+  h.el("all-preset").value = "";
+  h.el("btn-all-preview").emit("click");
+  await settle();
+  await changeWhileCalculating(h);
+  gate.resolve();
+  await settle();
+  assert.match(h.el("modal-reach-text").textContent, /vai junto: Nitidez\./);
+  assert.deepEqual(srv.of(/^all\/preview-apply$/)[0].body.controls.detail, WANTED_80);
+});
+
+test("F30 reparo A1: selection words and body come from the same moment", async () => {
+  const gate = deferred();
+  const { h, srv } = await overview({}, (h) => {
+    ovData(h);
+    manualSharpen(h);
+  }, {
+    "selection/preview-apply": async () => {
+      await gate.promise;
+      return null;
+    },
+  });
+  await tickBox(h, "sharpen");
+  await cellClick(h, "p5", { ctrlKey: true });
+  h.el("btn-sel-apply").emit("click");
+  await settle();
+  h.el("det-take-sharpen").checked = false;
+  gate.resolve();
+  await settle();
+  assert.match(h.el("modal-reach-text").textContent, /vai junto: Nitidez\./);
+  assert.deepEqual(srv.of(/^selection\/preview-apply$/)[0].body.controls.detail, WANTED_80);
+});
+
+test("F30 reparo M1: opened by dragging, Esc does not give the keyboard back to the slider", async () => {
+  const { h } = await bench30();
+  const slider = rangeOf(h, "det-sharpen-amount");
+  pointer(h);
+  slider.focus();
+  await det(h, "sharpen", "amount", 60);
+  await keyboard(h, "Escape", { tagName: "BODY" });
+  assert.equal(loupeShown(h), false);
+  assert.equal(h.doc.activeElement, null, "the arrows go back to changing photo");
+});
+
+test("F30 reparo M1: from the keyboard Esc goes back to the slider; from the button, to it", async () => {
+  const { h } = await bench30();
+  const slider = rangeOf(h, "det-sharpen-amount");
+  pointer(h);
+  await keyboard(h, "ArrowRight", slider);
+  slider.focus();
+  await det(h, "sharpen", "amount", 61);
+  await keyboard(h, "Escape", slider);
+  assert.equal(h.doc.activeElement, slider);
+  pointer(h);
+  h.el("btn-detail-view").focus();
+  await press30(h, "btn-detail-view");
+  await press30(h, "btn-loupe-close");
+  assert.equal(h.doc.activeElement, h.el("btn-detail-view"));
+});
+
+test("F30 reparo M1: closing by mouse a view opened by dragging leaves nothing focused", async () => {
+  const { h } = await bench30();
+  const slider = rangeOf(h, "det-sharpen-amount");
+  pointer(h);
+  slider.focus();
+  await det(h, "sharpen", "amount", 60);
+  const close = h.el("btn-loupe-close");
+  close.blur = () => { h.doc.activeElement = null; };
+  close.focus();
+  await press30(h, "btn-loupe-close");
+  assert.equal(h.doc.activeElement, null);
+});
+
+const allLines = (h) => h.el("all-fields").children
+  .filter((label) => !label.classList.contains("hidden"))
+  .map((label) => label.children[1].textContent);
+async function openAll(h) {
+  h.el("all-options").open = true;
+  h.el("all-fields").querySelectorAll = () =>
+    h.el("all-fields").children.map((label) => label.children[0]);
+  await h.el("all-options").emit("toggle");
+  await settle();
+}
+const storedDetail = (detail) => (h) => {
+  h.data.photos[0].controls = { sharpen: 0.3, denoise: 0.2, detail: { v: 1, ...detail } };
+};
+
+test("F30 reparo M2: the old lines say automática, and leave when the family is manual", async () => {
+  const auto = await bench30(storedDetail({}));
+  await openAll(auto.h);
+  assert.ok(allLines(auto.h).includes("Nitidez (automática): 30%"), allLines(auto.h).join("|"));
+  assert.ok(allLines(auto.h).includes("Redução de ruído (automática): 20%"));
+  const manual = await bench30(storedDetail({ sharpen: SHARPEN0, luma: LUMA0 }));
+  await openAll(manual.h);
+  assert.ok(!allLines(manual.h).some((l) => l.startsWith("Nitidez")));
+  assert.ok(allLines(manual.h).includes("Redução de ruído (automática): 20%"), "colour is automatic");
+  await det(manual.h, "color", "amount", 40);
+  assert.ok(!allLines(manual.h).some((l) => l.startsWith("Redução")), "follows the panel");
+  assert.equal(allLines(manual.h).filter((l) => l.startsWith("Exposição")).length, 1);
+});
+
+test("F30 reparo M2: what a box covers does not go twice", async () => {
+  const { h } = await bench30(storedDetail({}));
+  await openAll(h);
+  for (const family of ["sharpen", "luma", "color"]) await tickBox(h, family);
+  await press30(h, "btn-all-preview");
+  const body = h.bodies.filter((b) => /all\/preview-apply$/.test(b.path)).pop().body;
+  assert.deepEqual(body.controls.detail, NO_DETAIL);
+  assert.equal("sharpen" in body.controls, false);
+  assert.equal("denoise" in body.controls, false);
+});
+
+test("F30 reparo M3: a 409 on a save shows what is stored, not what was refused", async () => {
+  const { h } = await bench30(() => {}, {
+    "photos/p1/autosave": () => ({ status: 409, body: { erro: "A foto mudou." } }),
+  });
+  await det(h, "sharpen", "amount", 90);
+  assert.deepEqual(detState(h), ["Automático", "Automático", "Automático"]);
+});
+
+test("F30 reparo M3: a failed adjustment stays on screen when the ensaio is read again", async () => {
+  const { h } = await bench30(() => {}, {
+    "photos/p1/autosave": () => ({ status: 500, body: { erro: "Não foi possível." } }),
+  });
+  await det(h, "sharpen", "amount", 90);
+  h.presets((path, method) =>
+    method === "GET"
+      ? { status: 200, body: { modelos: [{ id: "m", nome: "Palco" }], sugestoes: {} } }
+      : { status: 200, body: { state: { ...h.data } } });
+  h.el("presets-panel").open = true;
+  await h.el("presets-panel").emit("toggle");
+  await settle();
+  await h.el("presets-list").children.find((c) => c.id === "preset-pick-m").emit("click");
+  await settle();
+  assert.deepEqual(detState(h), ["Manual · 90", "Automático", "Automático"]);
+});
+
+test("F30 reparo M3: saved on the second try, the panel shows what was stored", async () => {
+  let calls = 0;
+  const { h } = await bench30(() => {}, {
+    "photos/p1/autosave": () => {
+      calls += 1;
+      if (calls === 1) return { status: 500, body: { erro: "Não foi possível." } };
+      const photo = { ...h.data.photos[0], recipe_revision_id: 7,
+        controls: { detail: { v: 1, sharpen: { ...SHARPEN0, amount: 0.5 } } } };
+      h.data.photos[0] = photo;
+      return { status: 200, body: { gravou: true, photo, summary: {}, groups: h.data.groups } };
+    },
+  });
+  await det(h, "sharpen", "amount", 90);
+  for (const fn of h.listeners.online) fn({});
+  await settle();
+  assert.equal(detState(h)[0], "Manual · 50");
+});
+
+test("F30 reparo M3: moving frees the piece left behind; a later error leaves no old picture", async () => {
+  const { h } = await bench30();
+  await press30(h, "btn-detail-view");
+  const first = h.el("loupe-img").src;
+  await keyboard(h, "ArrowRight", h.el("loupe-view"));
+  assert.notEqual(h.el("loupe-img").src, first);
+  assert.ok(h.revoked.includes(first));
+  h.crop(async () => ({ ok: false, status: 400, json: async () => ({ erro: "Não deu." }) }));
+  await keyboard(h, "ArrowRight", h.el("loupe-view"));
+  assert.equal(h.el("loupe-img").src, "");
+});
+
+test("F30 reparo M3: a piece asked while a save is on its way takes the light too", async () => {
+  const { gate, route } = gated();
+  const { h } = await bench30(() => {}, { "photos/p1/autosave": route });
+  await det(h, "sharpen", "amount", 50);
+  assert.equal(lastCrop(h).controls.exposure_ev, undefined, "asked before the save left");
+  await press30(h, "btn-loupe-compare");
+  assert.equal(lastCrop(h).controls.exposure_ev, 0);
+  gate.resolve();
+  await settle();
+});
+
+test("F30 reparo M3: letting go ends the drag", async () => {
+  const { h } = await bench30();
+  await press30(h, "btn-detail-view");
+  for (const end of ["pointerup", "pointercancel"]) {
+    await h.el("loupe-view").emit("pointerdown", { button: 0, clientX: 100, clientY: 100 });
+    await h.el("loupe-view").emit(end, {});
+    const count = h.cropCalls.length;
+    await h.el("loupe-view").emit("pointermove", { clientX: 300, clientY: 300 });
+    await settle();
+    assert.equal(h.cropCalls.length, count, end);
+  }
+});
+
+test("F30 reparo M3: every detail slider gives the keyboard back after the mouse", async () => {
+  const { h } = await bench30();
+  const ids = ["sharpen-amount", "luma-amount", "color-amount", "sharpen-radius", "sharpen-detail",
+    "sharpen-mask", "luma-detail", "luma-contrast", "color-detail", "color-smooth"];
+  for (const id of ids) {
+    pointer(h);
+    await h.el(`det-${id}`).emit("change");
+    assert.ok(h.blurLog.includes(`det-${id}`), id);
+  }
+});
+
+test("F30 reparo M3: let go without a change event still saves the detail", async () => {
+  const { h } = await bench30();
+  await det(h, "luma", "amount", 70, false);
+  await h.el("det-luma-amount").emit("pointerup");
+  await sleep(5);
+  await settle();
+  assert.equal(saves(h).length, 1);
+});
+
+test("F30 reparo M3/B4: Space closes the view and leaves the keyboard on something visible", async () => {
+  const { h } = await bench30();
+  h.el("btn-detail-view").focus();
+  await press30(h, "btn-detail-view");
+  for (const f of h.listeners.keydown)
+    f({ key: " ", code: "Space", target: h.el("loupe-view"), preventDefault() {} });
+  await settle();
+  assert.equal(loupeShown(h), false);
+  assert.equal(h.doc.activeElement, h.el("btn-toggle-compare"));
+});
+
+test("F30 reparo M3: a piece larger than asked keeps the centre where it can go", async () => {
+  const h = await viewerBench({ after: [800, 1200] });
+  await setZoom(h, 500);
+  const vp = vpOf(h, "after");
+  await vp.emit("pointerdown", { button: 0, clientX: 500, clientY: 300 });
+  await vp.emit("pointermove", { clientX: -3000, clientY: 300 });
+  await vp.emit("pointerup", { button: 0, clientX: -3000, clientY: 300 });
+  await settle();
+  assert.ok(centreOf(drawn(h, "after")).x > 0.7);
+  h.crop((body) => cropAnswer(body, { largura: 4000, x0: 2000 }));
+  await press30(h, "btn-detail-view");
+  await keyboard(h, "ArrowLeft", h.el("loupe-view"));
+  near(lastCrop(h).x, (4000 - 600) / 6000, "one step from the border of the piece", 0.001);
+});
+
+test("F30 reparo M3: an answer of another ensaio starts with nothing unsaved", async () => {
+  const { gate, route } = gated();
+  const { h } = await bench30(() => {}, { "photos/p1/autosave": route });
+  const answer = deferred();
+  h.presets((path, method) =>
+    method === "GET"
+      ? { status: 200, body: { modelos: [{ id: "m", nome: "Palco" }], sugestoes: {} } }
+      : answer.promise);
+  h.el("presets-panel").open = true;
+  await h.el("presets-panel").emit("toggle");
+  await settle();
+  h.el("presets-list").children.find((c) => c.id === "preset-pick-m").emit("click");
+  await settle();
+  await det(h, "sharpen", "amount", 90);
+  answer.resolve({ status: 200, body: { state: { ...h.data, session_id: "s9" } } });
+  await settle();
+  await press30(h, "btn-view-photo");
+  assert.equal(detState(h)[0], "Automático");
+  gate.resolve();
+  await settle();
+});
+
+for (const exception of [true, false]) {
+  test(`F30 reparo B1: "Só esta foto" does not say saved over a failed detail (${exception})`, async () => {
+    const { h } = await bench30((h) => { h.data.photos[0].is_exception = exception; }, {
+      "photos/p1/autosave": () => ({ status: 500, body: { erro: "Não foi possível." } }),
+    });
+    await det(h, "sharpen", "amount", 90);
+    await press30(h, "btn-apply-single");
+    assert.match(h.el("status-banner").textContent, /não foi guardado/);
+    assert.equal(h.calls.filter((c) => /p1\/controls$/.test(c)).length, 0);
+  });
+}
+
+test("F30 reparo B2: after an error the button and the arrows ask again", async () => {
+  const { h } = await bench30();
+  const fail = async () => ({ ok: false, status: 400, json: async () => ({ erro: "Não deu." }) });
+  h.crop(fail);
+  await press30(h, "btn-detail-view");
+  await keyboard(h, "ArrowRight", h.el("loupe-view"));
+  assert.equal(h.cropCalls.length, 2, "arrow");
+  h.crop(null);
+  await press30(h, "btn-detail-view");
+  assert.equal(h.cropCalls.length, 3, "button");
+  assert.equal(h.el("loupe-error").textContent, "");
+  assert.ok(h.el("loupe-img").src);
+});
+
+test("F30 reparo B3: a 409 on the current request is asked once more, then said", async () => {
+  const { h } = await bench30();
+  const conflict = { ok: false, status: 409, json: async () => ({}) };
+  let left = 1;
+  h.crop(async (body) => (left-- > 0 ? conflict : cropAnswer(body)));
+  await press30(h, "btn-detail-view");
+  assert.equal(h.cropCalls.length, 2);
+  assert.ok(h.el("loupe-img").src);
+  h.crop(async () => conflict);
+  await keyboard(h, "ArrowRight", h.el("loupe-view"));
+  assert.equal(h.cropCalls.length, 4, "no endless loop");
+  assert.match(h.el("loupe-error").textContent, /Não foi possível mostrar/);
+});
+
+test("F30 reparo B5: a photo already saved is read from the program while another still saves", async () => {
+  const { gate, route } = gated();
+  const { h } = await bench30(() => {}, { "photos/p2/autosave": route });
+  await det(h, "color", "amount", 20, false);
+  await stripGo(h, "p2");
+  await settle();
+  await det(h, "luma", "amount", 30);
+  await stripGo(h, "p1");
+  await settle();
+  const manual = { detail: { v: 1, color: { ...COLOR0, amount: 0.9 } } };
+  const photos = h.data.photos.map((p) =>
+    p.id === "p1" ? { ...p, controls: manual, recipe_revision_id: 99 } : p);
+  const state = { ...h.data, photos };
+  h.presets((path, method) =>
+    method === "GET"
+      ? { status: 200, body: { modelos: [{ id: "m", nome: "Palco" }], sugestoes: {} } }
+      : { status: 200, body: { state } });
+  h.el("presets-panel").open = true;
+  await h.el("presets-panel").emit("toggle");
+  await settle();
+  h.el("presets-list").children.find((c) => c.id === "preset-pick-m").emit("click");
+  await settle();
+  gate.resolve();
+  await settle();
+  assert.equal(detState(h)[2], "Manual · 90");
+});
+
+test("F30 reparo B6: no two controls of Detalhe share a spoken name", () => {
+  const part = PAGE25().split('<details id="sec-detail"')[1].split("DETALHE-END")[0];
+  const names = [...part.matchAll(/<input[^>]*\sid="([^"]+)"[^>]*>/g)].map((m) => {
+    const own = m[0].match(/aria-label="([^"]+)"/);
+    const label = part.match(new RegExp(`<label for="${m[1]}">([^<]+)</label>`));
+    return own ? own[1] : label ? label[1] : m[1];
+  });
+  assert.equal(names.length, 13);
+  assert.deepEqual(names.filter((n, i) => names.indexOf(n) !== i), []);
+  assert.ok(names.includes("Granulado: Detalhe"));
+});
+
+test("F30 reparo B7: Voltar ao automático is at least 24 px tall; advanced shows it opens", () => {
+  const css = CSS25();
+  assert.match(css, /\.det-auto \{[^}]*min-height:\s*(2[4-9]|[3-9]\d)px/);
+  assert.match(css, /\.det-advanced > summary::after \{[^}]*content:\s*"▸"/);
+  assert.match(css, /\.det-advanced\[open\] > summary::after \{[^}]*content:\s*"▾"/);
+});
+
+test("F30 reparo B8: loading is said only when it takes long, once per wait", async () => {
+  const { h } = await bench30();
+  let text = "";
+  const said = [];
+  Object.defineProperty(h.el("loupe-status"), "textContent", {
+    get: () => text,
+    set: (value) => {
+      if (value !== text && value) said.push(value);
+      text = value;
+    },
+  });
+  await press30(h, "btn-detail-view");
+  await sleep(450);
+  assert.equal(said.length, 0, "a quick answer is never announced");
+  const waiting = [];
+  h.crop((body) => {
+    const d = deferred();
+    waiting.push({ d, body });
+    return d.promise;
+  });
+  await keyboard(h, "ArrowRight", h.el("loupe-view"));
+  assert.equal(text, "");
+  await sleep(450);
+  assert.match(text, /Carregando/);
+  await keyboard(h, "ArrowRight", h.el("loupe-view"));
+  waiting[0].d.resolve(cropAnswer(waiting[0].body));
+  await settle();
+  await sleep(450);
+  waiting[1].d.resolve(cropAnswer(waiting[1].body));
+  await settle();
+  assert.equal(said.length, 1);
+  assert.equal(text, "");
+});
+/* DETALHE-END */

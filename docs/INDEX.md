@@ -47,7 +47,7 @@ O responsável confirmou que o MVP está aprovado e em uso pela fotógrafa. O re
 | ID | Entrega | Depende de | Estado |
 |---|---|---|---|
 | [F29](features/F29.md) | Calor do azul ao amarelo | F04, F05, F10, F21 | Em validação |
-| [F30](features/F30.md) | Detalhe manual, nitidez e redução de ruído | F10, F22, F28 | Proposta |
+| [F30](features/F30.md) | Detalhe manual, nitidez e redução de ruído | F10, F22, F28 | Em validação |
 | [F31](features/F31.md) | Grupos de luz menos fragmentados | F03, F21, F22, F25 | Proposta |
 | [F32](features/F32.md) | Abrir pasta ou escolher fotos com prévia | F28 | Em validação |
 | [F33](features/F33.md) | Biblioteca local e salvamento automático | F20, F32 | Aceita |

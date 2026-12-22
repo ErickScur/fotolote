@@ -511,7 +511,7 @@ class _FixState:
     def _as_saved(self, controls):
         return alert_details(
             self.linear,
-            controls=controls,
+            controls=tone.without_detail(controls),  # DETALHE: real only at full size
             detector=self.detector,
             face_result=None if self.detector is not None else self.face_result,
         )
