@@ -129,3 +129,40 @@ uv run --frozen python -m photoqa style report --labels ARQUIVO
   números e IDs neutros saem. As medidas não dizem qualidade nem preferência.
 - `automatico_atual` compara a edição automática de uma foto sozinha, sem a
   suavização entre vizinhas do grupo e sem detector de rosto.
+
+## Prova cega (`photoqa trial` · F41)
+
+Compara o automático atual (A), uma receita única (B) e receitas por contexto (C) em
+ensaios da `reserva_cega`. Formato da configuração e regras em
+[L10](../agentic/lotes/L10.md#f41--contrato). A ferramenta não ativa nem treina nada.
+
+```sh
+uv run --frozen python -m photoqa trial freeze t001 --config ARQUIVO --labels ARQUIVO
+uv run --frozen python -m photoqa trial open t001
+uv run --frozen python -m photoqa trial next t001
+uv run --frozen python -m photoqa trial rate t001 --item i001 --version V1 --luz aceito --cor ajuste_leve --detalhe aceito --ativos 35
+uv run --frozen python -m photoqa trial close t001
+uv run --frozen python -m photoqa trial report t001
+```
+
+- `next` devolve os nomes dos arquivos JPG a abrir na pasta privada. Avalie todas as
+  versões listadas; quando alternativas coincidem, há menos de três.
+- Notas: `aceito`, `ajuste_leve` ou `refazer`. `--ativos` é o tempo de correção em
+  segundos, `--espera` é opcional e `--grave MOTIVO` pode repetir. `--corrigir` muda uma
+  nota e fica contado.
+- Parou no meio? Repita o mesmo comando. Se o processo foi morto, sobra um arquivo
+  `trial-t001.lock` ou `trial-abertura.lock` na pasta privada: confira que nada está
+  rodando antes de apagá-lo.
+- “Arquivo auxiliar inesperado” quer dizer que o processo morreu dentro de uma gravação
+  do registro (contrato da [F38](referencias.md)). Não apague o `-journal`: sem ele o
+  registro pode se perder. Confira que nada está rodando, copie a pasta privada e deixe
+  o SQLite concluir, com o caminho do seu `ownership.sqlite3`. Deve responder `ok`:
+
+```sh
+uv run --frozen python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute('PRAGMA integrity_check').fetchone()[0]); v=c.execute('PRAGMA user_version').fetchone()[0]; c.execute(f'PRAGMA user_version={v}'); c.close()" CAMINHO/ownership.sqlite3
+```
+
+- Até `close`, nenhuma saída diz qual versão é qual. As finais só são lidas ali.
+- Motor ou ferramenta diferente do congelado recusa a prova. Congele só depois de
+  integrar tudo o que muda a imagem.
+- Saídas: `0` completo; `1` interrompido ou incompleto; `2` recusa.

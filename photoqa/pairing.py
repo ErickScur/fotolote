@@ -14,7 +14,7 @@ import numpy as np
 from PIL import Image
 
 from photoqa import engine
-from photoqa.adapter import adapt_reference
+from photoqa.adapter import PendingPair, adapt_reference
 from photoqa.core import MAX_PIXELS
 
 METHOD_VERSION = "photoqa-pairing-v2"
@@ -805,3 +805,68 @@ def _measure(before_blob, before_fmt, after_blob, before_image, after_image):
 
 
 # F40-END
+
+
+# F41-BEGIN
+def picture_hash(blob, fmt):
+    """256-bit difference hash of the original, as hexadecimal; used to spot near duplicates."""
+    return _picture_hash(engine.base_thumbnail(blob, fmt, WORK))
+
+
+def camera_family(blob):
+    try:
+        return _camera_fields(blob)[0]
+    except (OSError, ValueError, SyntaxError, TypeError, KeyError):
+        return "desconhecida"
+
+
+def control_distances(before_blob, before_fmt, after_blob, controls, *, max_pixels=MAX_PIXELS):
+    """Median delta E 76 to the final for each recipe applied to the original.
+
+    Same alignment, usable area and local-edit mask as `measure_pair`; detail controls are off
+    because they cannot be judged on thumbnails. Raises PendingPair when not comparable.
+    """
+    before_image, _ = adapt_reference(before_blob, before_fmt, max_pixels=max_pixels)
+    after_image, _ = adapt_reference(after_blob, "JPEG", max_pixels=max_pixels)
+    with before_image, after_image:
+        base = engine.base_thumbnail(before_blob, before_fmt, WORK)
+        final = engine.reduce_image(after_image, 2 * WORK)
+        black_and_white = _black_and_white(base, final)
+        geometry = align(
+            base @ engine.LUMA, final @ engine.LUMA, before_image.size, after_image.size
+        )
+        if geometry["estado"] == "incomparavel":
+            raise PendingPair(geometry["motivo"])
+        x0, y0, x1, y1 = geometry["caixa"]
+        height, width = base.shape[:2]
+        box = (x0 * width, y0 * height, x1 * width, y1 * height)
+        longest = max(box[2] - box[0], box[3] - box[1])
+        grid = _fit_size(after_image.size, min(WORK, round(longest)))
+        target = _resize(final, grid)
+    original = _resize(base, grid, box)
+    usable = _usable(original, target)
+    if usable.mean() < MIN_VALID:
+        raise PendingPair("area_valida_insuficiente")
+    local, share, _ = _local_edits(original, target, usable)
+    if share > LOCAL_LIMIT:
+        raise PendingPair("edicao_local_extensa")
+    if share > LOCAL_SHAPE_LIMIT:  # as in measure_pair: the edge of a retouch leaks
+        local = _box_sum(local, _block_size(local.shape)) > 0
+    shared = usable & ~local
+    pictures = {}
+    for name, values in controls.items():
+        recipe = {**values, "denoise": 0.0, "sharpen": 0.0, "bw": values["bw"] or black_and_white}
+        pictures[name] = _resize(engine.apply(base, recipe), grid, box)
+        shared = shared & _usable(pictures[name], target)
+    # One common area, so the distances of the recipes are comparable with each other.
+    if shared.mean() < MIN_VALID:
+        raise PendingPair("area_valida_insuficiente")
+    result = {
+        name: _r(_lab_distance(picture, target, shared)) for name, picture in pictures.items()
+    }
+    if None in result.values():
+        raise PendingPair("area_valida_insuficiente")
+    return result
+
+
+# F41-END

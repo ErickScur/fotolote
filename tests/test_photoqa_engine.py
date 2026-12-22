@@ -1,5 +1,6 @@
 """F40 synthetic tests: read-only engine adapter and pair measurement."""
 
+import ast
 import io
 import json
 import math
@@ -137,6 +138,24 @@ def test_signature_is_stable_safe_and_tracks_sources(monkeypatch):
     assert engine.signature()["fontes_sha256"]["tone"] != "x"
     assert engine.source_hash(b"a\r\nb\n") == engine.source_hash(b"a\nb\n")
     assert engine.source_hash(b"a\nb\n") != engine.source_hash(b"a\nc\n")
+
+
+# Imported by develop only for its own batch command, which photoqa never calls.
+NOT_ENGINE = {"groups", "gallery", "inventory"}
+
+
+def test_every_module_the_engine_reaches_is_in_the_signature():
+    """A new engine module left out of SOURCES would change results without changing the motor."""
+    signed = {Path(module.__file__).stem for module in engine.SOURCES}
+    reached = set()
+    for module in engine.SOURCES:
+        for node in ast.walk(ast.parse(Path(module.__file__).read_text("utf-8"))):
+            if isinstance(node, ast.ImportFrom) and (node.level or node.module == "fotolote"):
+                named = (
+                    [node.module] if node.level and node.module else [a.name for a in node.names]
+                )
+                reached |= {name.split(".")[0] for name in named}
+    assert reached - NOT_ENGINE <= signed
 
 
 @pytest.mark.parametrize("kind", ["normal", "contraluz", "palco"])

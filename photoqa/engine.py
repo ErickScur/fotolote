@@ -215,3 +215,7 @@ def weighted_quantiles(values, weights, quantiles):
 
 
 # F40-END
+
+# F41-BEGIN
+UNSURE_SUBJECT = tone.REVIEW_UNCERTAIN  # review reason: the subject is too small to trust
+# F41-END

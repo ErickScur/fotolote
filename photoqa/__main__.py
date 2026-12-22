@@ -68,6 +68,29 @@ def main(argv=None):
             ssub.add_argument("--ensaio", action="append")
             ssub.add_argument("--labels")
     # F40-END
+    # F41-BEGIN
+    trial = commands.add_parser("trial", add_help=False)
+    trial_ops = trial.add_subparsers(dest="operation", required=True)
+    for op in ("freeze", "open", "next", "rate", "close", "report"):
+        tsub = trial_ops.add_parser(op, add_help=False, allow_abbrev=False)
+        tsub.add_argument("trial_id")
+        tsub.add_argument("--destination")
+        tsub.add_argument("--repository")
+        if op == "freeze":
+            tsub.add_argument("--config", required=True)
+            tsub.add_argument("--labels")
+        elif op == "open":
+            tsub.add_argument("--max-items", type=int)
+        elif op == "rate":
+            for name in ("item", "version", "luz", "cor", "detalhe"):
+                tsub.add_argument(f"--{name}", required=True)
+            tsub.add_argument("--ativos", type=float, required=True)
+            tsub.add_argument("--espera", type=float)
+            tsub.add_argument("--grave", action="append")
+            tsub.add_argument("--corrigir", action="store_true")
+        elif op == "close":
+            tsub.add_argument("--parcial", action="store_true")
+    # F41-END
     for command in ("test", "compare", "benchmark"):
         sub = commands.add_parser(command, add_help=False)
         sub.add_argument("file")
@@ -165,6 +188,13 @@ def main(argv=None):
                 )
             output = {"ok": code == 0, "data": data}
         # F40-END
+        # F41-BEGIN
+        elif args.command == "trial":
+            from photoqa import trial as blind_trial
+
+            code, data = blind_trial.run(args)
+            output = {"ok": code == 0, "data": data}
+        # F41-END
         elif args.command == "test":
             data = inspect(args.file, args.max_pixels)
             code = 0 if data.get("within_limits", True) else 1
