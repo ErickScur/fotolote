@@ -33,6 +33,9 @@ from . import (
     power,
     presets,
     preview,
+    # F31-BEGIN
+    regroup,
+    # F31-END
     session,
     update,
 )
@@ -128,6 +131,9 @@ SAVE_ROUTE = re.compile(
     r"retry-read)|"
     r"left-out|approve-ready|retry-read|(?:selection|all)/apply|undo|redo-automatic|"
     r"relink/apply|groups/(?:merge|split|[A-Za-z0-9_]+/(?:apply|geometry/accept-safe))|"
+    # F31-BEGIN
+    r"regroup/apply|"
+    # F31-END
     r"stacks/[A-Za-z0-9_]+/(?:choose|keep-all)|"
     r"presets(?:/(?:import|retirar)|/[A-Za-z0-9_]+/(?:duplicate|favorite|remove|apply|photo))?"
     r")|/api/library/[A-Za-z0-9_]+/(?:hide|place)"
@@ -1043,6 +1049,9 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         self.queue_timeout = export_join_seconds
         self.relinks = archive.RelinkManager(is_busy=self.busy_reason, cache_dir=self.cache_dir)
         self.stacks = session.StackManager()
+        # F31-BEGIN
+        self.regroups = regroup.RegroupManager()
+        # F31-END
         self.restores = archive.RestoreManager(  # F34: never the open one by itself
             self.create_hidden_session, cache_dir=self.cache_dir, publish=self.publish_restored
         )
@@ -1175,6 +1184,9 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
     def server_close(self):
         self.open_jobs.shutdown()  # SERVIDOR-RAPIDO: stop an opening before anything else
         self.stacks.shutdown()  # stop the look-alike search before any session is closed
+        # F31-BEGIN
+        self.regroups.shutdown()
+        # F31-END
         self.relinks.shutdown()
         self.restores.shutdown()
         busy = self.queue.shutdown(self.queue_timeout)
@@ -1419,6 +1431,10 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
 
             if self._handle_stacks("GET", path, {}):
                 return
+            # F31-BEGIN
+            if regroup.serve(self, "GET", path, {}):
+                return
+            # F31-END
 
             if self._handle_l05("GET", path, query, {}):
                 return
@@ -1594,6 +1610,10 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
 
             if self._handle_stacks("POST", path, payload):
                 return
+            # F31-BEGIN
+            if regroup.serve(self, "POST", path, payload):
+                return
+            # F31-END
 
             if self._handle_l05("POST", path, {}, payload):
                 return

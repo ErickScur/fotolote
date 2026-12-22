@@ -325,6 +325,11 @@
             <select id="ov-group" class="select-input ov-group">
               <option value="">Todos os grupos</option>
             </select>
+            <!-- F31-BEGIN -->
+            <button type="button" id="btn-regroup-grid" class="btn btn-quiet ov-filter"
+              aria-haspopup="dialog"
+              title="Procura grupos vizinhos com a mesma luz e mostra antes de juntar">Juntar grupos parecidos…</button>
+            <!-- F31-END -->
           </div>
           <span id="ov-count" class="filmstrip-count" role="status" aria-live="polite"></span>
         </div>
@@ -367,6 +372,11 @@
               <button type="button" id="btn-split-group" class="btn btn-secondary btn-block">
                 Dividir grupo nesta foto
               </button>
+              <!-- F31-BEGIN -->
+              <p class="helper-text">O programa procura grupos vizinhos com a mesma luz e mostra antes de juntar.</p>
+              <button type="button" id="btn-regroup-left" class="btn btn-secondary btn-block"
+                aria-haspopup="dialog">Juntar grupos parecidos…</button>
+              <!-- F31-END -->
             </details>
           </div>
         </aside>
@@ -1259,6 +1269,35 @@
     </div>
   </div>
   <!-- F34-RESTORE-END -->
+
+  <!-- F31-BEGIN: join similar groups, only after she sees what would be joined -->
+  <div id="regroup-window" class="modal-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="regroup-title" aria-describedby="regroup-safe">
+    <div class="modal-card f34-card regroup-card">
+      <h2 id="regroup-title">Juntar grupos parecidos</h2>
+      <p id="regroup-safe" class="regroup-safe">Nada muda até você confirmar. Os ajustes de cada foto não mudam, e Desfazer volta os grupos como estavam.</p>
+      <label class="check-row regroup-option" for="chk-regroup-cameras">
+        <input type="checkbox" id="chk-regroup-cameras" aria-describedby="regroup-cameras-help">
+        <span>Juntar também câmeras diferentes</span>
+      </label>
+      <p id="regroup-cameras-help" class="helper-text">Desmarcada, fotos de câmeras diferentes ficam em grupos separados.</p>
+      <p id="regroup-status" class="f34-strong regroup-status" role="status" aria-live="polite"></p>
+      <div id="regroup-bar" class="progress-bar hidden" role="progressbar" aria-label="Andamento da comparação" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div id="regroup-bar-fill" class="progress-fill"></div>
+      </div>
+      <p id="regroup-alone" class="regroup-alone hidden"></p>
+      <div class="f34-body">
+        <ul id="regroup-list" class="regroup-list hidden" tabindex="0" aria-label="Grupos que seriam juntados"></ul>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="btn-regroup-keep" class="btn btn-secondary btn-large">Fechar</button>
+        <button type="button" id="btn-regroup-stop" class="btn btn-warn btn-large hidden">Parar</button>
+        <button type="button" id="btn-regroup-compare" class="btn btn-primary btn-large">Comparar grupos</button>
+        <button type="button" id="btn-regroup-apply" class="btn btn-primary btn-large hidden">Juntar grupos</button>
+      </div>
+    </div>
+  </div>
+  <!-- F31-END -->
 
   <div id="app-closed-notice" class="app-closed hidden" role="alert" tabindex="-1">
     <p>Pode fechar esta janela.</p>

@@ -9081,6 +9081,35 @@ test("F33-R5: Abrir mesmo assim for a new folder is not asked again at the end",
   assert.equal(h.el("session-name").textContent, "Ensaio b");
 });
 
+test("L09: every state the program says while opening keeps the opening on the screen", async () => {
+  const web = fs.readFileSync("fotolote/web.py", "utf8");
+  const stages = web.match(/^OPEN_STAGES = \(([^)]*)\)/m)[1].match(/"([^"]+)"/g)
+    .map((x) => x.slice(1, -1)).concat(web.match(/^CHECK_STAGE = "([^"]+)"/m)[1]);
+  assert.equal(stages.includes("conferindo"), true);
+  for (const stage of stages) {
+    let asked = 0;
+    const { h } = await openBench(twoEnsaios(async (path, method) => {
+      if (path === "/api/sessions" && method === "POST")
+        return { status: 202, body: openState("lendo") };
+      if (path === "/api/open-jobs/t1") {
+        asked += 1;
+        return { status: 200, body: asked === 1
+          ? openState(stage, { texto: "Conferindo as fotos: 104 de 104" })
+          : openState("concluido", { session_id: "b" }) };
+      }
+      return null;
+    }));
+    await startOpening(h);
+    await sleep(POLL_WAIT);
+    await settle();
+    await sleep(POLL_WAIT);
+    await settle();
+    await settle();
+    assert.equal(asked, 2, stage);
+    assert.equal(h.el("session-name").textContent, "Ensaio b", stage);
+  }
+});
+
 test("F33-R6: on step 1 Ctrl+Z does nothing and Desfazer is off", async () => {
   const made = await openBench({ sessions: { s: { summary: { can_undo: true } } } });
   const { h, srv } = made;
@@ -10756,3 +10785,673 @@ test("F30 reparo B8: loading is said only when it takes long, once per wait", as
   assert.equal(text, "");
 });
 /* DETALHE-END */
+/* F31-BEGIN: join similar groups — the window, the preview, apply and Desfazer */
+const groups31 = () => [
+  { id: "g1", member_ids: ["p1", "p2"], reference_source_id: "p1", exception_ids: [],
+    camera_label: "camera" },
+  { id: "g2", member_ids: ["p3"], reference_source_id: "p3", exception_ids: [],
+    camera_label: "camera" },
+  { id: "g3", member_ids: ["p4"], reference_source_id: "p4", exception_ids: [],
+    camera_label: "camera" },
+];
+const union31 = (extra = {}) => ({
+  fotos: 2,
+  de: [{ id: "g2", numero: 2, fotos: 1 }, { id: "g3", numero: 3, fotos: 1 }],
+  motivo: "Mesma luz em grupos vizinhos",
+  tipica: "p3", escura: "p4", clara: null, cameras: ["Canon"], ...extra,
+});
+const preview31 = (extra = {}) => ({
+  plano: "abc123", grupos_antes: 3, grupos_depois: 2, sozinhas_antes: 2, sozinhas_depois: 0,
+  sem_medida: 0, unioes: [union31()], ...extra,
+});
+const status31 = (estado, extra = {}) => ({
+  estado, feitas: estado === "pronta" ? 4 : 0, total: 4,
+  texto: {
+    calculando: "Comparando a luz das fotos: 1 de 4.",
+    pronta: "Posso juntar os grupos parecidos: de 3 grupos ficariam 2. "
+      + "Nada muda até você confirmar.",
+    falhou: "Não consegui comparar os grupos. Nada mudou. Tente de novo.",
+    nenhuma: "Ainda não comparei os grupos deste ensaio.",
+  }[estado],
+  previa: estado === "pronta" ? preview31() : null, ...extra,
+});
+const reply = (body, status = 200) => ({ status, body });
+function joined31(h) {
+  const data = h.data;
+  data.groups = [groups31()[0],
+    { ...groups31()[1], member_ids: ["p3", "p4"] }];
+  data.photos.find((p) => p.id === "p4").group_id = "g2";
+  data.summary = { ...data.summary, can_undo: true };
+  return { ...data, session_id: "s" };
+}
+async function bench31(over = {}, { view = "photo", answers } = {}) {
+  const h = harness();
+  h.data.photos = ["p1", "p2", "p3", "p4"].map((id, i) => ({
+    id, filename: id, readable: true, group_id: ["g1", "g1", "g2", "g3"][i], controls: {},
+    alerts: [], recipe_revision_id: i + 1,
+  }));
+  h.data.groups = groups31();
+  const gets = answers || [status31("calculando"), status31("pronta")];
+  const srv = l05Server(h, {
+    regroup: async (e) => (e.method === "POST"
+      ? reply(status31("calculando"), 202)
+      : reply(gets.length > 1 ? gets.shift() : gets[0])),
+    "regroup/cancel": async () => reply(status31("nenhuma")),
+    "regroup/apply": async () => reply({
+      texto: "Juntei os grupos: agora são 2. Use Desfazer para voltar.", state: joined31(h),
+    }),
+    ...over,
+  });
+  await settle();
+  await h.el("btn-go-step2").emit("click");
+  await settle();
+  if (view === "photo") {
+    await h.el("btn-view-photo").emit("click");
+    await settle();
+  }
+  h.srv = srv;
+  return h;
+}
+const sent31 = (h) => h.srv.of(/^regroup/).map((c) => c.method + " " + c.route);
+const open31 = async (h, id = "btn-regroup-left") => {
+  h.el(id).focus();
+  await click(h, id);
+};
+const ready31 = async (h) => {
+  await open31(h);
+  await click(h, "btn-regroup-compare");
+  await h.tick();
+  await h.tick();
+};
+const shown31 = (h) => !h.el("regroup-window").classList.contains("hidden");
+const lines31 = (h) => h.el("regroup-list").children.map((li) => textsOf(li).join(" | "));
+const PAGE31 = () => fs.readFileSync("fotolote/static/index.html", "utf8");
+
+test("F31: the two entries and the window say plainly what it does", () => {
+  const page = PAGE31();
+  const more = page.split('id="group-more"')[1].split("</details>")[0];
+  assert.match(more, /id="btn-regroup-left"[^>]*>\s*Juntar grupos parecidos…\s*</);
+  assert.match(more, /id="btn-split-group"[\s\S]*Dividir grupo nesta foto/);
+  const filters = page.split('class="ov-filters"')[1].split('id="ov-count"')[0];
+  assert.match(filters,
+    /id="ov-group"[\s\S]*id="btn-regroup-grid"[^>]*>\s*Juntar grupos parecidos…/);
+  const win = page.split('id="regroup-window"')[1].split("<!-- F31-END")[0];
+  assert.match(page, /id="regroup-window"[^>]*role="dialog"[^>]*aria-modal="true"/);
+  assert.match(win, /Juntar também câmeras diferentes/);
+  assert.match(win, /Nada muda até você confirmar/);
+  assert.match(win, /Os ajustes de cada foto não mudam/);
+  assert.match(win, /Desfazer volta/);
+  assert.doesNotMatch(win, /id="chk-regroup-cameras"[^>]*checked/);
+  assert.match(win, /id="btn-regroup-apply"[^>]*btn-primary[^>]*>\s*Juntar grupos\s*</);
+});
+
+test("F31: opening asks nothing; Comparar grupos sends the box and shows the progress", async () => {
+  const h = await bench31();
+  await open31(h);
+  assert.equal(shown31(h), true);
+  assert.deepEqual(sent31(h), []);
+  assert.equal(h.el("chk-regroup-cameras").checked, false);
+  assert.equal(h.el("app-main").inert, true);
+  assert.equal(focused(h), "btn-regroup-compare");
+  await click(h, "btn-regroup-compare");
+  assert.deepEqual(sent31(h), ["POST regroup"]);
+  assert.deepEqual(plain(h.srv.of(/^regroup$/)[0].body), { cameras: false });
+  assert.match(h.el("regroup-status").textContent, /1 de 4/);
+  assert.equal(h.el("btn-regroup-stop").classList.contains("hidden"), false);
+  assert.equal(h.el("btn-regroup-compare").classList.contains("hidden"), true);
+  assert.equal(h.el("btn-regroup-apply").classList.contains("hidden"), true);
+  assert.equal(h.el("chk-regroup-cameras").disabled, true);
+  assert.equal(focused(h), "btn-regroup-stop");
+});
+
+test("F31: the box marked travels in the request", async () => {
+  const h = await bench31();
+  await open31(h);
+  h.el("chk-regroup-cameras").checked = true;
+  await h.el("chk-regroup-cameras").emit("change");
+  await click(h, "btn-regroup-compare");
+  assert.deepEqual(plain(h.srv.of(/^regroup$/)[0].body), { cameras: true });
+});
+
+test("F31: the consultation stops when the preview arrives", async () => {
+  const h = await bench31({}, { answers: [status31("calculando", { feitas: 2 }),
+    status31("pronta")] });
+  await open31(h);
+  await click(h, "btn-regroup-compare");
+  await h.tick();
+  await h.tick();
+  const count = sent31(h).length;
+  await h.tick();
+  await h.tick();
+  assert.equal(sent31(h).length, count);
+  assert.equal(sent31(h).filter((x) => x === "GET regroup").length, 2);
+  assert.equal(h.el("btn-regroup-stop").classList.contains("hidden"), true);
+});
+
+test("F31: the preview shows the counts, one line per union, thumbnails and the reason", async () => {
+  const h = await bench31();
+  const before = h.thumbCalls.length;
+  await ready31(h);
+  assert.match(h.el("regroup-status").textContent, /de 3 grupos ficariam 2/);
+  assert.match(h.el("regroup-alone").textContent, /hoje 2, depois 0/);
+  assert.equal(lines31(h).length, 1);
+  assert.match(lines31(h)[0], /Grupo 2 \(1 foto\) e Grupo 3 \(1 foto\)/);
+  assert.match(lines31(h)[0], /Mesma luz em grupos vizinhos/);
+  assert.match(lines31(h)[0], /Típica[\s\S]*Mais escura/);
+  assert.doesNotMatch(lines31(h)[0], /Mais clara|Câmeras/);
+  const asked = h.thumbCalls.slice(before).filter((p) => /\/photos\/p[34]\/thumb\?rev=/.test(p));
+  assert.equal(asked.some((p) => p.includes("/photos/p3/")), true);
+  assert.equal(asked.some((p) => p.includes("/photos/p4/")), true);
+  const images = nodes(h.el("regroup-list")).filter((n) => n.tagName === "IMG");
+  assert.equal(images.length, 2);
+  assert.match(images[0].src, /^blob:/);
+  assert.equal(h.el("btn-regroup-apply").classList.contains("hidden"), false);
+  assert.equal(h.el("btn-regroup-keep").textContent, "Deixar como está");
+  assert.equal(focused(h), "btn-regroup-keep");
+  assert.equal(sent31(h).includes("POST regroup/apply"), false, "nothing changes by itself");
+});
+
+test("F31: unchanged singles are not said, two cameras are named, thumbs are freed", async () => {
+  const pre = preview31({ sozinhas_antes: 1, sozinhas_depois: 1,
+    unioes: [union31({ cameras: ["Canon", "Nikon"], clara: "p4" })] });
+  const h = await bench31({}, { answers: [status31("pronta", { previa: pre })] });
+  await open31(h);
+  await click(h, "btn-regroup-compare");
+  await h.tick();
+  assert.equal(h.el("regroup-alone").classList.contains("hidden"), true);
+  assert.match(lines31(h)[0], /Câmeras: Canon e Nikon/);
+  assert.match(lines31(h)[0], /Mais clara/);
+  const urls = nodes(h.el("regroup-list")).filter((n) => n.tagName === "IMG").map((n) => n.src);
+  await click(h, "btn-regroup-keep");
+  for (const url of urls) assert.equal(h.revoked.includes(url), true);
+});
+
+test("F31: nothing to join, restored ensaio and unmeasured photos are said, no Juntar", async () => {
+  for (const texto of [
+    "Não encontrei grupos vizinhos com a mesma luz para juntar.",
+    "Estes grupos foram separados à mão ou vieram de uma cópia restaurada: mantenho as "
+      + "separações. 1 foto não pôde ser lida ou mudou; o grupo dela fica como está.",
+  ]) {
+    const pre = preview31({ grupos_depois: 3, sozinhas_depois: 2, sem_medida: 1, unioes: [] });
+    const h = await bench31({}, { answers: [status31("pronta", { texto, previa: pre })] });
+    await open31(h);
+    await click(h, "btn-regroup-compare");
+    await h.tick();
+    assert.equal(h.el("regroup-status").textContent, texto);
+    assert.equal(lines31(h).length, 0);
+    assert.equal(h.el("btn-regroup-apply").classList.contains("hidden"), true);
+    assert.equal(h.el("btn-regroup-keep").textContent, "Fechar");
+  }
+});
+
+test("F31: a failed comparison says so and offers to compare again", async () => {
+  const h = await bench31({}, { answers: [status31("falhou")] });
+  await ready31(h);
+  assert.match(h.el("regroup-status").textContent, /Não consegui comparar/);
+  assert.equal(h.el("btn-regroup-compare").classList.contains("hidden"), false);
+  assert.equal(h.el("btn-regroup-apply").classList.contains("hidden"), true);
+  assert.equal(focused(h), "btn-regroup-compare");
+});
+
+test("F31: a lost consultation is tried again and said after five failures", async () => {
+  const h = await bench31();
+  await open31(h);
+  await click(h, "btn-regroup-compare");
+  h.netFail(true);
+  for (let i = 0; i < 8; i++) await h.tick();
+  assert.match(h.el("regroup-status").textContent, /Não foi possível falar com o programa/);
+  assert.equal(h.el("btn-regroup-compare").classList.contains("hidden"), false);
+  assert.equal(h.pendingTimers(), 0);
+});
+
+test("F31: Parar cancels and the consultation ends", async () => {
+  const h = await bench31();
+  await open31(h);
+  await click(h, "btn-regroup-compare");
+  await click(h, "btn-regroup-stop");
+  assert.equal(sent31(h).at(-1), "POST regroup/cancel");
+  const count = sent31(h).length;
+  await h.tick();
+  await h.tick();
+  assert.equal(sent31(h).length, count);
+  assert.match(h.el("regroup-status").textContent, /Parei a comparação/);
+  assert.equal(shown31(h), true);
+  assert.equal(focused(h), "btn-regroup-compare");
+});
+
+test("F31: closing while it calculates cancels, stops asking and gives the focus back", async () => {
+  for (const how of ["esc", "button"]) {
+    const h = await bench31();
+    await open31(h);
+    await click(h, "btn-regroup-compare");
+    if (how === "esc") await press34(h, "Escape", "btn-regroup-stop");
+    else await click(h, "btn-regroup-keep");
+    await settle();
+    assert.equal(shown31(h), false);
+    assert.equal(sent31(h).at(-1), "POST regroup/cancel");
+    assert.equal(focused(h), "btn-regroup-left");
+    assert.equal(h.el("app-main").inert, false);
+    const count = sent31(h).length;
+    await h.tick();
+    await h.tick();
+    assert.equal(sent31(h).length, count);
+  }
+});
+
+test("F31: closing before the start was answered still cancels, and in order", async () => {
+  const gate = deferred();
+  const h = await bench31({ regroup: async (e) => (e.method === "POST" ? gate.promise : null) });
+  await open31(h);
+  await click(h, "btn-regroup-compare");
+  await click(h, "btn-regroup-keep");
+  assert.deepEqual(sent31(h), ["POST regroup"]);
+  gate.resolve(reply(status31("calculando"), 202));
+  await settle();
+  await settle();
+  assert.deepEqual(sent31(h), ["POST regroup", "POST regroup/cancel"]);
+  assert.equal(h.pendingTimers(), 0);
+});
+
+test("F31: an old consultation answer arriving late is dropped", async () => {
+  const gate = deferred();
+  let asked = 0;
+  const h = await bench31({ regroup: async (e) => {
+    if (e.method === "POST") return reply(status31("calculando"), 202);
+    asked += 1;
+    return asked === 1 ? gate.promise : reply(status31("calculando"));
+  } });
+  await open31(h);
+  await click(h, "btn-regroup-compare");
+  await h.tick();
+  await click(h, "btn-regroup-stop");
+  gate.resolve(reply(status31("pronta")));
+  await settle();
+  await settle();
+  assert.equal(lines31(h).length, 0);
+  assert.match(h.el("regroup-status").textContent, /Parei a comparação/);
+  assert.equal(h.el("btn-regroup-apply").classList.contains("hidden"), true);
+  assert.equal(h.pendingTimers(), 0);
+});
+
+test("F31: already running on the program: it stops that one and starts with her box", async () => {
+  let starts = 0;
+  const h = await bench31({ regroup: async (e) => {
+    if (e.method !== "POST") return null;
+    starts += 1;
+    return starts === 1
+      ? reply({ erro: "Já estou comparando os grupos deste ensaio." }, 409)
+      : reply(status31("calculando"), 202);
+  } });
+  await open31(h);
+  await click(h, "btn-regroup-compare");
+  await settle();
+  assert.deepEqual(sent31(h), ["POST regroup", "POST regroup/cancel", "POST regroup"]);
+  assert.match(h.el("regroup-status").textContent, /1 de 4/);
+});
+
+test("F31: changing the box after the preview throws the preview away", async () => {
+  const h = await bench31();
+  await ready31(h);
+  h.el("chk-regroup-cameras").checked = true;
+  await h.el("chk-regroup-cameras").emit("change");
+  await settle();
+  assert.equal(lines31(h).length, 0);
+  assert.equal(h.el("btn-regroup-apply").classList.contains("hidden"), true);
+  assert.equal(h.el("btn-regroup-compare").classList.contains("hidden"), false);
+  assert.match(h.el("regroup-status").textContent, /Compare de novo/);
+  assert.equal(sent31(h).at(-1), "POST regroup/cancel");
+  await h.el("btn-regroup-apply").emit("click");
+  await settle();
+  assert.equal(sent31(h).includes("POST regroup/apply"), false);
+});
+
+test("F31: changing the ensaio closes the window and drops what was on the way", async () => {
+  const gate = deferred();
+  let asked = 0;
+  const h = await bench31({ regroup: async (e) => {
+    if (e.method === "POST") return reply(status31("calculando"), 202);
+    asked += 1;
+    return gate.promise;
+  } });
+  await open31(h);
+  await click(h, "btn-regroup-compare");
+  await h.tick();
+  h.el("folder-input").value = "/fotos/outro";
+  await h.el("folder-form").emit("submit");
+  await settle();
+  await h.el("selection-all").emit("click");
+  await settle();
+  await settle();
+  assert.equal(shown31(h), false);
+  const cancel = h.fetchLog.filter((c) => /regroup\/cancel$/.test(c.path));
+  assert.deepEqual(cancel.map((c) => c.path), ["/api/sessions/s/regroup/cancel"]);
+  gate.resolve(reply(status31("pronta")));
+  await settle();
+  assert.equal(shown31(h), false);
+  assert.equal(h.pendingTimers(), 0);
+  assert.equal(asked, 1);
+});
+
+test("F31: the keyboard stays in the window and no shortcut acts behind it", async () => {
+  const h = await bench31();
+  await ready31(h);
+  const before = h.fetchLog.length;
+  for (const key of ["x", "g", "e", "ArrowRight", " "]) await press34(h, key);
+  await press34(h, "z", null, { ctrlKey: true });
+  assert.equal(h.fetchLog.length, before);
+  const order = [];
+  let id = "btn-regroup-apply";
+  for (let i = 0; i < 5; i++) {
+    await press34(h, "Tab", id);
+    id = focused(h);
+    order.push(id);
+  }
+  assert.deepEqual(order, ["chk-regroup-cameras", "regroup-list", "btn-regroup-keep",
+    "btn-regroup-apply", "chk-regroup-cameras"]);
+});
+
+test("F31: Juntar sends the plan, keeps photo, selection, zoom and says it", async () => {
+  const h = await bench31();
+  await stripGo(h, "p2");
+  h.el("zoom-range").value = "200";
+  await h.el("zoom-range").emit("input");
+  const zoom = h.el("zoom-value").textContent;
+  await ready31(h);
+  await click(h, "btn-regroup-apply");
+  const apply = h.srv.of(/^regroup\/apply$/);
+  assert.equal(apply.length, 1);
+  assert.deepEqual(plain(apply[0].body), { plano: "abc123" });
+  assert.equal(shown31(h), false);
+  assert.equal(h.el("step2-photo-name").textContent, "p2");
+  assert.equal(h.el("zoom-value").textContent, zoom);
+  assert.equal(h.el("groups-list").children.length, 2);
+  assert.match(h.el("status-banner").textContent, /agora são 2/);
+  assert.match(h.el("save-state").textContent, /^Salvo/);
+  assert.equal(focused(h), "btn-regroup-left");
+  assert.equal(sent31(h).includes("POST regroup/cancel"), false);
+});
+
+test("F31: Juntar waits for the adjustment being saved", async () => {
+  const gate = deferred();
+  const h = await bench31({ "photos/p1/autosave": async () => gate.promise });
+  await ready31(h);
+  h.el("ctrl-exposure").value = "1";
+  await h.el("ctrl-exposure").emit("input");
+  await click(h, "btn-regroup-apply");
+  assert.equal(sent31(h).includes("POST regroup/apply"), false);
+  assert.equal(h.el("btn-regroup-apply").disabled, true);
+  gate.resolve(reply({ state: { ...h.data, session_id: "s" } }));
+  await settle();
+  await settle();
+  assert.equal(h.srv.of(/^regroup\/apply$/).length, 1);
+});
+
+test("F31: a second click while it applies sends nothing again", async () => {
+  const gate = deferred();
+  const h = await bench31({ "regroup/apply": async () => gate.promise });
+  await ready31(h);
+  await click(h, "btn-regroup-apply");
+  await click(h, "btn-regroup-apply");
+  assert.equal(h.srv.of(/^regroup\/apply$/).length, 1);
+  await press34(h, "Escape", "btn-regroup-keep");
+  assert.equal(sent31(h).includes("POST regroup/cancel"), false, "the plan on its way stays");
+  gate.resolve(reply({ texto: "Juntei os grupos: agora são 2.", state: joined31(h) }));
+  await settle();
+  await settle();
+  assert.equal(h.el("groups-list").children.length, 2);
+});
+
+test("F31: closing before the plan was sent keeps the groups as they are", async () => {
+  const gate = deferred();
+  const h = await bench31({ "photos/p1/autosave": async () => gate.promise });
+  await ready31(h);
+  h.el("ctrl-exposure").value = "1";
+  await h.el("ctrl-exposure").emit("input");
+  await click(h, "btn-regroup-apply");
+  assert.equal(h.el("btn-regroup-apply").disabled, true, "the click was taken");
+  await click(h, "btn-regroup-keep");
+  assert.equal(shown31(h), false);
+  gate.resolve(reply({ state: { ...h.data, session_id: "s" } }));
+  await settle();
+  await settle();
+  assert.equal(sent31(h).includes("POST regroup/apply"), false);
+});
+
+test("F31: the grid shows the new number of a group that moved up", async () => {
+  const h = await bench31({ "regroup/apply": async () => {
+    const [first, second, third] = groups31();
+    h.data.groups = [{ ...first, member_ids: ["p1", "p2", "p3"] }, third];
+    h.data.photos.find((p) => p.id === "p3").group_id = "g1";
+    assert.equal(second.id, "g2");
+    return reply({ texto: "Juntei.", state: { ...h.data, session_id: "s" } });
+  } }, { view: "grid" });
+  const tags = () => nodes(h.el("ov-grid-track"))
+    .filter((n) => /ov-cell-group/.test(n.className || "")).map((n) => n.textContent);
+  assert.deepEqual(tags(), ["Grupo 1", "Grupo 2", "Grupo 3"]);
+  await ready31(h);
+  await click(h, "btn-regroup-apply");
+  await settle();
+  assert.deepEqual(tags(), ["Grupo 1", "Grupo 2"]);
+});
+
+test("F31: the filter follows the group that took the photos of the one that left", async () => {
+  const h = await bench31({}, { view: "grid" });
+  h.el("ov-group").value = "g3";
+  await h.el("ov-group").emit("change");
+  await settle();
+  await open31(h, "btn-regroup-grid");
+  await click(h, "btn-regroup-compare");
+  await h.tick();
+  await h.tick();
+  await click(h, "btn-regroup-apply");
+  await settle();
+  assert.equal(h.el("ov-group").value, "g2");
+  assert.equal(h.srv.of(/^overview$/).at(-1).q.grupo, "g2");
+  assert.equal(focused(h), "btn-regroup-grid");
+});
+
+test("F31: a filter whose group left with no heir falls to all groups", async () => {
+  const h = await bench31({ "regroup/apply": async () => {
+    const state = joined31(h);
+    state.groups = [state.groups[0]];
+    return reply({ texto: "ok", state });
+  } }, { view: "grid" });
+  h.el("ov-group").value = "g3";
+  await h.el("ov-group").emit("change");
+  await settle();
+  await ready31(h);
+  await click(h, "btn-regroup-apply");
+  await settle();
+  assert.equal(h.el("ov-group").value, "");
+  assert.equal(h.srv.of(/^overview$/).at(-1).q.grupo, undefined);
+});
+
+test("F31: the marked photos stay marked after joining", async () => {
+  const h = await bench31();
+  await stripThumbs(h).find((t) => t.attrs["data-photo"] === "p2")
+    .emit("click", { ctrlKey: true });
+  await settle();
+  assert.match(h.el("sel-count").textContent, /^2 /);
+  await ready31(h);
+  await click(h, "btn-regroup-apply");
+  assert.equal(h.srv.of(/^regroup\/apply$/).length, 1);
+  assert.match(h.el("sel-count").textContent, /^2 /);
+});
+
+test("F31: groups changed since the preview: said, preview gone, compare again", async () => {
+  const words = "Os grupos mudaram depois desta conferência. Confira de novo antes de juntar.";
+  const h = await bench31({ "regroup/apply": async () => reply({ erro: words }, 409) });
+  await ready31(h);
+  await click(h, "btn-regroup-apply");
+  assert.equal(shown31(h), true);
+  assert.equal(h.el("regroup-status").textContent, words);
+  assert.equal(lines31(h).length, 0);
+  assert.equal(h.el("btn-regroup-apply").classList.contains("hidden"), true);
+  assert.equal(h.el("btn-regroup-compare").textContent, "Comparar de novo");
+  assert.equal(focused(h), "btn-regroup-compare");
+  assert.equal(h.el("btn-save-retry").classList.contains("hidden"), true);
+});
+
+const unsaved31 = () => reply({ erro: "Não foi possível salvar.", nao_salvo: true }, 503);
+
+test("F31: a save that failed is shown; Deixar como está gives the union up", async () => {
+  const h = await bench31({ "regroup/apply": async () => unsaved31() });
+  await ready31(h);
+  await click(h, "btn-regroup-apply");
+  assert.equal(shown31(h), true);
+  assert.match(h.el("regroup-status").textContent, /Não foi possível salvar/);
+  assert.match(h.el("regroup-status").textContent, /Deixar como está desiste/);
+  assert.equal(lines31(h).length, 1);
+  assert.equal(h.el("btn-regroup-apply").disabled, false);
+  assert.equal(focused(h), "btn-regroup-apply");
+  assert.equal(h.el("save-state").textContent, "Não foi possível salvar");
+  await click(h, "btn-regroup-keep");
+  await settle();
+  assert.equal(sent31(h).at(-1), "POST regroup/cancel");
+  assert.equal(h.el("btn-save-retry").classList.contains("hidden"), true);
+  assert.notEqual(h.el("save-state").textContent, "Não foi possível salvar");
+  await click(h, "btn-save-retry");
+  assert.equal(h.srv.of(/^regroup\/apply$/).length, 1, "a refused union never goes by itself");
+});
+
+test("F31: while the union is on its way she cannot be told it was left out", async () => {
+  const gate = deferred();
+  const h = await bench31({ "regroup/apply": async () => gate.promise });
+  await ready31(h);
+  await click(h, "btn-regroup-apply");
+  assert.equal(h.el("btn-regroup-keep").disabled, true);
+  assert.equal(focused(h), "regroup-list");
+  await press34(h, "Escape", "regroup-list");
+  assert.equal(shown31(h), true);
+  gate.resolve(reply({ texto: "Juntei os grupos: agora são 2.", state: joined31(h) }));
+  await settle();
+  await settle();
+  assert.equal(shown31(h), false);
+  assert.equal(h.el("btn-regroup-keep").disabled, false);
+});
+
+test("F31: an answer that was lost: closing reads the groups again", async () => {
+  const h = await bench31();
+  await ready31(h);
+  h.netFail(true);
+  await click(h, "btn-regroup-apply");
+  h.netFail(false);
+  joined31(h);  /* the program had joined them */
+  await click(h, "btn-regroup-keep");
+  await settle();
+  assert.equal(h.el("groups-list").children.length, 2);
+  assert.equal(h.el("btn-save-retry").classList.contains("hidden"), true);
+});
+
+test("F31: a preview refused after a failure leaves nothing waiting and shows the groups", async () => {
+  let tries = 0;
+  const h = await bench31({ "regroup/apply": async () => {
+    tries += 1;
+    if (tries === 1) return unsaved31();
+    joined31(h);
+    return reply({ erro: "Os grupos mudaram." }, 409);
+  } });
+  await ready31(h);
+  await click(h, "btn-regroup-apply");
+  await click(h, "btn-regroup-apply");
+  await settle();
+  assert.equal(h.el("btn-save-retry").classList.contains("hidden"), true);
+  assert.equal(h.el("groups-list").children.length, 2);
+});
+
+test("F31: lost consultations are only counted in a row", async () => {
+  let asked = 0;
+  const h = await bench31({ regroup: async (e) => {
+    if (e.method === "POST") return reply(status31("calculando"), 202);
+    asked += 1;
+    return asked % 4 ? reply({ erro: "x" }, 500) : reply(status31("calculando"));
+  } });
+  await open31(h);
+  await click(h, "btn-regroup-compare");
+  for (let i = 0; i < 12; i++) await h.tick();
+  assert.match(h.el("regroup-status").textContent, /1 de 4/);
+});
+
+test("F31: many groups in a row are said as a range", async () => {
+  const some = (numbers, fotos) => numbers.map((n) => ({ id: "x" + n, numero: n, fotos }));
+  const pre = preview31({ unioes: [
+    union31({ fotos: 8, de: some([1, 2, 3, 4, 5, 9, 12, 13], 1) }),
+    union31({ fotos: 15, de: some([20, 21, 22, 23, 24], 3) }),
+  ] });
+  const h = await bench31({}, { answers: [status31("pronta", { previa: pre })] });
+  await open31(h);
+  await click(h, "btn-regroup-compare");
+  await h.tick();
+  assert.match(lines31(h)[0], /^8 grupos \(1 a 5, 9, 12 e 13\) viram um grupo de 8 fotos/);
+  assert.match(lines31(h)[1], /^5 grupos \(20 a 24\) viram um grupo de 15 fotos/);
+});
+
+test("F31: a second Juntar in the window also retries and clears the failure", async () => {
+  let tries = 0;
+  const h = await bench31({ "regroup/apply": async () => {
+    tries += 1;
+    return tries === 1
+      ? reply({ erro: "Não foi possível salvar.", nao_salvo: true }, 503)
+      : reply({ texto: "Juntei.", state: joined31(h) });
+  } });
+  await ready31(h);
+  await click(h, "btn-regroup-apply");
+  await click(h, "btn-regroup-apply");
+  assert.equal(shown31(h), false);
+  assert.equal(h.el("btn-save-retry").classList.contains("hidden"), true);
+});
+
+test("F31: joining after a new comparison clears the older failure", async () => {
+  let tries = 0;
+  const h = await bench31({
+    regroup: async (e) => (e.method === "POST"
+      ? reply(status31("calculando"), 202)
+      : reply(status31("pronta", { previa: preview31({ plano: "plan" + tries }) }))),
+    "regroup/apply": async () => {
+      tries += 1;
+      return tries === 1
+        ? reply({ erro: "Não foi possível salvar.", nao_salvo: true }, 503)
+        : reply({ texto: "Juntei.", state: joined31(h) });
+    },
+  });
+  await ready31(h);
+  await click(h, "btn-regroup-apply");
+  await click(h, "btn-regroup-keep");
+  await ready31(h);
+  await click(h, "btn-regroup-apply");
+  assert.deepEqual(h.srv.of(/^regroup\/apply$/).map((c) => c.body.plano), ["plan0", "plan1"]);
+  assert.equal(h.el("btn-save-retry").classList.contains("hidden"), true);
+  assert.match(h.el("save-state").textContent, /^Salvo/);
+});
+
+test("F31: written but not sent back: read again, closed, never sent twice", async () => {
+  const h = await bench31({ "regroup/apply": async () =>
+    reply({ erro: "Recarregue a página.", ja_salvo: true }, 500) });
+  await ready31(h);
+  joined31(h);
+  await click(h, "btn-regroup-apply");
+  await settle();
+  assert.equal(shown31(h), false);
+  assert.match(h.el("status-banner").textContent, /A mudança foi salva/);
+  assert.equal(h.el("groups-list").children.length, 2);
+  assert.equal(h.srv.of(/^regroup\/apply$/).length, 1);
+});
+
+test("F31: Desfazer and Ctrl+Z bring everything back", async () => {
+  for (const how of ["button", "keys"]) {
+    const h = await bench31({ undo: async () => {
+      h.data.groups = groups31();
+      h.data.photos.find((p) => p.id === "p4").group_id = "g3";
+      return reply({ ...h.data, session_id: "s" });
+    } });
+    await ready31(h);
+    await click(h, "btn-regroup-apply");
+    assert.equal(h.el("btn-undo").disabled, false);
+    if (how === "button") await click(h, "btn-undo");
+    else await press34(h, "z", null, { ctrlKey: true });
+    await settle();
+    assert.equal(h.srv.of(/^undo$/).length, 1);
+    assert.equal(h.el("groups-list").children.length, 3);
+  }
+});
+/* F31-END */
