@@ -6503,18 +6503,10 @@ LEARN_PLAN = "adaptacao"
 
 
 def _decisions(records):
-    """Her independent decisions: a copy to a group and a burst count once each, as in
+    """Her independent decisions: one action of copying and a burst count once each, as in
     `learning.session_adaptation`."""
     photos = [r for r in records if r.origin in learning.ACTED]
-    unit = list(range(len(photos)))
-    for run in learning._bursts(photos):
-        for index in run:
-            unit[index] = run[0]
-    first = {}
-    for index, record in enumerate(photos):
-        if record.origin in learning._SHARED:
-            unit[index] = first.setdefault((record.origin, record.group), unit[index])
-    return len(set(unit))
+    return len(set(learning.units(photos, bursts=True)))
 
 
 def _learned_model(db_path):
@@ -6559,7 +6551,7 @@ def _learned_edits(db_path, groups_keys, entries):
         for members in groups_keys:
             rows = [row_of[k] for k in members if k in row_of and lit[row_of[k]]]
             if rows:
-                deltas[rows] = learning.coherent(deltas[rows])
+                deltas[rows] = learning.coherent(deltas[rows], [measures[i] for i in rows])
 
         def one(key):
             thumb, measured, pure, _ = entries[key]

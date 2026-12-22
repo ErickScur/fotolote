@@ -15,6 +15,7 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import numpy as np
 import pytest
 from test_library import NoFaces, ids
 from test_web import FORBIDDEN_JARGON, call, make_photo
@@ -727,3 +728,54 @@ def test_the_examples_are_read_one_session_at_a_time(tmp_path):
 
 
 # F09-REPARO-END
+
+
+# F09-REPARO2-BEGIN
+
+
+def test_the_offer_never_changes_a_black_and_white_photo(tmp_path):
+    rev, photos = offered(tmp_path)
+    bw = photos[7]
+    controls = {**current(rev)[bw], "bw": True}
+    with rev._conn:  # written by the program, so only the black and white keeps it out
+        number = rev._insert_revision(bw, controls, "automática")
+        rev._conn.execute("UPDATE sources SET current_revision_id = ? WHERE id = ?", (number, bw))
+    preview = rev.adaptation_preview()
+    rev.adaptation_apply(preview["plano"])
+    assert current(rev)[bw] == controls
+    assert preview["fotos"] == 4
+
+
+def test_the_opening_keeps_a_group_together(taught, tmp_path, monkeypatch):
+    def uneven(self, measures, cameras):
+        out = np.zeros((len(measures), 6))
+        out[:, 0] = 0.1
+        out[0, 0] = 0.6
+        out[1, 0] = 0.0
+        return out
+
+    monkeypatch.setattr(learning.Model, "predict", uneven)
+    with open_shoot(taught, tmp_path, 20) as rev:
+        groups = {}
+        for photo in rev.get_state()["photos"]:
+            groups.setdefault(photo["group_id"], []).append(photo["id"])
+        now, pure = current(rev), bases(rev)
+        for members in groups.values():
+            change = [now[p]["exposure_ev"] - pure[p]["exposure_ev"] for p in members]
+            assert max(change) <= 0.1 + learning.GROUP_SPREAD + 1e-3
+
+
+def test_one_action_over_several_groups_is_one_correction():
+    records = [
+        learning.Record(
+            "s", "2026", f"p{i}", f"h{i}", f"g{i % 4}", "c", None, {},
+            dict.fromkeys(learning.CONTROLS, 0.0),
+            {**dict.fromkeys(learning.CONTROLS, 0.0), "exposure_ev": 0.4},
+            None, "copia",
+        )
+        for i in range(12)
+    ]  # fmt: skip
+    assert session._decisions(records) == 1
+
+
+# F09-REPARO2-END

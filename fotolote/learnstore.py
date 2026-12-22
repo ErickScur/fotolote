@@ -10,7 +10,7 @@ import time
 from contextlib import closing
 from datetime import UTC, datetime
 
-from . import groups, learning, tone
+from . import applog, groups, learning, tone
 
 # Schema 12. No foreign keys: a restore deletes rows of `sources`, and `_drop_decisions_of`
 # removes these too.
@@ -159,17 +159,20 @@ def _column(conn, sql, args=()):
 
 
 def _revisions(conn, engine, session_id):
-    """source id -> [(id, author, controls text)] of the photos with a base, oldest first."""
-    found = {}
-    for source, number, rev_id, author, text in conn.execute(
-        "SELECT r.source_id, r.revision_number, r.id, r.author, r.controls_json "
+    """(source id -> [(id, author, controls text)] of the photos with a base, oldest first,
+    revision id -> the mark of the action that wrote it)."""
+    found, actions = {}, {}
+    for source, number, rev_id, author, text, created in conn.execute(
+        "SELECT r.source_id, r.revision_number, r.id, r.author, r.controls_json, r.created_at "
         "FROM sources s JOIN learning_bases b ON b.source_id = s.id "
         "JOIN recipe_revisions r ON r.source_id = s.id "
         "WHERE s.session_id = ? AND b.engine = ?",
         (session_id, engine),
     ).fetchall():
         found.setdefault(source, []).append((number, rev_id, author, text))
-    return {source: [row[1:] for row in sorted(rows)] for source, rows in found.items()}
+        actions[rev_id] = f"{author} {created}"
+    history = {source: [row[1:] for row in sorted(rows)] for source, rows in found.items()}
+    return history, actions
 
 
 def _decision(history, current):
@@ -237,7 +240,7 @@ def _session_records(conn, engine, session_id):
     ).fetchall()
     if not photos:
         return []
-    history = _revisions(conn, engine, session_id)
+    history, actions = _revisions(conn, engine, session_id)
     excluded = _column(
         conn,
         "SELECT a.source_id FROM sources s JOIN approvals a ON a.source_id = s.id "
@@ -281,14 +284,31 @@ def _session_records(conn, engine, session_id):
         final = json.loads(next(text for rev_id, _, text in revisions if rev_id == current))
         if final.get("bw"):
             continue
-        applied = None
-        if origin is not None:  # her decision: over the program's last edit before it
+        final = learning.controls6(final)
+        applied, base, action = None, json.loads(base), ""
+        if origin is not None:  # her decision: over the program's last edit she was shown
             at = next(i for i, row in enumerate(revisions) if row[0] == current)
             shown = next(
-                (r for r, a, _ in reversed(revisions[:at]) if a == AUTOMATIC and r not in undone),
+                (
+                    (r, text)
+                    for r, a, text in reversed(revisions[:at])
+                    if a == AUTOMATIC and r not in undone
+                ),
                 None,
             )
-            applied = json.loads(added[shown]) if shown in added else None
+            if shown is None:
+                continue
+            applied = json.loads(added[shown[0]]) if shown[0] in added else None
+            seen = learning.controls6(json.loads(shown[1]))
+            if origin == "copia":
+                action = actions[same[-1]]
+            if all(abs(final[key] - seen[key]) < 1e-4 for key in learning.CONTROLS):
+                origin = "vista"  # only detail or framing: the tone is the one she was shown
+            else:  # the pure automatic of that day, never of today's engine
+                base = {
+                    key: round(seen[key] - (applied or {}).get(key, 0.0), 4)
+                    for key in learning.CONTROLS
+                }
         if origin is None:
             if views.get(source) in same:
                 origin = "vista"
@@ -307,10 +327,11 @@ def _session_records(conn, engine, session_id):
                 camera=camera,
                 capture=_capture(capture),
                 measures=json.loads(measures),
-                base=json.loads(base),
-                final=learning.controls6(final),
+                base=base,
+                final=final,
                 applied=applied,
                 origin=origin,
+                operation=action,
             )
         )
     return records
@@ -368,13 +389,19 @@ def stamp(conn, engine):
 # --- profiles ----------------------------------------------------------------------------------
 
 
+class OtherVersion(Exception):
+    """A profile made for another automatic edit or another format."""
+
+
 def _load_model(engine, row_engine, row_format, text):
-    """The model of a stored profile; None when damaged or made for something else."""
-    if row_engine != engine or row_format != learning.FORMAT:
-        return None
+    """The model of a stored profile; None when damaged or made for something else. Only the
+    kind of the problem is logged."""
     try:
+        if row_engine != engine or row_format != learning.FORMAT:
+            raise OtherVersion()
         return learning.Model.from_dict(json.loads(text))
-    except (ValueError, TypeError):
+    except (OtherVersion, ValueError, TypeError) as exc:
+        applog.log_event("aprendizado_perfil_ilegivel", erro=type(exc).__name__)
         return None
 
 
@@ -507,6 +534,8 @@ def train(connect, cancel=None):
             cutoff = seen[4]
         metrics = learning.evaluate(blocks, active, cutoff, cancel=asked)
         decision = learning.decide(metrics)
+        if decision == "promover" and active is not None and metrics["ativo"] is None:
+            decision = "manter"  # no session after the active one: the two never met
         model = None
         if decision == "promover":
             fit = learning.CANDIDATES[metrics["modelo"]][1]
@@ -534,7 +563,8 @@ def train(connect, cancel=None):
 
 
 def summary(conn):
-    """{"ensaios", "usando", "antes", "agora"}: corrected photos per 100, first and last."""
+    """{"ensaios", "usando", "antes", "agora", "ilegivel"}: corrected photos per 100, first
+    and last; `ilegivel` when there is a profile in use that cannot be read."""
     row = conn.execute(
         "SELECT metrics_json FROM learning_profiles ORDER BY version DESC LIMIT 1"
     ).fetchone()
@@ -544,4 +574,5 @@ def summary(conn):
     except (TypeError, ValueError, KeyError):
         found = {"ensaios": 0, "antes": None, "agora": None}
     usando = active_profile(conn, learning.engine_id()) is not None
-    return {**found, "usando": usando}
+    unreadable = not usando and _active_row(conn) is not None
+    return {**found, "usando": usando, "ilegivel": unreadable}

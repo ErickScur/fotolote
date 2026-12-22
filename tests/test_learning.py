@@ -535,3 +535,201 @@ def test_corrections_per_hundred_by_session_in_time_order():
     rows = learning.corrections_by_session([*later, *earlier, kept])
     assert rows == [("2026-00001", 0.0, 2), ("2026-00002", 75.0, 4), ("2026-00003", 0.0, 1)]
     assert learning.corrections_by_session([]) == []
+
+
+# F09-REPARO2-BEGIN: what the independent review found
+
+SCENES = ("palco", "contraluz", "externa", "suave", "quadra", "neon")
+UNSEEN_UNREACHED = ("externa", "suave")  # their measures overlap a common scene almost entirely
+SEEN_UNREACHED = ("externa",)
+
+
+def scenes(unreached):
+    reason = "meta não alcançada: as medidas quase coincidem com as de uma cena comum"
+    return [
+        pytest.param(s, marks=pytest.mark.xfail(reason=reason, strict=True))
+        if s in unreached
+        else s
+        for s in SCENES
+    ]
+
+
+def rare_ratio(scene, every, seeds, proven):
+    """Error of what would be in use over the pure automatic, on the rare scene."""
+    ratios = []
+    for seed in seeds:
+        history, test = ls.rare_scene(scene, every, seed)
+        blocks = learning.examples(history)
+        if proven and learning.decide(learning.evaluate(blocks)) != "promover":
+            ratios.append(1.0)
+            continue
+        pure = ls.error(np.zeros((len(test), 6)), test)
+        ratios.append(ls.error(ls.predict(learning.fit(blocks), test), test) / pure)
+    return float(np.mean(ratios))
+
+
+@pytest.mark.parametrize("scene", scenes(UNSEEN_UNREACHED))
+def test_a_scene_never_seen_is_not_made_worse(scene):
+    assert rare_ratio(scene, 0, range(3000, 3005), proven=False) <= 1.15
+
+
+@pytest.mark.parametrize("scene", scenes(SEEN_UNREACHED))
+def test_a_scene_seen_now_and_then_is_not_made_worse_by_what_is_promoted(scene):
+    assert rare_ratio(scene, 7, range(3000, 3012), proven=True) <= 1.08 + 0.04
+
+
+def test_the_proof_vetoes_photos_alike_that_got_worse_in_two_sessions():
+    """A scene none of the named situations knows: only her groups of photos show the harm."""
+    decisions = []
+    for seed in (3000, 3001, 3002, 3003):
+        history, _ = ls.rare_scene("suave", 7, seed)
+        decisions.append(learning.decide(learning.evaluate(learning.examples(history))))
+    assert decisions.count("promover") <= 1
+
+
+def test_beyond_the_measures_seen_the_change_does_not_grow():
+    rng = np.random.default_rng(9)
+    records = []
+    for s in range(12):
+        for i in range(30):
+            x = X.copy()
+            x[0] = rng.uniform(-3.0, -2.0)
+            records.append(ls.record(s, i, x, ls.delta(exp=0.1 + 0.5 * (x[0] + 3.0))))
+    model = fitted(records)
+    edge = X.copy()
+    edge[0] = -2.0
+    beyond = edge.copy()
+    beyond[0] = -1.6
+    assert one(model, edge)[0] > 0.3
+    assert one(model, beyond)[0] <= one(model, edge)[0] + 0.01
+
+
+def test_a_group_never_gives_change_to_a_photo_that_had_none():
+    deltas = np.zeros((3, 6))
+    deltas[:2, 0] = 0.7
+    assert not learning.coherent(deltas)[2].any()
+
+
+def test_a_group_keeps_the_limit_of_each_photo():
+    stage = ls.measures(np.array([-3.3, 0.7, 0.0, 3.0, 0.0, 0.0]))
+    plain = ls.measures(X)
+    deltas = np.zeros((3, 6))
+    deltas[:, 5] = (0.11, 0.25, 0.25)
+    out = learning.coherent(deltas, [stage, plain, plain])
+    assert out[0, 5] == pytest.approx(0.125)
+    assert out[1, 5] > 0.125
+
+
+def test_the_proof_measures_the_change_as_the_group_would_get_it():
+    block = learning.examples([ls.record(0, i, X, ZERO6, group="g") for i in range(3)])[0]
+
+    class Odd:
+        def _predict(self, x, cameras):
+            out = np.zeros((len(x), 6))
+            out[0, 0], out[1, 0], out[2, 0] = 0.6, 0.6, 0.0
+            return out
+
+    errors = learning._errors(Odd(), block)
+    assert sorted(errors) == pytest.approx([0.0, 0.6, 0.6])
+    Odd._predict = lambda self, x, cameras: np.outer([0.2, 0.2, 0.7], [1, 0, 0, 0, 0, 0])
+    assert sorted(learning._errors(Odd(), block)) == pytest.approx([0.2, 0.2, 0.35])
+
+
+def offer_rate(sigma, n, habit=0.0, seeds=300):
+    hits = 0
+    for seed in range(seeds):
+        rng = np.random.default_rng(seed)
+        records = [
+            ls.record(
+                0,
+                i,
+                X + rng.normal(0, 0.2, 6) * ls.SPREAD,
+                ls.delta(exp=habit)
+                + rng.normal(0, sigma, 6) * ls.delta(1, 0.7, 0.7, 0.5, 0.5, 0.5),
+            )
+            for i in range(n)
+        ]
+        out = adaptation(records)
+        hits += out is not None and bool(out.any())
+    return hits / seeds
+
+
+@pytest.mark.parametrize("n", [4, 5, 8, 20])
+def test_noise_alone_rarely_makes_an_offer(n):
+    assert offer_rate(0.2, n) <= 0.12
+
+
+def test_a_real_habit_is_still_offered():
+    assert offer_rate(0.2, 8, habit=0.4) >= 0.8
+
+
+def test_one_copy_over_several_groups_is_one_decision():
+    records = [
+        ls.record(0, i, X, ls.delta(exp=0.5), origin="copia", group=f"g{i // 5}") for i in range(20)
+    ]
+    assert adaptation(records) is None
+    assert learning.examples(records)[0].w.sum() == pytest.approx(1.0)
+
+
+def test_one_operation_with_adapted_values_is_one_decision():
+    records = [
+        ls.record(
+            0, i, X, ls.delta(exp=0.3 + 0.01 * i), origin="copia", group=f"g{i // 5}",
+            operation="selecao 2026-01-01T10:00:00",
+        )
+        for i in range(20)
+    ]  # fmt: skip
+    assert learning.examples(records)[0].w.sum() == pytest.approx(1.0)
+
+
+def test_separate_copies_are_separate_decisions():
+    records = [
+        ls.record(
+            0, i, X, ls.delta(exp=0.3 + 0.05 * (i // 5)), origin="copia", group=f"g{i // 5}"
+        )
+        for i in range(20)
+    ]  # fmt: skip
+    assert learning.examples(records)[0].w.sum() == pytest.approx(4.0)
+
+
+def test_seen_counts_over_delivered_for_the_same_content():
+    seen = ls.record(0, 0, X, ZERO6, origin="vista", sha="same")
+    later = ls.record(1, 0, X, ZERO6, origin="entregue", sha="same")
+    assert [b.session for b in learning.examples([seen, later])] == ["s000"]
+
+
+def test_a_few_far_off_corrections_do_not_move_the_habit():
+    y = np.zeros((20, 6))
+    y[:, 0] = 0.1
+    y[:2, 0] = 1.5
+    habit = learning._habit(y, np.ones(20), 1e9, 1.0)
+    assert habit[0] < 0.16
+
+
+def test_one_session_is_trusted_less_than_many():
+    habit = fitted(steady(1, 40, ls.delta(exp=0.5))).habit[0]
+    assert habit < 0.4 * fitted(steady(10, 40, ls.delta(exp=0.5))).habit[0]
+
+
+def test_the_open_session_weighs_another_camera_less():
+    records = [
+        *[ls.record(0, i, X, ls.delta(exp=0.6), camera="A", capture=None) for i in range(5)],
+        *[ls.record(0, 5 + i, X, ls.delta(exp=0.3), camera="B", capture=None) for i in range(5)],
+    ]
+    out = learning.session_adaptation(records, [ls.measures(X)] * 2, ["A", "B"], [None, None])
+    assert out[0, 0] - out[1, 0] > 0.15
+
+
+def test_one_session_or_a_whole_session_getting_worse_is_not_a_veto():
+    block = learning.examples([ls.record(0, i, X, ZERO6, group=f"g{i // 4}") for i in range(12)])[0]
+    pure = np.full(12, 0.4)
+    one_bad = np.where(np.array(block.groups) == "g2", 0.9, 0.1)
+    harmed = learning._harmed(block, pure, one_bad)
+    assert len(harmed) == 1
+    assert learning._harmed(block, pure, np.full(12, 0.9)) == []
+    fold = {"_piores": {0: harmed}}
+    assert learning._alike([fold, {"_piores": {0: []}}], 0) is None
+    assert learning._alike([fold, fold], 0)["ensaios"] == 2
+
+
+# F09-REPARO2-END

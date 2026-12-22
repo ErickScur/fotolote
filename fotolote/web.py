@@ -166,7 +166,15 @@ LEARNING_STALE_TEXT = "Alguma foto mudou desde a prévia. Veja como fica de novo
 LEARNING_UNKNOWN_TEXT = "Ainda não dá para saber se você tem corrigido menos."
 
 
-def learning_text(sessions, using):
+LEARNING_UNREADABLE_TEXT = (
+    "O que o programa tinha aprendido não pôde ser lido. A edição automática segue como "
+    "sempre até ele aprender de novo."
+)
+
+
+def learning_text(sessions, using, unreadable=False):
+    if unreadable:
+        return LEARNING_UNREADABLE_TEXT
     if not sessions:
         return (
             "O programa ainda não aprendeu com nenhum ensaio. Conforme você corrige as fotos, "
@@ -190,17 +198,18 @@ def learning_corrections_text(before, now):
         return LEARNING_UNKNOWN_TEXT
     old, new = round(before), round(now)
     if abs(new - old) <= 1:
-        return f"Você tem corrigido mais ou menos a mesma quantidade: {new} em cada 100 fotos."
+        return f"Você tem corrigido mais ou menos a mesma quantidade: {new} em cada 100 fotos que você viu ou gravou."
     trend = "menos" if new < old else "mais"
     return (
-        f"Nos ensaios mais recentes você tem corrigido {trend} fotos: {new} em cada 100, "
+        f"Nos ensaios mais recentes você tem corrigido {trend} fotos: {new} em cada 100 "
+        f"que você viu ou gravou, "
         f"contra {old} nos primeiros."
     )
 
 
 def learning_status(db_path):
     """The read-only screen: never creates or changes the database."""
-    found = {"ensaios": 0, "usando": False, "antes": None, "agora": None}
+    found = {"ensaios": 0, "usando": False, "antes": None, "agora": None, "ilegivel": False}
     db_file = Path(db_path).absolute()
     if db_file.is_file():
         with closing(sqlite3.connect(f"{db_file.as_uri()}?mode=ro", uri=True)) as conn:
@@ -209,7 +218,7 @@ def learning_status(db_path):
     return {
         "ensaios": found["ensaios"],
         "usando": found["usando"],
-        "texto": learning_text(found["ensaios"], found["usando"]),
+        "texto": learning_text(found["ensaios"], found["usando"], found["ilegivel"]),
         "correcoes": learning_corrections_text(found["antes"], found["agora"]),
     }
 

@@ -125,3 +125,34 @@ def error(predicted, records):
 
 def predict(model, records):
     return model.predict([r.measures for r in records], [r.camera for r in records])
+
+
+# F09-REPARO2-BEGIN: a scene with the opposite taste inside sessions she treats one way
+def rare_scene(scene, every, seed, sessions=19, share=12):
+    """(history, test photos): the rare `scene` appears each `every` sessions (0: never)."""
+    rng = np.random.default_rng(seed)
+
+    def one(session, scenes, counts):
+        out = []
+        for name, count in zip(scenes, counts, strict=True):
+            centre = np.array(SITUATIONS[name]) + rng.normal(0, 0.4, 6) * SPREAD
+            for _ in range(count):
+                x = centre + rng.normal(0, 0.35, 6) * SPREAD
+                want = delta(exp=-0.3, temp=-0.15) if name == scene else delta(exp=0.35, temp=0.15)
+                want = want + rng.normal(0, 0.07, 6) * delta(1, 0.7, 0.7, 0.5, 0.5, 0.5)
+                out.append(record(session, len(out), x, want))
+        return out
+
+    common = [name for name in COMMON if name != scene]
+    history = []
+    for s in range(sessions):
+        chosen = list(rng.choice(common, size=rng.integers(1, 3), replace=False))
+        counts = [30 // len(chosen)] * len(chosen)
+        if every and s % every == every - 1:
+            chosen.append(scene)
+            counts.append(share)
+        history += one(s, chosen, counts)
+    return history, one(sessions, [scene], [40])
+
+
+# F09-REPARO2-END

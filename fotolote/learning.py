@@ -53,11 +53,23 @@ NEAR_SESSIONS = 0.5
 OTHER_CAMERA = 0.2  # weight of a similar photo taken with another camera
 GATE = 5.0  # nearby weight from which the whole change applies
 ALONE = 1.0  # nearby weight of a single decision: by itself it changes nothing
+# the closest examples only: how dense they are here, against how dense they usually are
+NEIGHBOURHOOD = 0.35  # width, in the same units as BANDWIDTH
+SPARSE = 0.03  # share of the usual density up to which nothing changes
+DENSE = 0.25  # share from which the whole change applies
+REFERENCES = 512  # prototypes that say what the usual density is
+ALIKE = 1.0  # groups closer than this (mean square, SCALE units) are alike, in the proof
+ALIKE_WEIGHT = 0.5  # a lighter group of photos says nothing about a harm
 GROUP_SPREAD = 0.15
 FOLDS = 30
 DECISIONS = 4
 SESSION_BANDWIDTH = 1.0
 SESSION_GATE = 2.0
+# Student's t, two sided, 10% shared by the six controls: {degrees of freedom: value}
+_STUDENT = {
+    3: 4.86, 4: 3.96, 5: 3.53, 6: 3.29, 7: 3.13, 8: 3.02, 9: 2.93, 10: 2.87,
+    12: 2.78, 15: 2.69, 19: 2.63, 30: 2.54, 60: 2.46,
+}  # fmt: skip
 _MEASURES = (
     "q10",
     "q50",
@@ -95,6 +107,7 @@ class Record:
     final: dict
     applied: dict | None
     origin: str
+    operation: str = ""  # copies written by one action carry the same mark
 
 
 def _number(value):
@@ -239,16 +252,49 @@ def _bursts(records):
     return runs
 
 
+def _marks(record):
+    """What two copies of one action share: the group, the values, the change or the action."""
+    final, base = _vector(record.final), _vector(record.base)
+    marks = [
+        ("grupo", record.group),
+        ("valores", *np.round(final, 3).tolist()),
+        ("mudanca", *np.round(final - base, 3).tolist()),
+    ]
+    if record.origin == "copia" and record.operation:
+        marks.append(("acao", record.operation))
+    return [(record.origin, *mark) for mark in marks]
+
+
+def units(records, bursts=False) -> list:
+    """One number per photo of a session, equal for those that are one decision of hers: the
+    copies of one action (across groups too) and, with `bursts`, a burst."""
+    parent = list(range(len(records)))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = i = parent[parent[i]]
+        return i
+
+    first = {}
+    for index, r in enumerate(records):
+        if r.origin in _SHARED:
+            for mark in _marks(r):
+                parent[root(index)] = root(first.setdefault(mark, index))
+    if bursts:
+        for run in _bursts(records):
+            for index in run[1:]:
+                parent[root(index)] = root(run[0])
+    return [root(i) for i in range(len(records))]
+
+
 def _weights(records):
     """Weight of each photo of one session: origin, copies, bursts and the session limit."""
-    spread = {}
-    for r in records:
-        if r.origin in _SHARED:
-            spread[r.origin, r.group] = spread.get((r.origin, r.group), 0) + 1
+    unit = units(records)
+    size = np.bincount(unit, minlength=len(records))
     w = np.array(
         [
-            _WEIGHT[r.origin] / (spread[r.origin, r.group] if r.origin in _SHARED else 1)
-            for r in records
+            _WEIGHT[r.origin] / (size[unit[i]] if r.origin in _SHARED else 1)
+            for i, r in enumerate(records)
         ]
     )
     for run in _bursts(records):
@@ -357,6 +403,7 @@ class Model:
     def __init__(self, habit, beta, x, y, w, session, camera, cameras):
         self.habit, self.beta, self.x, self.y, self.w = habit, beta, x, y, w
         self.session, self.camera, self.cameras = session, camera, cameras
+        self._usual = None  # the usual density, found at the first prediction
 
     def _near(self, q, cameras):
         """(weighted residual of the similar photos, how much is near) for each query."""
@@ -384,13 +431,34 @@ class Model:
             out[start : start + CHUNK] = mean * trust[:, None]
         return out, support
 
+    def _density(self, points):
+        """Weight of the examples right around each point (in SCALE units)."""
+        known = self.x / SCALE
+        out = np.zeros(len(points))
+        for start in range(0, len(points), CHUNK):
+            part = points[start : start + CHUNK]
+            d2 = (part**2).sum(1)[:, None] + (known**2).sum(1) - 2 * part @ known.T
+            close = np.exp(-np.maximum(d2, 0.0) / known.shape[1] / NEIGHBOURHOOD**2)
+            out[start : start + CHUNK] = close @ self.w
+        return out
+
+    def _familiar(self, x):
+        """0 to 1: whether photos like these are among what was learned from."""
+        if self._usual is None:
+            step = max(1, math.ceil(len(self.w) / REFERENCES))
+            self._usual = float(np.median(self._density(self.x[::step] / SCALE)))
+        share = self._density(x / SCALE) / max(self._usual, 1e-300)
+        return np.clip((share - SPARSE) / (DENSE - SPARSE), 0.0, 1.0)
+
     def _predict(self, x, cameras):
         """Features already extracted; limits applied."""
         if not len(x) or not len(self.w):
             return np.zeros((len(x), 6))
         near, support = self._near(x, [_camera_key(c) for c in cameras])
-        total = self.habit + _expand(x) @ self.beta + near
-        total = total * np.clip((support - ALONE) / (GATE - ALONE), 0.0, 1.0)[:, None]
+        inside = np.clip(x, self.x.min(0), self.x.max(0))  # never extrapolate
+        total = self.habit + _expand(inside) @ self.beta + near
+        enough = np.clip((support - ALONE) / (GATE - ALONE), 0.0, 1.0)
+        total = total * (enough * self._familiar(x))[:, None]
         return _bounded(total, x)
 
     def predict(self, measures, cameras) -> np.ndarray:
@@ -528,31 +596,87 @@ def _bounded(delta, x):
     return np.where(np.abs(out) < TINY, 0.0, out)
 
 
-def coherent(deltas) -> np.ndarray:
-    """Photos of one group: half way to the median and never further than GROUP_SPREAD."""
-    deltas = np.asarray(deltas, dtype=np.float64)
+def coherent(deltas, measures=None) -> np.ndarray:
+    """Photos of one group: half way to the median and never further than GROUP_SPREAD.
+
+    A control a photo had no change in stays without one; with the `measures` of each photo,
+    its own limits apply again.
+    """
+    x = None
+    if measures is not None:
+        x = np.array([(f or (np.zeros(6),))[0] for f in map(_features, measures)])
+    return _coherent(np.asarray(deltas, dtype=np.float64), x)
+
+
+def _coherent(deltas, x=None):
     if not len(deltas):
         return deltas.copy()
     middle = np.median(deltas, axis=0)
-    return middle + np.clip((deltas - middle) / 2, -GROUP_SPREAD, GROUP_SPREAD)
+    out = middle + np.clip((deltas - middle) / 2, -GROUP_SPREAD, GROUP_SPREAD)
+    out = np.where(deltas == 0.0, 0.0, out)
+    return out if x is None else _bounded(out, x)
 
 
 # --- proof -------------------------------------------------------------------------------------
 
 
-def _grouped(predicted, groups):
-    out = predicted.copy()
+def _members(groups):
     members = {}
     for index, group in enumerate(groups):
         members.setdefault(group, []).append(index)
-    for rows in members.values():
-        out[rows] = coherent(predicted[rows])
-    return out
+    return members
 
 
 def _errors(model, block):
-    predicted = _grouped(model._predict(block.x, block.cameras), block.groups)
-    return np.abs(predicted - block.y) @ ERROR_WEIGHTS
+    predicted = model._predict(block.x, block.cameras)
+    out = predicted.copy()
+    for rows in _members(block.groups).values():
+        out[rows] = _coherent(predicted[rows], block.x[rows])
+    return np.abs(out - block.y) @ ERROR_WEIGHTS
+
+
+def _worse(candidate, pure):
+    return candidate > pure * 1.08 + 0.02
+
+
+def _harmed(block, pure, mine):
+    """[(where, pure error, error)] of her groups of photos the model made worse in a session
+    where it helped most of the rest. When the whole session got worse her taste moved, which
+    is not about one kind of photo."""
+    rows, helped = [], 0.0
+    for members in _members(block.groups).values():
+        w = block.w[members]
+        total = float(w.sum())
+        before, after = float(pure[members] @ w) / total, float(mine[members] @ w) / total
+        if after < before * 0.92:
+            helped += total
+        elif total >= ALIKE_WEIGHT and _worse(after, before):
+            where = (w @ block.x[members]) / total / SCALE
+            rows.append((where.tolist(), before, after))
+    return rows if helped >= 0.5 * block.w.sum() else []
+
+
+def _alike(folds, candidate):
+    """The photos alike that got worse in the most sessions (two or more), or None."""
+    found = [
+        (number, np.array(where), before, after)
+        for number, fold in enumerate(folds)
+        for where, before, after in fold.get("_piores", {}).get(candidate, ())
+    ]
+    if not found:
+        return None
+    places = np.array([row[1] for row in found])
+    worst = None
+    for place in places:
+        near = [found[i] for i in np.flatnonzero(((places - place) ** 2).mean(1) < ALIKE**2)]
+        sessions = len({row[0] for row in near})
+        if sessions >= 2 and (worst is None or sessions > worst["ensaios"]):
+            worst = {
+                "ensaios": sessions,
+                "puro": float(np.mean([row[2] for row in near])),
+                "candidato": float(np.mean([row[3] for row in near])),
+            }
+    return worst
 
 
 def _situations(block, cameras):
@@ -570,8 +694,10 @@ def _fold(blocks, index, active=None, cutoff="", cancel=None, cameras=None):
     if cameras is None:
         cameras = list(dict.fromkeys(c for b in blocks for c in b.cameras))
     errors = {"puro": np.abs(block.y) @ ERROR_WEIGHTS}
+    harmed = {}
     for number, (_, train) in enumerate(CANDIDATES):
         errors[number] = _errors(train(blocks[:index], cancel=cancel), block)
+        harmed[number] = _harmed(block, errors["puro"], errors[number])
     if active is not None and block.order > cutoff:
         errors["ativo"] = _errors(active, block)
     situations = {}
@@ -581,6 +707,7 @@ def _fold(blocks, index, active=None, cutoff="", cancel=None, cameras=None):
             situations[name] = {
                 key: float((e[mask] * block.w[mask]).sum() / weight) for key, e in errors.items()
             }
+    situations["_piores"] = harmed
     return situations
 
 
@@ -616,13 +743,16 @@ def _metrics(folds) -> dict:
         ganho_ep=float(np.clip(ratio, -1e6, 1e6)),
         fracao=float((gain > 0).mean()),
     )
-    for name in sorted({name for f in folds for name in f}):
+    for name in sorted({name for f in folds for name in f if not name.startswith("_")}):
         rows = [f[name] for f in folds if name in f]
         result["situacoes"][name] = {
             "ensaios": len(rows),
             "puro": float(np.mean([r["puro"] for r in rows])),
             "candidato": float(np.mean([r[best] for r in rows])),
         }
+    alike = _alike(folds, best)
+    if alike is not None:
+        result["situacoes"]["parecidas"] = alike
     rows = [e for e in overall if "ativo" in e]
     if rows:
         result["ativo"] = {
@@ -650,7 +780,7 @@ def decide(metrics) -> str:
     active = metrics["ativo"]
     pure, gain = metrics["puro"], metrics["ganho"]
     harmed = any(
-        s["ensaios"] >= 2 and s["candidato"] > s["puro"] * 1.08 + 0.02
+        s["ensaios"] >= 2 and _worse(s["candidato"], s["puro"])
         for s in metrics["situacoes"].values()
     )
     if (
@@ -712,18 +842,7 @@ def session_adaptation(records, measures, cameras, applied):
     x = np.array([f[0] for _, f in acted])
     residual = np.array([_vector(r.final) - _vector(r.base) - _vector(r.applied) for r in photos])
     residual = np.clip(residual, -2 * LIMITS, 2 * LIMITS)
-    # one decision per copied group and per burst
-    unit = list(range(len(photos)))
-    for run in _bursts(photos):
-        for index in run:
-            unit[index] = run[0]
-    first = {}
-    for index, r in enumerate(photos):
-        if r.origin in _SHARED:
-            unit[index] = first.setdefault((r.origin, r.group), unit[index])
-    members = {}
-    for index, key in enumerate(unit):
-        members.setdefault(key, []).append(index)
+    members = _members(units(photos, bursts=True))  # one per copy and per burst
     if len(members) < DECISIONS:
         return None
     ux = np.array([x[rows].mean(0) for rows in members.values()])
@@ -731,7 +850,9 @@ def session_adaptation(records, measures, cameras, applied):
     count = len(members)
     mean = uy.mean(0)
     error = uy.std(0, ddof=1) / math.sqrt(count)
-    agrees = (np.abs(mean) >= 0.03) & (np.abs(mean) > 1.5 * error)
+    # six controls are tried at once: noise alone must rarely pass in any of them
+    needed = _STUDENT[max(k for k in _STUDENT if k <= count - 1)]
+    agrees = (np.abs(mean) >= 0.03) & (np.abs(mean) > needed * error)
     if not agrees.any():
         return None
     total = np.array([_vector(a) if isinstance(a, dict) or a is None else a for a in applied])

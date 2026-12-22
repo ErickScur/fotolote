@@ -22,7 +22,7 @@ from test_library import (
     snapshot,
 )
 
-from fotolote import archive, diagnostics, learning, learnstore, session
+from fotolote import archive, diagnostics, learning, learnstore, session, web
 
 TABLES = ("learning_bases", "learning_applied", "photo_views", "learning_profiles")
 
@@ -510,11 +510,12 @@ def plant_photo(conn, sid, position, r, engine):
         "VALUES (?, ?, ?, ?, 'jpeg', ?, ?, 1, ?, ?, '[]', 'ok')",
         (pid, sid, f"{pid}.jpg", r.sha, r.camera, "", sid + r.group, position),
     )
-    rev_id = conn.execute(
-        "INSERT INTO recipe_revisions (session_id, source_id, revision_number, controls_json, "
-        "author, created_at) VALUES (?, ?, 1, ?, 'individual', '2026-01-01')",
-        (sid, pid, json.dumps(r.final)),
-    ).lastrowid
+    for number, author, controls in ((1, "automática", r.base), (2, "individual", r.final)):
+        rev_id = conn.execute(
+            "INSERT INTO recipe_revisions (session_id, source_id, revision_number, "
+            "controls_json, author, created_at) VALUES (?, ?, ?, ?, ?, '2026-01-01')",
+            (sid, pid, number, json.dumps(controls), author),
+        ).lastrowid
     conn.execute("UPDATE sources SET current_revision_id = ? WHERE id = ?", (rev_id, pid))
     learnstore.save_base(conn, pid, sid, r.sha, engine, learning.clean_measures(r.measures), r.base)
 
@@ -568,6 +569,7 @@ def test_training_on_a_clear_style_promotes_a_profile_that_can_be_loaded(styled)
             "usando": False,
             "antes": None,
             "agora": None,
+            "ilegivel": False,
         }
     result = learnstore.train(connector(styled))
     assert (result["treinado"], result["decisao"], result["versao"]) == (True, "promover", 1)
@@ -593,7 +595,7 @@ def test_nothing_new_is_not_trained_again_and_a_change_is(styled):
     assert len(profiles(styled)) == 1
     with closing(sqlite3.connect(styled)) as conn, conn:
         conn.execute(
-            "UPDATE recipe_revisions SET controls_json = ? WHERE id = 1",
+            "UPDATE recipe_revisions SET controls_json = ? WHERE id = 2",
             (json.dumps({"exposure_ev": -0.5}),),
         )
     assert learnstore.train(connector(styled))["treinado"] is True
@@ -782,3 +784,113 @@ def test_a_restore_that_drops_photos_leaves_nothing_learned_pointing_at_them(tmp
         assert left == [(0,)], table
     assert learnstore.pending_sessions(rev._conn, learning.engine_id()) == [rev.session_id]
     assert record_of(rev) == {}  # until the background reading measures them again
+
+
+# F09-REPARO2-BEGIN: the target never depends on today's engine, and the profile on disk
+
+
+def test_a_new_engine_never_invents_a_habit(tmp_path):
+    rev = open_photos(tmp_path, 3)
+    pid = ids(rev)[0]
+    rev.apply_individual_controls(pid, {"exposure_ev": 0.5})
+    before = record_of(rev)[pid]
+    change = before.final["exposure_ev"] - before.base["exposure_ev"]
+    base = {**before.base, "exposure_ev": before.base["exposure_ev"] - 0.3}
+    with rev._conn:  # read again by a newer engine, whose proposal is darker
+        rev._conn.execute(
+            "UPDATE learning_bases SET base_json = ? WHERE source_id = ?", (json.dumps(base), pid)
+        )
+    after = record_of(rev)[pid]
+    assert after.final["exposure_ev"] - after.base["exposure_ev"] == pytest.approx(change)
+
+
+def test_the_target_is_over_the_automatic_edit_she_was_shown(tmp_path):
+    rev = open_photos(tmp_path, 3)
+    pid = ids(rev)[0]
+    pure = current_controls(rev)[pid]["exposure_ev"]
+    number = revise(rev, pid, "automática", exposure_ev=pure + 0.3)
+    with rev._conn:
+        learnstore.record_applied(
+            rev._conn, number, pid, rev.session_id, {"exposure_ev": 0.3}, 1, "perfil"
+        )
+    revise(rev, pid, "individual", exposure_ev=pure + 0.4)
+    record = record_of(rev)[pid]
+    assert record.final["exposure_ev"] - record.base["exposure_ev"] == pytest.approx(0.4)
+    assert record.applied == {"exposure_ev": 0.3}
+
+
+def test_a_decision_without_the_automatic_edit_shown_is_left_out(tmp_path):
+    rev = open_photos(tmp_path, 3)
+    pid = ids(rev)[0]
+    rev.apply_individual_controls(pid, {"exposure_ev": 0.5})
+    with rev._conn:
+        rev._conn.execute(
+            "UPDATE recipe_revisions SET author = 'geometria' "
+            "WHERE source_id = ? AND author = 'automática'",
+            (pid,),
+        )
+    assert pid not in record_of(rev)
+
+
+def test_a_change_of_detail_alone_is_not_a_decision_about_tone(tmp_path):
+    rev = open_photos(tmp_path, 3)
+    pid = ids(rev)[0]
+    rev.apply_individual_controls(pid, {"sharpen": 0.9})
+    assert record_of(rev)[pid].origin == "vista"
+
+
+def test_a_photo_marked_with_a_model_teaches_nothing(tmp_path):
+    rev = open_photos(tmp_path, 3)
+    pid, other = ids(rev)[:2]
+    for photo in (pid, other):
+        rev.apply_individual_controls(photo, {"exposure_ev": 0.5})
+    number = revision_of(rev, pid)
+    with rev._conn:  # the mark alone, no revision written by a model
+        rev._conn.execute(
+            "INSERT INTO preset_applications (source_id, session_id, preset_id, "
+            "preset_revision, intensity, base_revision_id, result_revision_id, updated_at) "
+            "VALUES (?, ?, 'x', 1, 100, ?, ?, '2026-01-01')",
+            (pid, rev.session_id, number, number),
+        )
+    assert set(record_of(rev)) == {other}
+
+
+def test_an_unreadable_profile_is_logged_and_told(styled, monkeypatch):
+    learnstore.train(connector(styled))
+    logged = []
+    monkeypatch.setattr(learnstore.applog, "log_event", lambda name, **kw: logged.append(kw))
+    with closing(sqlite3.connect(styled)) as conn, conn:
+        conn.execute("UPDATE learning_profiles SET model_json = '{'")
+        assert learnstore.summary(conn)["ilegivel"] is True
+    assert logged and set(logged[0]) == {"erro"}
+    assert web.learning_text(3, False, unreadable=True) != web.learning_text(3, False)
+    assert web.learning_status(styled)["texto"] == web.learning_text(10, False, unreadable=True)
+
+
+def test_a_candidate_never_replaces_the_active_profile_without_facing_it(styled, monkeypatch):
+    verdict(monkeypatch, "promover")
+    learnstore.train(connector(styled))
+    with closing(sqlite3.connect(styled)) as conn, conn:  # something changed, no new session
+        conn.execute(
+            "UPDATE recipe_revisions SET controls_json = ? WHERE id = 4",
+            (json.dumps({"exposure_ev": -0.5}),),
+        )
+    result = learnstore.train(connector(styled))
+    assert (result["decisao"], result["versao"]) == ("manter", 1)
+
+
+def test_the_copies_of_one_action_carry_the_same_mark(tmp_path):
+    rev = open_photos(tmp_path, 4)
+    first, second = ids(rev)[:2]
+    revise(rev, first, "grupo-adaptado", exposure_ev=0.4)
+    revise(rev, second, "grupo-adaptado", exposure_ev=0.6)
+    with rev._conn:
+        rev._conn.execute(
+            "UPDATE recipe_revisions SET created_at = '2026-05-05T10:00:00' "
+            "WHERE author = 'grupo-adaptado'"
+        )
+    found = record_of(rev)
+    assert found[first].operation == found[second].operation != ""
+
+
+# F09-REPARO2-END
