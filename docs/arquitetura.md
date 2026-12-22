@@ -72,6 +72,10 @@ O SQLite passou ao esquema v2 (`export_jobs`, `export_items`, `export_leases`). 
 
 `fotolote.stacks` agrupa [fotos parecidas](features/F11.md) consecutivas do mesmo grupo e câmera, com até 3 segundos de intervalo e miniaturas semelhantes, e sugere uma por nitidez e luz, com o motivo em palavras. As pilhas ficam em tabelas próprias (esquema v7) e não entram em aprovação, receita nem exportação. O cálculo roda em segundo plano, fora do bloqueio do ensaio.
 
+### Implementado no L09 · 22/12/2026
+
+`fotolote.detail` calcula [nitidez e redução de ruído](features/F30.md) manuais por família, em faixas com sobreposição, e só roda quando a receita tem o bloco `detail`. O recorte a 100% sai da mesma revelação da gravação. `groups.join_similar` propõe [uniões entre grupos existentes](features/F31.md) sem mudar `propose`. `fotolote.regroup` mede em segundo plano, guarda a prévia só na memória e aplica numa transação, com um passo de Desfazer. O banco continua no esquema v11.
+
 A [biblioteca](features/F33.md) é uma linha por ensaio no mesmo SQLite (esquema v11). Gatilhos registram a última decisão gravada dentro da própria transação. A lista não abre sessões nem lê fotos.
 
 ### Arquitetura do MVP desktop (F05–F08) · 19/12/2026

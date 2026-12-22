@@ -100,6 +100,16 @@
 | D23 | Aceita com limite | Ao reabrir, foto com mesmo tamanho e mesma data não é lida de novo, no limite de D-P5 | Se for exigida recusa imediata de qualquer troca |
 | D25 | Aprovada com o lote | Trabalho longo que cria algo nasce oculto ou com nome temporário e só aparece quando está inteiro e conferido (restauração, cópia dos ajustes) | Se surgir comando para apagar ensaios, limpar também as linhas ocultas |
 
+## Qualidade e acabamento · L09 · 22/12/2026
+
+| ID | Estado | Decisão e motivo | Quando rever |
+|---|---|---|---|
+| D26 | Aprovada com o lote | O Detalhe manual mora num bloco opcional da receita. Sem ele, os pixels são os de antes; o banco continua no esquema 11 e a versão do motor não muda, para não marcar entregas prontas como vencidas | Se o cálculo automático mudar |
+| D27 | Aceita com limite | O Detalhe só é mostrado em tamanho real; prévias reduzidas o ignoram e a tela diz isso. Um programa anterior aberto no mesmo banco também o ignora | Se ela julgar textura pela foto inteira |
+| D28 | Aprovada com o lote | A divisão automática de grupos não muda. Juntar grupos parecidos é um pedido dela, com prévia e um Desfazer, e nunca divide | Com ensaios reservados e luzes marcadas pela fotógrafa |
+| D29 | Aceita com limite | O programa reconhece uma divisão feita à mão por ela começar onde ele não dividiria. Evitou migrar o banco e serve também para ensaio restaurado. Dividir à mão no mesmo ponto em que o programa dividiria não é reconhecido | Se ela refizer a mesma separação mais de uma vez |
+| D30 | Provisória | Grupos recolhíveis, abertos por padrão, antes da comparação dos [dois esboços](esbocos/) com a fotógrafa | Na comparação com a fotógrafa |
+
 ## Aprendizado e reconhecimento de pessoas · 21/12/2026
 
 | ID | Estado | Decisão e motivo | Quando rever |
