@@ -971,17 +971,21 @@ class OpenJobManager:
                 job.progress(stage, done, total, name)
 
         try:
-            # F09: learn from what is already there before editing; never more than this
-            self.server.learner.wait(LEARNING_WAIT_SECONDS, cancel=job.cancel)
-            created = session.create_session(
-                self.server.db_path,
-                src_path,
-                detector=self.server.detector,
-                progress=progress,
-                cancel=job.cancel,
-                members=members,
-                mode=mode,
-            )
+            # F09: learn from what is already there before editing; never more than this,
+            # and the reading of old sessions stands still while this one opens
+            with self.server.learner.hold():
+                self.server.learner.wait(
+                    LEARNING_WAIT_SECONDS, cancel=job.cancel, trained_only=True
+                )
+                created = session.create_session(
+                    self.server.db_path,
+                    src_path,
+                    detector=self.server.detector,
+                    progress=progress,
+                    cancel=job.cancel,
+                    members=members,
+                    mode=mode,
+                )
         except session.OpenCancelled:
             with self._lock:
                 job.finish("parado", self.clock())
@@ -1241,10 +1245,11 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
 
     def open_new_session(self, source_dir, *, members=None, mode="pasta"):
         src_path = self.check_source(source_dir)
-        self.learner.wait(LEARNING_WAIT_SECONDS)  # F09
-        created = session.create_session(
-            self.db_path, src_path, detector=self.detector, members=members, mode=mode
-        )
+        with self.learner.hold():  # F09
+            self.learner.wait(LEARNING_WAIT_SECONDS, trained_only=True)
+            created = session.create_session(
+                self.db_path, src_path, detector=self.detector, members=members, mode=mode
+            )
         if not self.register_session(created):
             created.close()
             raise ValueError(OPEN_CLOSING_TEXT)

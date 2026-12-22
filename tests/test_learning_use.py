@@ -624,3 +624,106 @@ def test_the_change_is_the_one_judged_against_the_highlight_reason_of_the_pure_p
                 tone.normalize_controls(expected),
                 added,
             )
+
+
+# F09-REPARO-BEGIN: findings of the independent review of the session side
+
+
+def test_the_offer_never_changes_a_photo_already_recorded(tmp_path):
+    rev, photos = offered(tmp_path)
+    export.run_export(rev, tmp_path / "saida")
+    recorded = {
+        row[0]
+        for row in rev._conn.execute(
+            "SELECT source_id FROM export_items WHERE state = 'exportada'"
+        ).fetchall()
+    }
+    assert recorded == set(photos)
+    assert rev.adaptation_status()["disponivel"] is False
+    assert rev.adaptation_preview()["fotos"] == 0
+
+
+def test_a_recording_after_the_preview_refuses_the_plan(tmp_path):
+    rev, _ = offered(tmp_path)
+    token = rev.adaptation_preview()["plano"]
+    export.run_export(rev, tmp_path / "saida")
+    before = current(rev)
+    with pytest.raises(session.RevisionConflict):
+        rev.adaptation_apply(token)
+    assert current(rev) == before
+
+
+def test_few_decisions_answer_without_loading_the_examples(tmp_path, monkeypatch):
+    db = tmp_path / "db" / "s.sqlite"
+    rev = open_shoot(db, tmp_path, 1)
+    correct(rev, set(ids(rev)[:3]))
+
+    def loaded(*args, **kwargs):
+        raise AssertionError("examples were loaded")
+
+    monkeypatch.setattr(learnstore, "load_records", loaded)
+    status = rev.adaptation_status()
+    assert (status["disponivel"], status["correcoes"]) == (False, 3)
+
+
+def test_the_offer_reads_only_the_open_session(tmp_path):
+    rev, _ = offered(tmp_path)
+    seen = []
+    rev._conn.set_trace_callback(seen.append)
+    rev.adaptation_status()
+    rev._conn.set_trace_callback(None)
+    tables = ("photo_views", "learning_applied", "approvals", "preset_applications")
+    tables += ("export_items", "recipe_revisions", "learning_bases")
+    wide = [
+        sql
+        for sql in seen
+        if sql.lstrip().upper().startswith("SELECT")
+        and any(name in sql for name in tables)
+        and rev.session_id not in sql
+        and "source_id = s.id" not in sql  # correlated to the photos of the session
+    ]
+    assert wide == []
+
+
+def test_a_copy_to_the_group_counts_as_one_correction(tmp_path):
+    db = tmp_path / "db" / "s.sqlite"
+    rev = open_shoot(db, tmp_path, 1)
+    groups = {}
+    for photo in rev.get_state()["photos"]:
+        groups.setdefault(photo["group_id"], []).append(photo["id"])
+    target, members = max(groups.items(), key=lambda g: len(g[1]))
+    assert len(members) >= 8, groups
+    rev.apply_group_controls(target, {"exposure_ev": 0.6, "temperature": 0.2})
+    # one decision, however many photos it reached
+    assert rev.adaptation_status()["correcoes"] == 1
+    correct(rev, set(members[:4]))  # four of her own on top: four more
+    assert rev.adaptation_status()["correcoes"] == 5
+
+
+def test_the_offer_undone_is_not_what_she_corrected_over(tmp_path):
+    rev, _ = offered(tmp_path)
+    plan = rev.adaptation_preview()
+    victim = plan["exemplos"][0]["id"]
+    rev.adaptation_apply(plan["plano"])
+    rev.undo()
+    pure = current(rev)[victim]
+    rev.autosave_controls(victim, {"exposure_ev": round(pure["exposure_ev"] + 0.2, 4)})
+    records = learnstore.load_records(rev._conn, learning.engine_id(), rev.session_id)
+    assert {r.source: r.applied for r in records}[victim] is None
+    assert learnstore.baseline_for(rev._conn, rev.session_id)[victim] is None
+
+
+def test_the_examples_are_read_one_session_at_a_time(tmp_path):
+    db = tmp_path / "db" / "s.sqlite"
+    for number in (1, 2, 3):
+        rev = open_shoot(db, tmp_path, number, 4)
+        correct(rev)
+    engine = learning.engine_id()
+    pauses = []
+    found = learnstore.load_records(rev._conn, engine, pause=lambda: pauses.append(1))
+    assert len(pauses) >= 2
+    assert len(found) == 12
+    assert [r.order for r in found] == sorted(r.order for r in found)
+
+
+# F09-REPARO-END

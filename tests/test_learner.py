@@ -224,3 +224,112 @@ def test_measures_and_base_are_numbers_only(tmp_path, workers):
     assert workers(db).wait(30)
     for row in query(db, BASES):
         assert all(isinstance(v, int | float) for v in json.loads(row[3]).values())
+
+
+# F09-REPARO-BEGIN: findings of the independent review of the session side
+
+
+def slow_reading(monkeypatch, seconds, events=None):
+    real = learner.Learner._read_photo
+
+    def slow(self, path, row):
+        if events is not None:
+            events.append("foto")
+        time.sleep(seconds)
+        return real(self, path, row)
+
+    monkeypatch.setattr(learner.Learner, "_read_photo", slow)
+
+
+def test_the_opening_waits_for_the_training_and_never_for_the_old_photos(
+    tmp_path, workers, monkeypatch
+):
+    db, _ = old_session(tmp_path, count=8)
+    events = []
+    slow_reading(monkeypatch, 0.4, events)
+    monkeypatch.setattr(learnstore, "train", lambda connect, cancel=None: events.append("treino"))
+    worker = workers(db)
+    for _ in range(2):
+        began = time.monotonic()
+        assert worker.wait(5, trained_only=True) is True
+        assert time.monotonic() - began < 2
+    assert events[0] == "treino"
+    assert worker.wait(30) is True
+    assert events[-1] == "treino"  # and once more with what was read
+    assert events.count("foto") == 8
+
+
+def test_the_training_runs_now_and_then_during_a_long_reading(tmp_path, workers, monkeypatch):
+    db, _ = old_session(tmp_path, name="a", count=4)
+    db, _ = old_session(tmp_path, name="b", count=4, db=db)
+    forget(db)
+    events = []
+    slow_reading(monkeypatch, 0.05, events)
+    monkeypatch.setattr(learnstore, "train", lambda connect, cancel=None: events.append("treino"))
+    monkeypatch.setattr(learner, "RETRAIN_SECONDS", 0.0)
+    assert workers(db).wait(30)
+    first_end = len(events) - 1
+    assert "treino" in events[2:first_end], events
+
+
+def test_an_opening_holds_the_reading_but_not_the_training(tmp_path, workers, monkeypatch):
+    db, _ = old_session(tmp_path)
+    events = []
+    slow_reading(monkeypatch, 0.0, events)
+    monkeypatch.setattr(learnstore, "train", lambda connect, cancel=None: events.append("treino"))
+    worker = workers(db)
+    with worker.hold():
+        assert worker.wait(5, trained_only=True)
+        time.sleep(0.3)
+        assert "foto" not in events
+    assert worker.wait(30)
+    assert events.count("foto") == 6
+
+
+def test_one_failing_group_never_stops_the_others_nor_the_training(tmp_path, workers, monkeypatch):
+    db, _ = old_session(tmp_path, name="boa", count=4)
+    db, _ = old_session(tmp_path, name="ruim", count=4, db=db)  # newest: read first
+    forget(db)
+    real = session._automatic_proposals
+    calls, trained, logged = [], [], []
+
+    def first_fails(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ValueError("C:/segredo/foto.jpg")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(session, "_automatic_proposals", first_fails)
+    monkeypatch.setattr(learnstore, "train", lambda connect, cancel=None: trained.append(1))
+    monkeypatch.setattr(learner.applog, "log_event", lambda *a, **k: logged.append((a, k)))
+    assert workers(db).wait(30)
+    assert len(query(db, BASES)) >= 4
+    assert trained
+    assert logged and "segredo" not in repr(logged)
+
+
+def test_the_training_runs_even_when_the_reading_fails(tmp_path, workers, monkeypatch):
+    db, _ = old_session(tmp_path)
+    trained = []
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(learnstore, "pending_sessions", broken)
+    monkeypatch.setattr(learnstore, "train", lambda connect, cancel=None: trained.append(1))
+    assert workers(db).wait(30)
+    assert trained
+
+
+def test_the_learning_never_upgrades_the_database(tmp_path, workers):
+    db, _ = old_session(tmp_path)
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("PRAGMA user_version = 11")
+    before = sorted(p.name for p in db.parent.iterdir())
+    worker = workers(db)
+    assert worker.wait(10)
+    assert query(db, "PRAGMA user_version") == [(11,)]
+    assert sorted(p.name for p in db.parent.iterdir()) == before  # no safety copy either
+
+
+# F09-REPARO-END

@@ -1729,6 +1729,17 @@ class ReviewSession:
 
     # ---------------------------------------- the layer of the open session: offered, never alone
 
+    def _delivered(self):
+        """Photos with a file recorded and verified, whatever the revision."""
+        return {
+            r[0]
+            for r in self._conn.execute(
+                "SELECT i.source_id FROM export_jobs j JOIN export_items i ON i.job_id = j.id "
+                "WHERE j.session_id = ? AND i.state = ?",
+                (self.session_id, learnstore.DELIVERED),
+            )
+        }
+
     def _adaptation(self):
         """(her decisions here, [(photo row, total change, shown change)] that would change).
 
@@ -1736,13 +1747,22 @@ class ReviewSession:
         neither opened, adjusted, copied onto, modelled, left out nor marked it.
         """
         engine = learning.engine_id()
+        # cheap first: nothing to learn here before she decided enough photos
+        possible = self._conn.execute(
+            "SELECT COUNT(*) FROM sources s JOIN recipe_revisions r "
+            "ON r.id = s.current_revision_id WHERE s.session_id = ? AND s.readable = 1 "
+            "AND r.author NOT IN (?, ?)",
+            (self.session_id, REDO_AUTHOR, learnstore.MODEL),
+        ).fetchone()[0]
+        if possible < learning.DECISIONS:
+            return possible, []
         records = learnstore.load_records(self._conn, engine, self.session_id)
         baseline = learnstore.baseline_for(self._conn, self.session_id)
         records = [
             replace(r, applied=baseline.get(r.source)) if r.origin in learning.ACTED else r
             for r in records
         ]
-        decided = sum(1 for r in records if r.origin in learning.ACTED)
+        decided = _decisions(records)
         found = self._conn.execute(
             "SELECT source_id, sha256, measures_json FROM learning_bases "
             "WHERE session_id = ? AND engine = ?",
@@ -1755,11 +1775,13 @@ class ReviewSession:
                 "SELECT source_id FROM photo_views WHERE session_id = ?", (self.session_id,)
             )
         }
+        delivered = self._delivered()  # a file already recorded is never left behind
         rows = [
             row
             for row in self._redo_rows()
             if self._redo_untouched(row)
             and row["id"] not in seen
+            and row["id"] not in delivered
             and row["id"] in bases
             and bases[row["id"]]["sha256"] == row["sha256"]
             and not json.loads(row["controls_json"]).get("bw")
@@ -1810,7 +1832,7 @@ class ReviewSession:
             ]
             for table in tables
         ]
-        return self._all_fingerprint() + repr(state)
+        return self._all_fingerprint() + repr(state) + repr(sorted(self._delivered()))
 
     def adaptation_preview(self):
         """What applying the offer would do; nothing is written."""
@@ -4969,21 +4991,27 @@ class ReviewSession:
             if entry is None:
                 raise ValueError("Não há ação para desfazer")
             snapshot = json.loads(entry["snapshot_json"])
+            before = dict(  # F09: what each photo had, to mark what is sent back
+                self._conn.execute(
+                    "SELECT id, current_revision_id FROM sources WHERE session_id = ?",
+                    (self.session_id,),
+                ).fetchall()
+            )
             self._seal_autosave_below(entry["id"])  # commits with the restore below
             if snapshot.get("scope") == "approval":
                 with self._conn:
                     self._restore_approval(snapshot)
-                    self._conn.execute("DELETE FROM undo_entries WHERE id = ?", (entry["id"],))
+                    self._close_undo(entry["id"], before)
                 return self.get_state()
             if snapshot.get("scope") == "stack":
                 with self._conn:
                     self._restore_stack(snapshot)
-                    self._conn.execute("DELETE FROM undo_entries WHERE id = ?", (entry["id"],))
+                    self._close_undo(entry["id"], before)
                 return self.get_state()
             if snapshot.get("scope") in SCOPED_UNDO:  # L05: one photo, approvals, dismissal
                 with self._conn:
                     self._restore_scoped(snapshot)
-                    self._conn.execute("DELETE FROM undo_entries WHERE id = ?", (entry["id"],))
+                    self._close_undo(entry["id"], before)
                 return self.get_state()
             with self._conn:
                 self._conn.execute("DELETE FROM groups WHERE session_id = ?", (self.session_id,))
@@ -5043,8 +5071,14 @@ class ReviewSession:
                     self._restore_preset_applications(snapshot["preset_applications"])
                 if "auto_adjustments" in snapshot:
                     self._restore_auto_adjustments(snapshot["auto_adjustments"])
-                self._conn.execute("DELETE FROM undo_entries WHERE id = ?", (entry["id"],))
+                self._close_undo(entry["id"], before)
             return self.get_state()
+
+    def _close_undo(self, entry_id, before):
+        """Inside the transaction of the Undo: the step is used up, and F09 keeps which
+        automatic revisions she sent back."""
+        learnstore.forget_undone(self._conn, self.session_id, before)
+        self._conn.execute("DELETE FROM undo_entries WHERE id = ?", (entry_id,))
 
     def _seal_autosave_below(self, entry_id):
         """The step that becomes the top of the stack stops accepting merged autosaves."""
@@ -6466,6 +6500,21 @@ def _isolated_frames(rows, entries):
 # F09-BEGIN: the learned style on top of the automatic edit
 LEARN_OFFER_EXAMPLES = 4
 LEARN_PLAN = "adaptacao"
+
+
+def _decisions(records):
+    """Her independent decisions: a copy to a group and a burst count once each, as in
+    `learning.session_adaptation`."""
+    photos = [r for r in records if r.origin in learning.ACTED]
+    unit = list(range(len(photos)))
+    for run in learning._bursts(photos):
+        for index in run:
+            unit[index] = run[0]
+    first = {}
+    for index, record in enumerate(photos):
+        if record.origin in learning._SHARED:
+            unit[index] = first.setdefault((record.origin, record.group), unit[index])
+    return len(set(unit))
 
 
 def _learned_model(db_path):

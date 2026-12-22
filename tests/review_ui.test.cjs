@@ -12152,6 +12152,7 @@ test("F09 offer: another ensaio clears it, closes the window and late answers ar
   await h.el("btn-learn-view").emit("click");
   await settle();
   await h.el("btn-learn-cancel").emit("click");
+  srv.offer = { disponivel: false, correcoes: 0, texto: "" };  /* the other one has none */
   h.data.summary = { can_undo: true };
   h.data.session_id = "outro";
   for (const fn of h.listeners.keydown || [])
@@ -12164,12 +12165,16 @@ test("F09 offer: another ensaio clears it, closes the window and late answers ar
   late.hold.offer = deferred();
   await late.h.el("btn-view-grid").emit("click");
   await settle();
+  const gate = late.hold.offer;
+  delete late.hold.offer;
+  late.offer = { disponivel: false, correcoes: 0, texto: "" };
   late.h.data.summary = { can_undo: true };
   late.h.data.session_id = "outro";
   for (const fn of late.h.listeners.keydown || [])
     fn({ key: "z", ctrlKey: true, code: "", target: { tagName: "BODY" }, preventDefault() {} });
   await settle();
-  late.hold.offer.resolve();
+  late.offer = { ...OFFER09 };  /* what the old question brings */
+  gate.resolve();
   await settle();
   assert.equal(HIDDEN09(late.h, "ov-offer"), true);
 });
@@ -12183,3 +12188,62 @@ test("F09 layout: the notice takes its own height from the grid and keeps one st
   assert.match(page, /id="btn-learn-apply" class="btn btn-primary/);
 });
 // F09-END
+
+// F09-REPARO-BEGIN: the notice follows the state; big images of step 3 count as seen
+const undo09 = async (h) => {
+  for (const fn of h.listeners.keydown || [])
+    fn({ key: "z", ctrlKey: true, code: "", target: { tagName: "BODY" }, preventDefault() {} });
+  await settle();
+};
+test("F09 offer: asked again when the ensaio changes in the overview, and only then", async () => {
+  const srv = await offered09();
+  const h = srv.h;
+  const before = srv.of("offer").length;
+  h.data.summary = { can_undo: true };
+  await undo09(h);
+  assert.equal(srv.of("offer").length, before, "same state: no question");
+  srv.offer = { disponivel: false, correcoes: 0, texto: "" };
+  h.data.photos[1].recipe_revision_id = 9;
+  h.data.summary = { can_undo: true };
+  await undo09(h);
+  assert.equal(srv.of("offer").length, before + 1);
+  assert.equal(HIDDEN09(h, "ov-offer"), true);
+});
+test("F09 offer: a change while a question is on the way asks once more afterwards", async () => {
+  const srv = await offered09();
+  const h = srv.h;
+  const before = srv.of("offer").length;
+  srv.hold.offer = deferred();
+  for (const revision of [9, 10, 11]) {
+    h.data.photos[1].recipe_revision_id = revision;
+    h.data.summary = { can_undo: true };
+    await undo09(h);
+  }
+  assert.equal(srv.of("offer").length, before + 1, "one on the way at a time");
+  const gate = srv.hold.offer;
+  delete srv.hold.offer;
+  gate.resolve();
+  await settle();
+  assert.equal(srv.of("offer").length, before + 2);
+});
+test("F09 seen: both big pictures of the comparison count after 1.5 s", async () => {
+  const srv = learn09();
+  const h = srv.h;
+  await settle();
+  await openCompare(h);
+  assert.equal(srv.of("seen").length, 0, "not before the wait");
+  await h.tick();
+  assert.deepEqual(srv.of("seen").map((c) => c.path.split("/")[5]).sort(), ["p1", "p2"]);
+  await h.tick();
+  assert.equal(srv.of("seen").length, 2);
+});
+test("F09 seen: a comparison closed before the time counts nothing", async () => {
+  const srv = learn09();
+  const h = srv.h;
+  await settle();
+  await openCompare(h);
+  await h.el("stacks-compare-close").emit("click");
+  await h.tick();
+  assert.equal(srv.of("seen").length, 0);
+});
+// F09-REPARO-END

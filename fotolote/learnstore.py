@@ -6,6 +6,7 @@ and capture time are read from `sources` when the examples are loaded, not copie
 
 import hashlib
 import json
+import time
 from contextlib import closing
 from datetime import UTC, datetime
 
@@ -62,10 +63,13 @@ ORIGINS = {
     "correcao-aviso": "correcao",
     "restaurada": "restaurada",
 }
+PAUSE_EVERY = 500  # records between two pauses
+YIELD_SECONDS = 0.002  # given away between two sessions read
 OWN = ("individual", "individual-auto")
 AUTOMATIC = "automática"
 GEOMETRY = "geometria"  # a crop or rotation alone: the tone belongs to an earlier author
 MODEL = "modelo"
+UNDONE = "desfeito"  # learning_applied.kind of an automatic revision she undid
 TREND = 3  # sessions averaged at each end of "she corrects less"
 
 
@@ -94,6 +98,31 @@ def record_applied(conn, revision_id, source_id, session_id, delta, version, kin
         "(revision_id, source_id, session_id, delta_json, version, kind) VALUES (?, ?, ?, ?, ?, ?)",
         (revision_id, source_id, session_id, _dumps(delta), version, kind),
     )
+
+
+def forget_undone(conn, session_id, before):
+    """After an Undo: an automatic revision she sent back is never what she corrected over.
+
+    `before` maps each photo to the revision it had. Only its mark is kept.
+    """
+    now = dict(
+        conn.execute(
+            "SELECT id, current_revision_id FROM sources WHERE session_id = ?", (session_id,)
+        ).fetchall()
+    )
+    for source, revision in before.items():
+        if revision is None or now.get(source) == revision:
+            continue
+        author = conn.execute(
+            "SELECT author FROM recipe_revisions WHERE id = ?", (revision,)
+        ).fetchone()
+        if author is None or author[0] != AUTOMATIC:
+            continue
+        changed = conn.execute(
+            "UPDATE learning_applied SET kind = ? WHERE revision_id = ?", (UNDONE, revision)
+        ).rowcount
+        if not changed:
+            record_applied(conn, revision, source, session_id, {}, None, UNDONE)
 
 
 def applied_for(conn, session_id):
@@ -129,14 +158,15 @@ def _column(conn, sql, args=()):
     return {row[0] for row in conn.execute(sql, args).fetchall()}
 
 
-def _revisions(conn, engine, session_id=None):
+def _revisions(conn, engine, session_id):
     """source id -> [(id, author, controls text)] of the photos with a base, oldest first."""
     found = {}
     for source, number, rev_id, author, text in conn.execute(
         "SELECT r.source_id, r.revision_number, r.id, r.author, r.controls_json "
-        "FROM learning_bases b JOIN recipe_revisions r ON r.source_id = b.source_id "
-        "WHERE b.engine = ? AND (? IS NULL OR b.session_id = ?)",
-        (engine, session_id, session_id),
+        "FROM sources s JOIN learning_bases b ON b.source_id = s.id "
+        "JOIN recipe_revisions r ON r.source_id = s.id "
+        "WHERE s.session_id = ? AND b.engine = ?",
+        (session_id, engine),
     ).fetchall():
         found.setdefault(source, []).append((number, rev_id, author, text))
     return {source: [row[1:] for row in sorted(rows)] for source, rows in found.items()}
@@ -173,36 +203,72 @@ def _decision(history, current):
     return origin, same
 
 
-def load_records(conn, engine, session_id=None):
+def load_records(conn, engine, session_id=None, pause=None):
     """The examples: one Record per photo that says something about what she wants.
 
     Left out: incomplete sessions, unread or changed files, a base of another engine, photos
     left out, black and white, any model in their history, and untouched photos she neither
     saw nor delivered. `applied` is what the program had added to what she was looking at.
-    With `session_id`, only that session. Each query is read whole, so the database is never
-    held for long.
+    With `session_id`, only that session. Read one session at a time, each query whole, so
+    the database is never held for long; `pause()` is called between two sessions.
     """
+    if session_id is not None:
+        return _session_records(conn, engine, session_id)
+    found = conn.execute("SELECT id FROM sessions ORDER BY created_at, id").fetchall()
+    records = []
+    for number, row in enumerate(found):
+        if number and pause is not None:
+            pause()
+        records += _session_records(conn, engine, row[0])
+    return records
+
+
+def _session_records(conn, engine, session_id):
+    """The records of one session; every query is limited to it."""
     photos = conn.execute(
         "SELECT b.source_id, s.session_id, x.created_at, s.sha256, s.group_id, s.camera, "
         "s.capture, s.current_revision_id, b.measures_json, b.base_json "
-        "FROM learning_bases b JOIN sources s ON s.id = b.source_id AND s.sha256 = b.sha256 "
+        "FROM sources s JOIN learning_bases b ON b.source_id = s.id AND b.sha256 = s.sha256 "
         "JOIN sessions x ON x.id = s.session_id "
         "LEFT JOIN library l ON l.session_id = s.session_id "
-        "WHERE b.engine = ? AND s.readable = 1 AND s.group_id IS NOT NULL "
-        "AND (? IS NULL OR s.session_id = ?) "
-        "AND COALESCE(l.incomplete, 0) = 0 ORDER BY x.created_at, s.session_id, b.source_id",
-        (engine, session_id, session_id),
+        "WHERE s.session_id = ? AND b.engine = ? AND s.readable = 1 "
+        "AND s.group_id IS NOT NULL AND COALESCE(l.incomplete, 0) = 0 ORDER BY b.source_id",
+        (session_id, engine),
     ).fetchall()
     if not photos:
         return []
     history = _revisions(conn, engine, session_id)
-    excluded = _column(conn, "SELECT source_id FROM approvals WHERE status = ?", (LEFT_OUT,))
-    excluded |= _column(conn, "SELECT source_id FROM preset_applications")
-    delivered = _column(
-        conn, "SELECT recipe_revision_id FROM export_items WHERE state = ?", (DELIVERED,)
+    excluded = _column(
+        conn,
+        "SELECT a.source_id FROM sources s JOIN approvals a ON a.source_id = s.id "
+        "WHERE s.session_id = ? AND a.status = ?",
+        (session_id, LEFT_OUT),
     )
-    views = dict(conn.execute("SELECT source_id, revision_id FROM photo_views").fetchall())
-    added = dict(conn.execute("SELECT revision_id, delta_json FROM learning_applied").fetchall())
+    excluded |= _column(
+        conn,
+        "SELECT p.source_id FROM sources s JOIN preset_applications p ON p.source_id = s.id "
+        "WHERE s.session_id = ?",
+        (session_id,),
+    )
+    delivered = _column(
+        conn,
+        "SELECT i.recipe_revision_id FROM export_jobs j JOIN export_items i ON i.job_id = j.id "
+        "WHERE j.session_id = ? AND i.state = ?",
+        (session_id, DELIVERED),
+    )
+    views = dict(
+        conn.execute(
+            "SELECT source_id, revision_id FROM photo_views WHERE session_id = ?", (session_id,)
+        ).fetchall()
+    )
+    added, undone = {}, set()
+    for revision, delta, kind in conn.execute(
+        "SELECT revision_id, delta_json, kind FROM learning_applied WHERE session_id = ?",
+        (session_id,),
+    ).fetchall():
+        added[revision] = delta
+        if kind == UNDONE:
+            undone.add(revision)
     records = []
     for source, sid, order, sha, group, camera, capture, current, measures, base in photos:
         revisions = history.get(source, [])
@@ -218,7 +284,10 @@ def load_records(conn, engine, session_id=None):
         applied = None
         if origin is not None:  # her decision: over the program's last edit before it
             at = next(i for i, row in enumerate(revisions) if row[0] == current)
-            shown = next((r for r, a, _ in reversed(revisions[:at]) if a == AUTOMATIC), None)
+            shown = next(
+                (r for r, a, _ in reversed(revisions[:at]) if a == AUTOMATIC and r not in undone),
+                None,
+            )
             applied = json.loads(added[shown]) if shown in added else None
         if origin is None:
             if views.get(source) in same:
@@ -272,9 +341,9 @@ def baseline_for(conn, session_id):
         "JOIN sources s ON s.id = r.source_id "
         "JOIN recipe_revisions c ON c.id = s.current_revision_id "
         "LEFT JOIN learning_applied a ON a.revision_id = r.id "
-        "WHERE r.session_id = ? AND r.author = ? AND r.revision_number <= c.revision_number "
-        "AND COALESCE(a.kind, '') != 'ensaio' ORDER BY r.source_id, r.revision_number",
-        (session_id, AUTOMATIC),
+        "WHERE s.session_id = ? AND r.author = ? AND r.revision_number <= c.revision_number "
+        "AND COALESCE(a.kind, '') NOT IN ('ensaio', ?) ORDER BY r.source_id, r.revision_number",
+        (session_id, AUTOMATIC, UNDONE),
     ).fetchall()
     return {row[0]: None if row[1] is None else json.loads(row[1]) for row in found}
 
@@ -325,22 +394,28 @@ def active_profile(conn, engine):
     return None if model is None else (row[0], model)
 
 
-def _fingerprint(engine, records):
-    """Changes exactly when something the training reads changes."""
-    text = _dumps(
-        [
-            engine,
-            learning.FORMAT,
-            [name for name, _ in learning.CANDIDATES],
-            sorted((list(vars(r).values()) for r in records), key=lambda v: (v[0], v[2])),
-        ]
-    )
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+def _fingerprint(engine, records, pause):
+    """Changes exactly when something the training reads changes. Fed record by record, so
+    that the screen is served meanwhile."""
+    head = [engine, learning.FORMAT, [name for name, _ in learning.CANDIDATES]]
+    digest = hashlib.sha256(_dumps(head).encode("utf-8"))
+    ordered = sorted(records, key=lambda r: (r.session, r.source))
+    for number, record in enumerate(ordered):
+        if number % PAUSE_EVERY == 0:
+            pause()
+        digest.update(_dumps(list(vars(record).values())).encode("utf-8"))
+    return digest.hexdigest()
 
 
-def _numbers(records):
+def _numbers(records, pause):
     """What the screen shows, kept with the training so that reading it costs nothing."""
-    rows = learning.corrections_by_session(records)
+    sessions = {}
+    for record in records:
+        sessions.setdefault((record.order, record.session), []).append(record)
+    rows = []
+    for key in sorted(sessions):
+        pause()
+        rows += learning.corrections_by_session(sessions[key])
     span = min(TREND, len(rows) // 2)
 
     def mean(part):
@@ -396,7 +471,18 @@ def train(connect, cancel=None):
     engine = learning.engine_id()
     with closing(connect()) as conn:
         _stop_if(cancel)
-        records = load_records(conn, engine)
+
+        def give_way():
+            _stop_if(cancel)
+            time.sleep(YIELD_SECONDS)  # the screen saves while this runs
+
+        def asked():  # the model asks between two sessions whether to stop: give way there too
+            if cancel is not None and cancel():
+                return True
+            time.sleep(YIELD_SECONDS)
+            return False
+
+        records = load_records(conn, engine, pause=give_way)
         seen = _active_row(conn)
         last = conn.execute(
             "SELECT fingerprint FROM learning_profiles ORDER BY version DESC LIMIT 1"
@@ -408,24 +494,24 @@ def train(connect, cancel=None):
             version = None if found is None else found[0]
             return {"treinado": False, "decisao": None, "versao": version, "metricas": None}
 
-        print_ = _fingerprint(engine, records)
+        print_ = _fingerprint(engine, records, give_way)
         if not records or (last is not None and last[0] == print_):
             return unchanged()
         _stop_if(cancel)
-        blocks = learning.examples(records, cancel=cancel)
+        blocks = learning.examples(records, cancel=asked)
         if not blocks:
             return unchanged()
         active, cutoff = None, ""
         if seen is not None:
             active = _load_model(engine, seen[1], seen[2], seen[3])
             cutoff = seen[4]
-        metrics = learning.evaluate(blocks, active, cutoff, cancel=cancel)
+        metrics = learning.evaluate(blocks, active, cutoff, cancel=asked)
         decision = learning.decide(metrics)
         model = None
         if decision == "promover":
             fit = learning.CANDIDATES[metrics["modelo"]][1]
-            model = fit(blocks, cancel=cancel)
-        numbers = {"decisao": decision, "resumo": _numbers(records), "metricas": metrics}
+            model = fit(blocks, cancel=asked)
+        numbers = {"decisao": decision, "resumo": _numbers(records, give_way), "metricas": metrics}
         _stop_if(cancel)
         conn.execute("BEGIN IMMEDIATE")
         try:

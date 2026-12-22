@@ -245,42 +245,57 @@
   const SEEN_MS = 1500;
   const LEARN_MAX_EXAMPLES = 4;
   const LEARN_FAILED = "O programa não conseguiu consultar isso agora. Suas fotos e ajustes não mudam.";
-  const seenUi = { key: null, timer: null, sent: new Set() };
+  const seenUi = { timers: new Map(), sent: new Set() };
   const learnUi = {
-    offer: null, asking: null, later: new Map(), away: false,
+    offer: null, asking: null, asked: null, later: new Map(), away: false,
     seq: 0, settingsSeq: 0, plan: null, busy: false, urls: [],
   };
 
-  /* The photo she is looking at on the bench, with its picture on the screen. */
+  /* The photos she is looking at large, with their pictures on the screen: the one on the
+     bench, or the two sides of the comparison of similar photos. */
   function seenNow() {
-    if (!state.sessionId || state.currentStep !== 2 || ovGridActive()) return null;
-    if (document.visibilityState === "hidden") return null;
-    const photo = currentPhoto();
-    if (!photo || !photo.readable || !photo.recipe_revision_id) return null;
-    if (slotPhoto.after !== photo.id) return null;
-    return {
-      sid: state.sessionId, photoId: photo.id, revision: photo.recipe_revision_id,
-      key: state.sessionId + "|" + photo.id + "|" + photo.recipe_revision_id,
-    };
+    if (!state.sessionId || document.visibilityState === "hidden") return [];
+    const shown = [];
+    if (state.currentStep === 2 && !ovGridActive()) {
+      const photo = currentPhoto();
+      if (photo && slotPhoto.after === photo.id) shown.push(photo);
+    } else if (state.currentStep === 3 && stacksUi.cmp.open) {
+      CMP_SIDES.forEach(function (side) {
+        const photo = photosMap()[stacksUi.cmp[side]];
+        const loaded = photo ? photo.id + "|" + photo.recipe_revision_id : null;
+        if (photo && stacksUi.cmp.loaded[side] === loaded) shown.push(photo);
+      });
+    }
+    return shown.filter(function (photo) {
+      return photo.readable && photo.recipe_revision_id;
+    }).map(function (photo) {
+      return {
+        sid: state.sessionId, photoId: photo.id, revision: photo.recipe_revision_id,
+        key: state.sessionId + "|" + photo.id + "|" + photo.recipe_revision_id,
+      };
+    });
   }
 
-  /* Called whenever the bench may have changed: the same photo keeps its clock. */
+  /* Called whenever what is large on the screen may have changed: the same photo keeps its
+     clock, one that left loses it. */
   function seenWatch() {
-    const now = seenNow();
-    const key = now && !seenUi.sent.has(now.key) ? now.key : null;
-    if (key === seenUi.key) return;
-    if (seenUi.timer) clearTimeout(seenUi.timer);
-    seenUi.key = key;
-    seenUi.timer = key ? setTimeout(seenSend, SEEN_MS) : null;
+    const keys = seenNow().map(function (now) { return now.key; });
+    seenUi.timers.forEach(function (timer, key) {
+      if (keys.indexOf(key) >= 0) return;
+      clearTimeout(timer);
+      seenUi.timers.delete(key);
+    });
+    keys.forEach(function (key) {
+      if (seenUi.sent.has(key) || seenUi.timers.has(key)) return;
+      seenUi.timers.set(key, setTimeout(function seenSend() { seenReport(key); }, SEEN_MS));
+    });
   }
 
   /* Sent apart from requestServer: it is not a save, and a failure is nobody's business. */
-  function seenSend() {
-    const key = seenUi.key;
-    seenUi.key = null;
-    seenUi.timer = null;
-    const now = seenNow();
-    if (!now || now.key !== key) return;
+  function seenReport(key) {
+    seenUi.timers.delete(key);
+    const now = seenNow().find(function (entry) { return entry.key === key; });
+    if (!now) return;
     if (f34.win || !byId("group-modal").classList.contains("hidden")) return;  /* covered */
     seenUi.sent.add(key);
     fetch("/api/sessions/" + encodeURIComponent(now.sid) + "/photos/"
@@ -325,21 +340,40 @@
     if (changed && ovGridActive()) drawGrid();  /* the grid has another height now */
   }
 
+  /* What the offer depends on; unchanged means there is nothing new to ask. */
+  function offerSignature() {
+    const photos = (state.data && state.data.photos) || [];
+    return JSON.stringify([state.sessionId].concat(photos.map(function (p) {
+      return [p.id, p.recipe_revision_id, Boolean(p.left_out), p.approval || null];
+    })));
+  }
+
   /* One question at a time. With a save on its way, the end of that save asks. */
   async function offerAsk() {
     const sid = state.sessionId;
     if (!sid || auto.pending || learnUi.asking === sid) return;
     learnUi.asking = sid;
+    learnUi.asked = offerSignature();
     let offer = null;
     try {
       offer = await requestServer(ovBase() + "/learning/offer", "GET");
     } catch (_e) {
-      /* no notice; the next adjustment asks again */
+      /* no notice; the next change asks again */
     }
     if (learnUi.asking === sid) learnUi.asking = null;
-    if (sid !== state.sessionId || !offer) return;
-    learnUi.offer = offer;
-    offerRender();
+    if (sid !== state.sessionId) return;
+    if (offer) {
+      learnUi.offer = offer;
+      offerRender();
+    }
+    offerWatch();  /* it changed while the question was on the way */
+  }
+
+  /* The ensaio may have changed with the overview on the screen: leave out, Desfazer, a copy,
+     an ensaio opened again. */
+  function offerWatch() {
+    if (state.currentStep !== 2 || !ovGridActive()) return;
+    if (offerSignature() !== learnUi.asked) offerAsk();
   }
 
   /* Step 2 shows the grid or one photo: coming back to the grid asks again. */
@@ -351,6 +385,7 @@
 
   function offerReset() {
     learnUi.offer = null;
+    learnUi.asked = null;
     learnUi.away = false;
     offerRender();
   }
@@ -1601,6 +1636,7 @@
     saveRender();  /* F33 */
     placeWatch();  /* F33 */
     seenWatch();  /* F09 */
+    offerWatch();  /* F09 */
     if (!hasSession || (state.currentStep !== 2 && state.currentStep !== 3)) {
       renderFilmstrip();
     }
@@ -5956,6 +5992,7 @@
       active: "left",
       view: { zoom: 1, panX: 0, panY: 0 },
       shown: { left: null, right: null },
+      loaded: { left: null, right: null },  /* F09: whose picture is on the screen */
       err: { left: "", right: "" },
       seq: { left: 0, right: 0 },
       urls: { left: null, right: null },
@@ -6439,11 +6476,13 @@
     CMP_SIDES.forEach(function (side) {
       ++cmp.seq[side];
       cmp.shown[side] = null;
+      cmp.loaded[side] = null;  /* F09 */
       if (cmp.urls[side]) URL.revokeObjectURL(cmp.urls[side]);
       cmp.urls[side] = null;
       cmpEl(side, "img").removeAttribute("src");
     });
     renderStacksCompare();
+    seenWatch();  /* F09 */
     const back = stacksUi.compareBtn;
     stacksUi.compareBtn = null;
     if (back && typeof back.focus === "function") back.focus();
@@ -6462,6 +6501,7 @@
     cmp.active = "left";
     cmp.view = { zoom: 1, panX: 0, panY: 0 };
     cmp.shown = { left: null, right: null };
+    cmp.loaded = { left: null, right: null };
     cmp.err = { left: "", right: "" };
     renderStacksCompare();
     cmpEl("left", "pane").focus();
@@ -6473,6 +6513,7 @@
     const key = photo ? photo.id + "|" + photo.recipe_revision_id : null;
     if (cmp.shown[side] === key) return;
     cmp.shown[side] = key;
+    cmp.loaded[side] = null;  /* F09 */
     cmp.err[side] = "";
     const mySeq = ++cmp.seq[side];
     if (!photo || !photo.readable) return;
@@ -6488,6 +6529,8 @@
       cmpEl(side, "img").src = cmp.urls[side];
       if (previous) URL.revokeObjectURL(previous);
       applyCompareView();
+      cmp.loaded[side] = key;  /* F09: its picture is on the screen */
+      seenWatch();
     }).catch(function () {
       if (mySeq === cmp.seq[side]) {
         cmp.err[side] = "O programa não conseguiu abrir esta foto agora.";
