@@ -27,6 +27,8 @@ from . import (
     geometry,
     groups,
     inventory,
+    learning,
+    learnstore,
     opening,
     presets,
     stacks,
@@ -34,7 +36,7 @@ from . import (
 )
 from .preview import validate_outside_source
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 LENS_NOTE = {
     "ligada": False,
     "texto": "Correção de lente desligada: não há perfil confiável para esta lente.",
@@ -339,6 +341,7 @@ FIX_AUTHOR = "correcao-aviso"
 THUMB_MEMORY = 6  # linear thumbnails kept in memory for the photo being worked on
 SCOPED_UNDO = ("photo", "approvals", "dismissal")
 PHOTO_NOT_FOUND_TEXT = "Foto não encontrada."
+SEEN_OLD_TEXT = "Esta foto mudou desde que foi aberta."  # F09
 BAD_CONTROLS_TEXT = "Os valores dos ajustes são inválidos."
 BAD_REQUEST_TEXT = "O pedido é inválido."
 FOREIGN_IDS_TEXT = "Há fotos na seleção que não são deste ensaio."
@@ -665,6 +668,15 @@ def _step_v10_to_v11(conn):
 # F33-END
 
 
+# F09-BEGIN: what is learned from her corrections
+def _step_v11_to_v12(conn):
+    for statement in learnstore.SCHEMA_SQL:
+        conn.execute(statement)
+
+
+# F09-END
+
+
 # Each step upgrades the schema from `key` to `key + 1`; add one step per new SCHEMA_VERSION.
 MIGRATIONS = {
     1: _step_v1_to_v2,
@@ -677,6 +689,7 @@ MIGRATIONS = {
     8: _step_v8_to_v9,
     9: _step_v9_to_v10,
     10: _step_v10_to_v11,  # F33
+    11: _step_v11_to_v12,  # F09
 }
 
 
@@ -818,6 +831,8 @@ def _create_database(conn):
             _step_v9_to_v10(conn)
         if SCHEMA_VERSION >= 11:
             _step_v10_to_v11(conn)
+        if SCHEMA_VERSION >= 12:
+            _step_v11_to_v12(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         conn.commit()
     except BaseException:
@@ -1690,6 +1705,24 @@ class ReviewSession:
             photos = [{**dict(r), "dismissed": sorted(dismissed.get(r["id"], ()))} for r in rows]
             return Path(sess["source_dir"]), [dict(g) for g in groups_rows], photos
 
+    # F09-BEGIN
+    def mark_seen(self, source_id, revision_id):
+        """She opened this photo and saw `revision_id` on it. Not a decision: nothing to undo,
+        and "Salvo" does not change."""
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT current_revision_id FROM sources "
+                "WHERE session_id = ? AND id = ? AND readable = 1",
+                (self.session_id, source_id),
+            ).fetchone()
+            if row is None:
+                raise PhotoNotFound(PHOTO_NOT_FOUND_TEXT)
+            if type(revision_id) is not int or revision_id != row[0]:
+                raise RevisionConflict(SEEN_OLD_TEXT)
+            learnstore.mark_seen(self._conn, self.session_id, source_id, revision_id)
+
+    # F09-END
+
     def _drop_decisions_of(self, source_id):
         for table in (
             "approvals",
@@ -1698,6 +1731,7 @@ class ReviewSession:
             "alert_dismissals",
             "recipe_revisions",
             "geometry_proposals",
+            *learnstore.PHOTO_TABLES,  # F09
         ):
             self._conn.execute(f"DELETE FROM {table} WHERE source_id = ?", (source_id,))
 
@@ -2481,7 +2515,7 @@ class ReviewSession:
         return text
 
     def _redo_plan(self, source_root, rows):
-        """Read, measure and propose WITHOUT the session lock: (plan, photos not read).
+        """Read, measure and propose WITHOUT the session lock: (plan, photos not read, bases).
 
         The whole group is measured so neighbours stay even and the frames the grouper set
         apart at creation are set apart again. A file whose content is no longer the one the
@@ -2508,7 +2542,7 @@ class ReviewSession:
             except Exception:  # noqa: BLE001 - an unreadable photo is skipped, never fatal
                 return None
 
-        entries = {}
+        entries, measured_by = {}, {}
         for row, entry in zip(wanted, _parallel(measured, wanted), strict=True):
             if entry is None:
                 unread += 1 if self._redo_untouched(row) else 0
@@ -2521,7 +2555,9 @@ class ReviewSession:
                 continue
             mine = {row["id"]: entries[row["id"]] for row in read}
             proposals.update(
-                _automatic_proposals(mine, _isolated_frames(read, mine), self._detector)
+                _automatic_proposals(
+                    mine, _isolated_frames(read, mine), self._detector, measured_by
+                )
             )
             untouched.extend(row for row in read if self._redo_untouched(row))
 
@@ -2535,7 +2571,16 @@ class ReviewSession:
             return (row, controls, names, found["detector_status"])
 
         plan = [item for item in _parallel(proposed, untouched) if item is not None]
-        return plan, unread
+        bases = {  # F09: every photo measured, with the pure proposal it gets today
+            row["id"]: (
+                row["sha256"],
+                learning.clean_measures(measured_by[row["id"]]),
+                learning.controls6(tone.normalize_controls(proposals[row["id"]]["controls"])),
+            )
+            for row in wanted
+            if row["id"] in proposals
+        }
+        return plan, unread, bases
 
     def redo_automatic(self):
         """Recompute the first automatic edit on the photos nobody touched; one undo step.
@@ -2552,7 +2597,8 @@ class ReviewSession:
             if not source_root.is_dir():
                 raise ValueError(ORIGIN_MISSING_TEXT)
             rows = self._redo_rows()
-        plan, unread = self._redo_plan(source_root, rows)
+        plan, unread, bases = self._redo_plan(source_root, rows)
+        engine = learning.engine_id()  # F09
         with self._lock:
             current = {row["id"]: row for row in self._redo_rows()}
             preserved = sum(1 for row in current.values() if not self._redo_untouched(row))
@@ -2565,6 +2611,13 @@ class ReviewSession:
                     preserved += 1 if self._redo_untouched(now) else 0
                 elif self._redo_untouched(now):
                     fresh.append(item)
+            with self._conn:  # F09: not a decision of hers, nothing to undo
+                for source_id, (sha256, measures, base) in bases.items():
+                    now = current.get(source_id)
+                    if now is not None and now["sha256"] == sha256:
+                        learnstore.save_base(
+                            self._conn, source_id, self.session_id, sha256, engine, measures, base
+                        )
             if fresh:
                 snapshot = self._capture_snapshot()
                 with self._conn:
@@ -6130,16 +6183,19 @@ class StackManager:
 # ------------------------------------------------- F22: first automatic edit of a light group
 
 
-def _automatic_proposals(entries, isolated, detector):
+def _automatic_proposals(entries, isolated, detector, measured_out=None):
     """Proposal per photo of one light group; `entries` maps a key to (thumbnail, measurements).
 
     The subject comes from a face when the optional detector finds one, else from the central
     measure already in the measurements. Exposure is smoothed inside the group and the highlight
     protection runs again on the smoothed result. Pure: same input, same output.
+    `measured_out`, when given, receives the measurements each proposal was made from (F09).
     """
     proposals, measured_by = {}, {}
     for key, (thumb, measured) in entries.items():
         measured_by[key], proposals[key] = _first_proposal(thumb, measured, detector)
+    if measured_out is not None:
+        measured_out.update(measured_by)
     resolved = tone.resolve(proposals, isolated, features=measured_by)
     return {
         key: tone.fit(entries[key][0], result, measured_by[key].get("iso"))
@@ -6230,7 +6286,9 @@ def create_session(
     all_errors = {**manifest["errors"], **gdoc["errors"]}
     thumbs = {n: v[0] for n, v in used.items()}
     active_detector = alerts.YuNetFaceDetector() if detector is None else detector
-    edited = _edit_all(gdoc, thumbs, active_detector, report, cancel)
+    measured_by = {}  # F09: what each proposal was made from
+    edited = _edit_all(gdoc, thumbs, active_detector, report, cancel, measured_by)
+    engine = learning.engine_id()  # F09
     opening.stop_if(cancel)
 
     conn = _open_db(db_path)
@@ -6329,6 +6387,15 @@ def create_session(
                         "UPDATE sources SET current_revision_id = ? WHERE id = ?",
                         (rev_id, item["id"]),
                     )
+                    learnstore.save_base(  # F09: all or nothing, with the session
+                        conn,
+                        item["id"],
+                        session_id,
+                        item["sha256"],
+                        engine,
+                        learning.clean_measures(measured_by[rel_path]),
+                        learning.controls6(norm_controls),
+                    )
 
                 rev_session._refresh_group_sample(gid, int(sample_seed))
 
@@ -6371,7 +6438,7 @@ def create_session(
 OpenCancelled = opening.OpenCancelled
 
 
-def _edit_all(gdoc, thumbs, detector, report, cancel):
+def _edit_all(gdoc, thumbs, detector, report, cancel, measured_out=None):
     """'editando': {name: (controls, alert names, detector status)} of every measured photo.
 
     The same steps as `_automatic_proposals` plus the alerts, spread over a pool of threads:
@@ -6409,6 +6476,8 @@ def _edit_all(gdoc, thumbs, detector, report, cancel):
         except BaseException:
             pool.shutdown(wait=False, cancel_futures=True)
             raise
+    if measured_out is not None:  # F09
+        measured_out.update({name: value[0] for name, value in first.items()})
     return edited
 
 

@@ -110,7 +110,7 @@ def test_create_session_refuses_db_inside_source_and_preserves_originals(tmp_pat
     try:
         with closing(sqlite3.connect(db_path)) as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-        assert version == session.SCHEMA_VERSION == 11
+        assert version == session.SCHEMA_VERSION == 12
 
         state = rev.get_state()
         assert state["summary"]["total_photos"] == 13
@@ -541,7 +541,7 @@ def test_new_database_has_v4_schema_with_export_and_preset_tables(tmp_path):
         "queue_state",
     } <= table_names(db)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 12
     assert not list(db.parent.glob("*.v1*"))  # fresh databases need no backup
 
 
@@ -562,7 +562,7 @@ def test_v1_database_is_backed_up_then_migrated_keeping_sessions_intact(tmp_path
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
     assert "export_jobs" not in table_names(backup)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 12
     assert {"export_jobs", "export_items", "presets", "preset_applications"} <= table_names(db)
     assert {t: dump(db, t) for t in before} == before
 
@@ -610,12 +610,12 @@ def test_future_versions_are_still_refused_and_left_untouched(tmp_path):
     db = tmp_path / "estado" / "futuro.sqlite"
     db.parent.mkdir()
     with closing(sqlite3.connect(db)) as conn:
-        conn.execute("PRAGMA user_version = 12")
+        conn.execute("PRAGMA user_version = 13")
         conn.commit()
     with pytest.raises(ValueError):
         session.load_session(db)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
     assert not list(db.parent.glob("*.bak"))
 
 
@@ -643,7 +643,7 @@ def test_failed_backup_or_integrity_check_leaves_original_database_untouched(tmp
     with session.load_session(db, "s_old", detector=FakeFaceDetector()):
         pass
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 12
 
 
 def test_m1_concurrent_opens_of_a_v1_database_migrate_once_with_a_single_backup(tmp_path):
@@ -670,7 +670,7 @@ def test_m1_concurrent_opens_of_a_v1_database_migrate_once_with_a_single_backup(
     assert errors == []
     assert len([p for p in db.parent.iterdir() if ".v1" in p.name]) == 1
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 12
 
 
 def test_m1_locked_database_gives_portuguese_error_and_no_orphan_backup(tmp_path):
@@ -885,7 +885,7 @@ def test_v2_database_migrates_to_v3_with_backup_and_keeps_the_session(tmp_path):
     with closing(sqlite3.connect(backup)) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 12
     assert {"presets", "preset_applications"} <= table_names(db)
     assert {t: dump(db, t) for t in before} == before
 
@@ -919,7 +919,7 @@ def test_v3_database_migrates_to_v4_with_backup_and_keeps_everything(tmp_path):
     with closing(sqlite3.connect(backup)) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 12
         cols = {r[1] for r in conn.execute("PRAGMA table_info(queue_entries)")}
         state_cols = {r[1] for r in conn.execute("PRAGMA table_info(queue_state)")}
     assert cols >= {
@@ -2123,7 +2123,7 @@ def test_v5_database_migrates_to_v6_with_the_adaptation_table(tmp_path):
         assert all(p["adaptacao"] is None for p in rev.get_state()["photos"])
     assert "auto_adjustments" in table_names(db)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 12
     assert (db.parent / "v5.sqlite.v5.bak").exists()
 
 
@@ -2321,7 +2321,7 @@ def chosen_ids(body):
 
 def test_stack_schema_is_v7_and_new_databases_have_the_tables(tmp_path):
     rev, _ = open_stack_session(tmp_path)
-    assert session.SCHEMA_VERSION == 11
+    assert session.SCHEMA_VERSION == 12
     assert {"stacks", "stack_members", "stack_state"} <= table_names(rev.db_path)
     body = rev.get_stacks()
     assert body["pilhas"] == [] and body["construida"] is False
@@ -2346,7 +2346,7 @@ def test_v6_database_migrates_to_v7_keeping_data(tmp_path):
     migrated = session.load_session(db, sid, detector=FakeFaceDetector())
     assert {"stacks", "stack_members", "stack_state"} <= table_names(db)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
     assert stripped(migrated.get_state()) == before
     assert list(db.parent.glob("*.bak*")) or list(db.parent.glob("*.v6*"))
 
@@ -3083,10 +3083,10 @@ def approved_names(rev):
 
 def test_schema_is_v8_with_the_dismissal_table(tmp_path):
     rev, _ = open_l05(tmp_path, flat=False)
-    assert session.SCHEMA_VERSION == 11
+    assert session.SCHEMA_VERSION == 12
     assert "alert_dismissals" in table_names(rev.db_path)
     with closing(sqlite3.connect(rev.db_path)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
         cols = [r[1] for r in conn.execute("PRAGMA table_info(alert_dismissals)")]
     assert cols == ["source_id", "session_id", "alert", "revision_id", "created_at"]
 
@@ -3125,7 +3125,7 @@ def test_v7_database_migrates_to_v8_with_a_checked_copy_and_loses_nothing(tmp_pa
                 conn.execute(f"SELECT {kept[table]} FROM {table} ORDER BY 1, 2").fetchall() == rows
             )
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
         for table, rows in dumped.items():
             assert (
                 conn.execute(f"SELECT {kept[table]} FROM {table} ORDER BY 1, 2").fetchall() == rows
@@ -4551,7 +4551,7 @@ def test_v7_step_accepts_a_dismissal_table_that_is_already_there(tmp_path):
     again = session.load_session(db, sid, detector=MarkedFace())
     assert state_photo(again, "A_04.jpg")["avisos_dispensados"] == ["Branco sem detalhe"]
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
 
 
 # ---------------------------------------------------------------- M2: undo limits by kind
@@ -5606,7 +5606,7 @@ def revision_index_used(db):
 
 def test_v9_finds_the_last_revision_of_a_photo_by_index(tmp_path):
     rev, _ = open_l05(tmp_path, flat=False)
-    assert session.SCHEMA_VERSION == 11 and revision_index_used(rev.db_path)
+    assert session.SCHEMA_VERSION == 12 and revision_index_used(rev.db_path)
     rev.close()
 
 
@@ -5626,7 +5626,7 @@ def test_v8_database_migrates_to_v9_with_the_revision_index_and_a_backup(tmp_pat
     assert revision_index_used(db)
     assert [p.name for p in db.parent.iterdir() if ".v8" in p.name] == [db.name + ".v8.bak"]
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
 
 
 # SESSAO-RAPIDA-END

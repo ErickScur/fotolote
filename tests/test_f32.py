@@ -255,7 +255,7 @@ def test_v9_migration_freezes_only_registered_sources(tmp_path):
     make_photo(root / "new.jpg", "NIKON D750", "2026:07:01 10:00:00")
     rev = session.load_session(db)
     assert rev.source_scope() == {"modo": "pasta", "membros": ["a.jpg"]}
-    assert rev._conn.execute("PRAGMA user_version").fetchone()[0] == 11
+    assert rev._conn.execute("PRAGMA user_version").fetchone()[0] == 12
     assert (tmp_path / "db.sqlite.v9.bak").exists()
     rev.close()
 
