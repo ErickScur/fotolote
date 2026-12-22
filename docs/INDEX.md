@@ -12,7 +12,7 @@ Diagnóstico concluído em 19/12/2026. L01 autorizado em 19/12/2026. Este índic
 | [F06](features/F06.md) | Exportação e retomada | F05 | Em validação |
 | [F07](features/F07.md) | Lente, rotação e recorte assistidos | F05 | Em validação |
 | [F08](features/F08.md) | Lote de 2 mil e distribuição | F06 | Em validação |
-| [F09](features/F09.md) | Personalização aprendida, com reconhecimento de pessoas | F08, F22, F40, F41 | Proposta |
+| [F09](features/F09.md) | Aprender o estilo com os ajustes dela | F08, F22, F40, F41 | Proposta |
 
 ## Extensões após o diagnóstico
 
@@ -59,5 +59,6 @@ O responsável confirmou que o MVP está aprovado e em uso pela fotógrafa. O re
 | [F39](features/F39.md) | PhotoQA retomável em Claude Code, Codex e Antigravity | F38 | Em validação |
 | [F40](features/F40.md) | Mapa de estilo por ensaio, luz e tipo de foto | F39 | Em validação |
 | [F41](features/F41.md) | Prova cega de receitas por contexto | F10, F22, F40 | Em validação |
+| [F42](features/F42.md) | Reconhecer a mesma pessoa | F09 | Proposta |
 
 **Marcos anteriores** — F02 decide o motor base. **MVP rápido no Windows 11**: `F05 → F06 → F08` (UI simples em 4 passos, exportação Pen Drive/Banlek e ícone por duplo clique, sem esperar F07). **Onda 2**: `F10`, `F13`, `F12` e `F20`. **Sob demanda**: `F07`, `F11`, `F14`, `F16`. **Congeladas (`Hipótese`)**: `F15`, `F17`, `F18`, `F19`. A aprovação de cada marco depende da [avaliação](qa/protocolo.md). [L03](agentic/lotes/L03.md) entregou F05 e F06, ambas em validação. [L04](agentic/lotes/L04.md) entregou em 20/12/2026 F08, F10, F13, F12, F20, F07, F21 e F11, todas em validação, sem ficha pulada. O aceite humano é feito ao final com fotos reais e pode reabrir qualquer ficha. [L05](agentic/lotes/L05.md) respondeu em 20/12/2026 a dois testes reais com F22 a F26, todas em validação, e preparou a F27.

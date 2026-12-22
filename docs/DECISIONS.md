@@ -123,3 +123,4 @@
 | ID | Estado | Decisão e motivo | Quando rever |
 |---|---|---|---|
 | D24 | Aprovada | A [F09](features/F09.md) deixa de ser hipótese (revê a D15) e entra no L11. Decisão da pessoa responsável: aprende com todas as fotos e correções feitas no programa, reconhece pessoas e não tem tela para apagar os dados nem voltar ao perfil anterior. É a autorização específica de uso para aprendizado pedida pelas regras do projeto, só local e só para a F09. Não autoriza envio nem inicia a implementação | No plano do L11: uso do reconhecimento, dados de rosto dos clientes e licença do modelo |
+| D34 | Aprovada | Decisão da pessoa responsável em 22/12/2026: o L11 faz só o aprendizado de estilo ([F09](features/F09.md)). O reconhecimento de pessoas vai para a [F42](features/F42.md), em lote próprio. As demais regras da D24 continuam | Ao planejar a F42 |
