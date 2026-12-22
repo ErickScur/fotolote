@@ -435,7 +435,7 @@
         const photo = photosMap()[example.id];
         if (!photo) continue;
         const pair = await Promise.all([
-          previewBlob(photo, "before"),
+          previewBlob(photo, "after"),  /* the edit she has now */
           requestDraftBlob(example.id, example.controls),
         ]).catch(function () {
           throw new Error(LOST_TEXT);  /* a failed fetch has no words of its own */

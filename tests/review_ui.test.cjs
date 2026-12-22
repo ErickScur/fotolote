@@ -12247,3 +12247,9 @@ test("F09 seen: a comparison closed before the time counts nothing", async () =>
   assert.equal(srv.of("seen").length, 0);
 });
 // F09-REPARO-END
+test("F09 preview: Antes is the edit she has now, never the original photo", () => {
+  const app = require("node:fs").readFileSync("fotolote/static/app.js", "utf8");
+  const code = app.slice(app.indexOf("async function offerPreview"), app.indexOf("function learnLeave"));
+  assert.match(code, /previewBlob\(photo, "after"\)/);
+  assert.doesNotMatch(code, /previewBlob\(photo, "before"\)/);
+});
