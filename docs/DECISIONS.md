@@ -124,3 +124,16 @@
 |---|---|---|---|
 | D24 | Aprovada | A [F09](features/F09.md) deixa de ser hipótese (revê a D15) e entra no L11. Decisão da pessoa responsável: aprende com todas as fotos e correções feitas no programa, reconhece pessoas e não tem tela para apagar os dados nem voltar ao perfil anterior. É a autorização específica de uso para aprendizado pedida pelas regras do projeto, só local e só para a F09. Não autoriza envio nem inicia a implementação | No plano do L11: uso do reconhecimento, dados de rosto dos clientes e licença do modelo |
 | D34 | Aprovada | Decisão da pessoa responsável em 22/12/2026: o L11 faz só o aprendizado de estilo ([F09](features/F09.md)). O reconhecimento de pessoas vai para a [F42](features/F42.md), em lote próprio. As demais regras da D24 continuam | Ao planejar a F42 |
+
+## Aprendizado de estilo · L11 · 22/12/2026
+
+Decisões tomadas durante a execução autônoma, para a pessoa responsável rever.
+
+| ID | Estado | Decisão e motivo | Quando rever |
+|---|---|---|---|
+| D35 | Aprovada com o lote | O modelo é a combinação em camadas com porta de apoio, escolhida por experimento. Aprende mais devagar que vizinhos simples com poucos ensaios, em troca de mudar menos o que não conhece | Se com fotos reais a melhora demorar |
+| D36 | Aceita com limite | Cena externa ou de luz suave nunca vista, com gosto oposto, ainda pode piorar. Fechar mais a porta custaria quase toda a melhora no estilo comum | Com exemplos reais dessas cenas |
+| D37 | Aprovada com o lote | Aprende-se contra a edição que ela viu, não contra o que o motor de hoje faria. Exemplo sem essa edição é descartado | Só se o motor passar a ter versão própria |
+| D38 | Aprovada com o lote | A oferta no ensaio aberto não muda foto aberta, ajustada, copiada, com modelo, deixada de fora ou já gravada, e exige concordância além do acaso. O botão “Refazer a edição automática” continua como antes | Se ela pedir a oferta mais cedo |
+| D39 | Aprovada com o lote | `learning.py` fica fora da assinatura de `photoqa/engine.py`: o QA mede o automático puro, que o aprendizado não altera. O motor do aprendizado é identificado pelo comportamento, o que funciona no executável | Se o QA passar a medir a proposta personalizada |
+| D40 | Aprovada com o lote | O banco vai para o esquema 12 com tabelas próprias. O aprendizado em segundo plano nunca cria nem migra o banco | — |

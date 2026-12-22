@@ -109,6 +109,8 @@ Decisões [D06 e D11–D16](DECISIONS.md) otimizadas para entrega rápida, uso p
 
 Guardar propostas aceitas, corrigidas e rejeitadas por versão, separando aceitação em massa de revisão individual. Comparar heurística, perfil fixo e regressão simples por tipo de câmera em ensaios reservados. Só adotar aprendizado se reduzir tempo e correções sem elevar falhas graves. Evitar usar a imagem pronta ou seus campos de edição como atributo de entrada. Estimar confiança pela taxa real de erro por faixa. Cenas fora da distribuição voltam à revisão.
 
+Na [F09](features/F09.md) isso está em três módulos sem interface: `fotolote/learning.py` (medidas, modelo, prova e uso, só numpy e `tone`), `learnstore.py` (exemplos e perfis, esquema 12) e `learner.py` (uma thread de baixa prioridade, fora da trava da sessão). O automático puro continua por baixo; o perfil soma uma diferença limitada e `tone.fit` decide por último. Perfil novo só entra se prever ensaios não vistos melhor que o puro e o atual. Um modelo mais forte entra como candidato em `learning.CANDIDATES`.
+
 ### Distribuição a verificar em F08
 
 Conferir a versão selecionada nos [pacotes do RawTherapee](https://www.rawtherapee.com/downloads/) e a [licença do darktable](https://github.com/darktable-org/darktable/blob/master/LICENSE). Ambos usam GPLv3. O [rawpy](https://pypi.org/project/rawpy/) usa MIT, com dependências nativas e diferenças entre builds. No [Lensfun](https://github.com/lensfun/lensfun#license), distinguir biblioteca LGPLv3 e base CC BY-SA 3.0. Registrar a origem de cada componente efetivamente distribuído.
