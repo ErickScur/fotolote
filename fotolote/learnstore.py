@@ -129,14 +129,14 @@ def _column(conn, sql, args=()):
     return {row[0] for row in conn.execute(sql, args).fetchall()}
 
 
-def _revisions(conn, engine):
+def _revisions(conn, engine, session_id=None):
     """source id -> [(id, author, controls text)] of the photos with a base, oldest first."""
     found = {}
     for source, number, rev_id, author, text in conn.execute(
         "SELECT r.source_id, r.revision_number, r.id, r.author, r.controls_json "
         "FROM learning_bases b JOIN recipe_revisions r ON r.source_id = b.source_id "
-        "WHERE b.engine = ?",
-        (engine,),
+        "WHERE b.engine = ? AND (? IS NULL OR b.session_id = ?)",
+        (engine, session_id, session_id),
     ).fetchall():
         found.setdefault(source, []).append((number, rev_id, author, text))
     return {source: [row[1:] for row in sorted(rows)] for source, rows in found.items()}
@@ -173,12 +173,14 @@ def _decision(history, current):
     return origin, same
 
 
-def load_records(conn, engine):
+def load_records(conn, engine, session_id=None):
     """The examples: one Record per photo that says something about what she wants.
 
     Left out: incomplete sessions, unread or changed files, a base of another engine, photos
     left out, black and white, any model in their history, and untouched photos she neither
-    saw nor delivered. Each query is read whole, so the database is never held for long.
+    saw nor delivered. `applied` is what the program had added to what she was looking at.
+    With `session_id`, only that session. Each query is read whole, so the database is never
+    held for long.
     """
     photos = conn.execute(
         "SELECT b.source_id, s.session_id, x.created_at, s.sha256, s.group_id, s.camera, "
@@ -187,12 +189,13 @@ def load_records(conn, engine):
         "JOIN sessions x ON x.id = s.session_id "
         "LEFT JOIN library l ON l.session_id = s.session_id "
         "WHERE b.engine = ? AND s.readable = 1 AND s.group_id IS NOT NULL "
+        "AND (? IS NULL OR s.session_id = ?) "
         "AND COALESCE(l.incomplete, 0) = 0 ORDER BY x.created_at, s.session_id, b.source_id",
-        (engine,),
+        (engine, session_id, session_id),
     ).fetchall()
     if not photos:
         return []
-    history = _revisions(conn, engine)
+    history = _revisions(conn, engine, session_id)
     excluded = _column(conn, "SELECT source_id FROM approvals WHERE status = ?", (LEFT_OUT,))
     excluded |= _column(conn, "SELECT source_id FROM preset_applications")
     delivered = _column(
@@ -201,7 +204,7 @@ def load_records(conn, engine):
     views = dict(conn.execute("SELECT source_id, revision_id FROM photo_views").fetchall())
     added = dict(conn.execute("SELECT revision_id, delta_json FROM learning_applied").fetchall())
     records = []
-    for source, session_id, order, sha, group, camera, capture, current, measures, base in photos:
+    for source, sid, order, sha, group, camera, capture, current, measures, base in photos:
         revisions = history.get(source, [])
         if source in excluded or any(author == MODEL for _, author, _ in revisions):
             continue
@@ -213,6 +216,10 @@ def load_records(conn, engine):
         if final.get("bw"):
             continue
         applied = None
+        if origin is not None:  # her decision: over the program's last edit before it
+            at = next(i for i, row in enumerate(revisions) if row[0] == current)
+            shown = next((r for r, a, _ in reversed(revisions[:at]) if a == AUTOMATIC), None)
+            applied = json.loads(added[shown]) if shown in added else None
         if origin is None:
             if views.get(source) in same:
                 origin = "vista"
@@ -223,7 +230,7 @@ def load_records(conn, engine):
             applied = next((json.loads(added[r]) for r in same if r in added), None)
         records.append(
             learning.Record(
-                session=session_id,
+                session=sid,
                 order=order,
                 source=source,
                 sha=sha,
@@ -252,6 +259,41 @@ def pending_sessions(conn, engine):
         (engine,),
     ).fetchall()
     return [row[0] for row in found]
+
+
+def baseline_for(conn, session_id):
+    """source id -> what the profile added in the program's last own edit of each photo.
+
+    The change offered inside the open session is left out: it is measured from this, so that
+    offering it again never adds it twice.
+    """
+    found = conn.execute(
+        "SELECT r.source_id, a.delta_json FROM recipe_revisions r "
+        "JOIN sources s ON s.id = r.source_id "
+        "JOIN recipe_revisions c ON c.id = s.current_revision_id "
+        "LEFT JOIN learning_applied a ON a.revision_id = r.id "
+        "WHERE r.session_id = ? AND r.author = ? AND r.revision_number <= c.revision_number "
+        "AND COALESCE(a.kind, '') != 'ensaio' ORDER BY r.source_id, r.revision_number",
+        (session_id, AUTOMATIC),
+    ).fetchall()
+    return {row[0]: None if row[1] is None else json.loads(row[1]) for row in found}
+
+
+def stamp(conn, engine):
+    """Cheap mark that changes when something the training or the reading uses changes.
+
+    Every decision of hers is counted by the library triggers (Undo included); the rest are
+    counts and newest rows. What the training writes is not part of it.
+    """
+    queries = (
+        "SELECT COUNT(*), TOTAL(changes), TOTAL(incomplete) FROM library",
+        "SELECT COUNT(*), MAX(rowid) FROM sessions",
+        "SELECT COUNT(*), MAX(rowid) FROM learning_bases",
+        "SELECT COUNT(*), MAX(rowid) FROM learning_applied",
+        "SELECT COUNT(*), MAX(rowid), MAX(viewed_at) FROM photo_views",
+        f"SELECT COUNT(*) FROM export_items WHERE state = '{DELIVERED}'",
+    )
+    return (engine, *(tuple(conn.execute(sql).fetchone()) for sql in queries))
 
 
 # --- profiles ----------------------------------------------------------------------------------

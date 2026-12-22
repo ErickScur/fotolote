@@ -24,7 +24,7 @@ LEIA_TEXT = """Pacote de diagnóstico do Fotolote
 O que este pacote tem:
 - resumo.json: versão do programa, do computador e das bibliotecas; quantas sessões,
   fotos, grupos, aprovações e exportações existem e em que situação estão; espaço livre
-  no disco; tamanho do banco e das prévias.
+  no disco; tamanho do banco e das prévias; e só números sobre o que o programa aprendeu.
 - registro.txt: as últimas linhas do registro do programa, já sem caminhos, nomes de
   arquivos, e-mails e nome de usuária.
 
@@ -117,6 +117,38 @@ def _counts(conn):
     }
 
 
+def _only_numbers(value):
+    """Numbers and the fixed decision words; every other text is dropped."""
+    if isinstance(value, dict):
+        kept = {str(k): _only_numbers(v) for k, v in value.items()}
+        return {k: v for k, v in kept.items() if v is not None}
+    if isinstance(value, int | float) or value in ("promover", "manter", "voltar"):
+        return value
+    return None
+
+
+def _learning(conn):
+    """What was learned, as counts, states and the numbers of the last proof."""
+    found = {
+        "versoes": _scalar(conn, "SELECT COUNT(*) FROM learning_profiles"),
+        "estados": _group_counts(
+            conn, "SELECT state, COUNT(*) FROM learning_profiles GROUP BY state"
+        ),
+        "exemplos": _scalar(conn, "SELECT COUNT(*) FROM learning_bases"),
+        "fotos_personalizadas": _scalar(conn, "SELECT COUNT(*) FROM learning_applied"),
+        "fotos_vistas": _scalar(conn, "SELECT COUNT(*) FROM photo_views"),
+    }
+    try:
+        row = conn.execute(
+            "SELECT metrics_json FROM learning_profiles ORDER BY version DESC LIMIT 1"
+        ).fetchone()
+        last = json.loads(row[0])
+        metrics = _only_numbers(last["metricas"])
+    except (sqlite3.Error, TypeError, ValueError, KeyError):
+        return found
+    return {**found, "ultima_decisao": _only_numbers(last.get("decisao")), "ultima_prova": metrics}
+
+
 def _source_dirs(conn):
     try:
         return [row[0] for row in conn.execute("SELECT source_dir FROM sessions").fetchall()]
@@ -136,6 +168,7 @@ def _inspect_db(db_path):
             check = conn.execute("PRAGMA quick_check").fetchone()
             info["quick_check"] = "ok" if check and check[0] == "ok" else "falhou"
             info["contagens"] = _counts(conn)
+            info["aprendizado"] = _learning(conn)  # F09
             dirs = _source_dirs(conn)
     except sqlite3.Error:
         return {"estado": "ilegivel", "bytes": info["bytes"]}, []
@@ -168,6 +201,9 @@ def collect(db_path, cache_dir, log_dir):
     database, source_dirs = _inspect_db(db_path)
     summary = _environment()
     summary["banco"] = database
+    learned = database.pop("aprendizado", None)
+    if learned is not None:
+        summary["aprendizado"] = learned
     summary["cache_previas"] = _cache_info(cache_dir, source_dirs)
     summary["disco"] = _disk_info(db_path)
     summary["registro"] = {"pasta_informada": log_dir is not None}

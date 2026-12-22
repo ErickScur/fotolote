@@ -15,7 +15,7 @@ import threading
 import time
 import unicodedata
 import webbrowser
-from contextlib import suppress
+from contextlib import closing, suppress
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -29,6 +29,8 @@ from . import (
     folderpicker,
     frozen,
     geometry,
+    learner,
+    learnstore,
     opening,
     power,
     presets,
@@ -131,6 +133,7 @@ SAVE_ROUTE = re.compile(
     r"retry-read)|"
     r"left-out|approve-ready|retry-read|(?:selection|all)/apply|undo|redo-automatic|"
     r"relink/apply|groups/(?:merge|split|[A-Za-z0-9_]+/(?:apply|geometry/accept-safe))|"
+    r"learning/offer/apply|"  # F09
     # F31-BEGIN
     r"regroup/apply|"
     # F31-END
@@ -151,6 +154,67 @@ SAVE_FULL_TEXT = (
 THUMB_SITES = ("same-origin", "none")  # Sec-Fetch-Site values a thumbnail is served to
 THUMB_FAILED_TEXT = "Não consegui montar a miniatura desta foto."
 L05_THUMB_ROUTE = re.compile(r"/api/sessions/[A-Za-z0-9_]+/photos/[A-Za-z0-9_]+/thumb")
+
+
+# F09-BEGIN: what was learned from her corrections
+LEARNING_ROUTE = re.compile(
+    r"/api/sessions/([A-Za-z0-9_]+)/(?:photos/([A-Za-z0-9_]+)/seen|"
+    r"learning/offer(/preview|/apply)?)"
+)
+LEARNING_WAIT_SECONDS = 5.0  # before editing a new folder; the training goes on after it
+LEARNING_STALE_TEXT = "Alguma foto mudou desde a prévia. Veja como fica de novo."
+LEARNING_UNKNOWN_TEXT = "Ainda não dá para saber se você tem corrigido menos."
+
+
+def learning_text(sessions, using):
+    if not sessions:
+        return (
+            "O programa ainda não aprendeu com nenhum ensaio. Conforme você corrige as fotos, "
+            "ele vai aprendendo o seu jeito."
+        )
+    seen = "1 ensaio" if sessions == 1 else f"{sessions} ensaios"
+    if using:
+        return (
+            f"O programa já aprendeu com {seen}. A edição automática de ensaios novos usa o "
+            "que ele aprendeu."
+        )
+    return (
+        f"O programa já acompanhou {seen}, mas ainda não encontrou um padrão seguro para usar. "
+        "A edição automática segue como sempre."
+    )
+
+
+def learning_corrections_text(before, now):
+    """Corrected photos per 100, in the first and in the most recent sessions."""
+    if before is None or now is None:
+        return LEARNING_UNKNOWN_TEXT
+    old, new = round(before), round(now)
+    if abs(new - old) <= 1:
+        return f"Você tem corrigido mais ou menos a mesma quantidade: {new} em cada 100 fotos."
+    trend = "menos" if new < old else "mais"
+    return (
+        f"Nos ensaios mais recentes você tem corrigido {trend} fotos: {new} em cada 100, "
+        f"contra {old} nos primeiros."
+    )
+
+
+def learning_status(db_path):
+    """The read-only screen: never creates or changes the database."""
+    found = {"ensaios": 0, "usando": False, "antes": None, "agora": None}
+    db_file = Path(db_path).absolute()
+    if db_file.is_file():
+        with closing(sqlite3.connect(f"{db_file.as_uri()}?mode=ro", uri=True)) as conn:
+            if conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION:
+                found = learnstore.summary(conn)
+    return {
+        "ensaios": found["ensaios"],
+        "usando": found["usando"],
+        "texto": learning_text(found["ensaios"], found["usando"]),
+        "correcoes": learning_corrections_text(found["antes"], found["agora"]),
+    }
+
+
+# F09-END
 
 
 def _parse_line(raw):
@@ -266,6 +330,7 @@ class ExportManager:
         self.disk_usage = disk_usage
         self.join_seconds = join_seconds
         self.diagnostics = {}  # session id -> exception type name only (for the diagnostic pack)
+        self.finished = None  # F09: called when a recording ends
         self._lock = threading.Lock()
         self._runs = {}
         self._closing = False
@@ -442,6 +507,9 @@ class ExportManager:
         except Exception as exc:  # noqa: BLE001 - never expose paths or tracebacks
             run.message = EXPORT_GENERIC_ERROR
             self.diagnostics[rev.session_id] = type(exc).__name__
+        finally:
+            if self.finished is not None:  # F09
+                self.finished()
 
     def start(self, rev, opts):
         self._check(rev, opts)
@@ -903,6 +971,8 @@ class OpenJobManager:
                 job.progress(stage, done, total, name)
 
         try:
+            # F09: learn from what is already there before editing; never more than this
+            self.server.learner.wait(LEARNING_WAIT_SECONDS, cancel=job.cancel)
             created = session.create_session(
                 self.server.db_path,
                 src_path,
@@ -1055,9 +1125,27 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         self.restores = archive.RestoreManager(  # F34: never the open one by itself
             self.create_hidden_session, cache_dir=self.cache_dir, publish=self.publish_restored
         )
+        # F09-BEGIN: learning in the background; a finished recording asks for it
+        self.learner = learner.Learner(self.db_path, detector=self.detector)
+        self.exports.finished = self._learn
+        record = options.get("export_fn") or export.run_export_multi
+
+        def record_then_learn(*args, **kwargs):
+            try:
+                return record(*args, **kwargs)
+            finally:
+                self._learn()
+
+        options["export_fn"] = record_then_learn
+        # F09-END
         self.queue = fila.QueueRunner(fila.QueueStore(self.db_path), self.get_session, **options)
         with suppress(Exception):  # a damaged queue never keeps the program from opening
             self.queue.recover()
+        if self.db_path.is_file():  # F09
+            self._learn()
+
+    def _learn(self):  # F09
+        self.learner.request()
 
     @property
     def base_url(self):
@@ -1141,7 +1229,9 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
     # F34-BEGIN: a restored session enters the server only once it is whole
     def create_hidden_session(self, source_dir, **scope):
         src_path = self.check_source(source_dir)
-        return session.create_session(self.db_path, src_path, detector=self.detector, **scope)
+        return session.create_session(  # F09: the copy of the adjustments rules
+            self.db_path, src_path, detector=self.detector, learn=False, **scope
+        )
 
     def publish_restored(self, rev):
         if not self.register_session(rev, current=False):  # the program is closing
@@ -1151,6 +1241,7 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
 
     def open_new_session(self, source_dir, *, members=None, mode="pasta"):
         src_path = self.check_source(source_dir)
+        self.learner.wait(LEARNING_WAIT_SECONDS)  # F09
         created = session.create_session(
             self.db_path, src_path, detector=self.detector, members=members, mode=mode
         )
@@ -1182,6 +1273,7 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         return None
 
     def server_close(self):
+        self.learner.cancel()  # F09: first, so that nothing waits for it
         self.open_jobs.shutdown()  # SERVIDOR-RAPIDO: stop an opening before anything else
         self.stacks.shutdown()  # stop the look-alike search before any session is closed
         # F31-BEGIN
@@ -1189,6 +1281,7 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         # F31-END
         self.relinks.shutdown()
         self.restores.shutdown()
+        self.learner.shutdown()  # F09: never waits for the work
         busy = self.queue.shutdown(self.queue_timeout)
         busy = busy | self.exports.shutdown()
         with self._lock:
@@ -1407,6 +1500,13 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, self.server.queue.snapshot())
                 return
 
+            if path == "/api/learning":  # F09
+                self._send_json(200, learning_status(self.server.db_path))
+                return
+
+            if self._handle_learning("GET", path, {}):  # F09
+                return
+
             if path == "/api/presenca":  # PRESENCA: the page is still open
                 self.server.last_page_seen = time.monotonic()
                 self._send_json(200, {})
@@ -1614,6 +1714,9 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             if regroup.serve(self, "POST", path, payload):
                 return
             # F31-END
+
+            if self._handle_learning("POST", path, payload):  # F09
+                return
 
             if self._handle_l05("POST", path, {}, payload):
                 return
@@ -2210,6 +2313,46 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             if not self._save_failure(path, failure):  # F33
                 self._send_json(400, {"erro": "Não foi possível concluir a operação solicitada."})
         return True
+
+    # F09-BEGIN: photo seen, and the offer of the open session
+    def _handle_learning(self, method, path, payload):
+        """Serve the F09 session routes; returns False when `path` is not one of them."""
+        m_route = LEARNING_ROUTE.fullmatch(path)
+        if not m_route:
+            return False
+        sid, photo, action = m_route.groups()
+        gets = photo is None and action is None
+        if (method == "GET") != gets:
+            return False
+        try:
+            try:
+                rev = self.server.get_session(sid)
+            except HANDLED_API_ERRORS as failure:
+                if not self._save_failure(path, failure):
+                    self._send_json(404, {"erro": "Ensaio não encontrado."})
+                return True
+            if gets:
+                self._send_json(200, rev.adaptation_status())
+            elif photo is not None:
+                rev.mark_seen(photo, payload.get("revision"))
+                self._send_json(200, {"ok": True})
+            elif action == "/preview":
+                self._send_json(200, rev.adaptation_preview())
+            else:
+                self._send_json(200, rev.adaptation_apply(payload.get("plano")))
+        except session.RevisionConflict:
+            text = LEARNING_STALE_TEXT if photo is None else "A foto mudou. Recarregue a página."
+            self._send_json(409, {"erro": text})
+        except session.PhotoNotFound as missing:
+            self._send_json(404, {"erro": str(missing)})
+        except session.ReviewRefused as refused:  # plain sentences written for the screen
+            self._send_json(400, {"erro": str(refused)})
+        except (ValueError, *UNEXPECTED, OSError, sqlite3.Error) as failure:
+            if not self._save_failure(path, failure):
+                self._send_json(400, {"erro": "Não foi possível concluir a operação solicitada."})
+        return True
+
+    # F09-END
 
     # DETALHE-BEGIN: a piece of the photo at 100%, never under the server lock
     def _handle_crop(self, session_id, source_id, payload):

@@ -13,7 +13,8 @@ import unicodedata
 from collections import OrderedDict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -1709,17 +1710,210 @@ class ReviewSession:
     def mark_seen(self, source_id, revision_id):
         """She opened this photo and saw `revision_id` on it. Not a decision: nothing to undo,
         and "Salvo" does not change."""
-        with self._lock, self._conn:
-            row = self._conn.execute(
-                "SELECT current_revision_id FROM sources "
-                "WHERE session_id = ? AND id = ? AND readable = 1",
-                (self.session_id, source_id),
-            ).fetchone()
-            if row is None:
-                raise PhotoNotFound(PHOTO_NOT_FOUND_TEXT)
-            if type(revision_id) is not int or revision_id != row[0]:
-                raise RevisionConflict(SEEN_OLD_TEXT)
-            learnstore.mark_seen(self._conn, self.session_id, source_id, revision_id)
+        with self._lock:
+            before = self._write_mark()
+            with self._conn:
+                row = self._conn.execute(
+                    "SELECT current_revision_id FROM sources "
+                    "WHERE session_id = ? AND id = ? AND readable = 1",
+                    (self.session_id, source_id),
+                ).fetchone()
+                if row is None:
+                    raise PhotoNotFound(PHOTO_NOT_FOUND_TEXT)
+                if type(revision_id) is not int or revision_id != row[0]:
+                    raise RevisionConflict(SEEN_OLD_TEXT)
+                learnstore.mark_seen(self._conn, self.session_id, source_id, revision_id)
+            kept = self.__dict__.get("_kept_state")
+            if kept is not None and kept[0] == before:  # nothing the screen shows changed
+                self._kept_state = (self._write_mark(), kept[1])
+
+    # ---------------------------------------- the layer of the open session: offered, never alone
+
+    def _adaptation(self):
+        """(her decisions here, [(photo row, total change, shown change)] that would change).
+
+        Database only. A photo can change while it still has the program's own edit and she
+        neither opened, adjusted, copied onto, modelled, left out nor marked it.
+        """
+        engine = learning.engine_id()
+        records = learnstore.load_records(self._conn, engine, self.session_id)
+        baseline = learnstore.baseline_for(self._conn, self.session_id)
+        records = [
+            replace(r, applied=baseline.get(r.source)) if r.origin in learning.ACTED else r
+            for r in records
+        ]
+        decided = sum(1 for r in records if r.origin in learning.ACTED)
+        found = self._conn.execute(
+            "SELECT source_id, sha256, measures_json FROM learning_bases "
+            "WHERE session_id = ? AND engine = ?",
+            (self.session_id, engine),
+        ).fetchall()
+        bases = {r["source_id"]: r for r in found}
+        seen = {
+            r[0]
+            for r in self._conn.execute(
+                "SELECT source_id FROM photo_views WHERE session_id = ?", (self.session_id,)
+            )
+        }
+        rows = [
+            row
+            for row in self._redo_rows()
+            if self._redo_untouched(row)
+            and row["id"] not in seen
+            and row["id"] in bases
+            and bases[row["id"]]["sha256"] == row["sha256"]
+            and not json.loads(row["controls_json"]).get("bw")
+        ]
+        if not rows:
+            return decided, []
+        totals = learning.session_adaptation(
+            records,
+            [json.loads(bases[row["id"]]["measures_json"]) for row in rows],
+            [row["camera"] for row in rows],
+            [baseline.get(row["id"]) for row in rows],
+        )
+        if totals is None:
+            return decided, []
+        applied = learnstore.applied_for(self._conn, self.session_id)
+        targets = []
+        for row, total in zip(rows, totals, strict=True):
+            shown = applied.get(row["current_revision_id"]) or {}
+            moved = total - [shown.get(key, 0.0) for key in learning.CONTROLS]
+            if (abs(moved) >= learning.TINY).any():
+                targets.append((row, total))
+        return decided, targets
+
+    def adaptation_status(self):
+        """Whether there is something to offer; no photo is read."""
+        with self._lock:
+            decided, targets = self._adaptation()
+        text = ""
+        if targets:
+            count = len(targets)
+            photos = (
+                "foto que você ainda não abriu" if count == 1 else "fotos que você ainda não abriu"
+            )
+            text = (
+                f"Pelas suas {_count_pt(decided)} correções neste ensaio, o programa pode "
+                f"ajustar {_count_pt(count)} {photos}."
+            )
+        return {"disponivel": bool(targets), "correcoes": decided, "texto": text}
+
+    def _offer_fingerprint(self):
+        tables = ("photo_views", "alert_dismissals")
+        state = [
+            [
+                tuple(r)
+                for r in self._conn.execute(
+                    f"SELECT * FROM {table} WHERE session_id = ? ORDER BY 1, 2", (self.session_id,)
+                )
+            ]
+            for table in tables
+        ]
+        return self._all_fingerprint() + repr(state)
+
+    def adaptation_preview(self):
+        """What applying the offer would do; nothing is written."""
+        with self._lock:
+            self._require_origin()
+            source_root = Path(self._session_row()["source_dir"])
+            fingerprint = self._offer_fingerprint()
+            _, targets = self._adaptation()
+            bases = dict(
+                self._conn.execute(
+                    "SELECT source_id, base_json FROM learning_bases WHERE session_id = ?",
+                    (self.session_id,),
+                ).fetchall()
+            )
+
+        def one(target):  # None when the photo cannot be read as it was
+            row, total = target
+            try:
+                if inventory.digest(source_root / row["rel_path"]) != row["sha256"]:
+                    return None
+                thumb = self._thumb_for(source_root, row)
+            except Exception:  # noqa: BLE001 - an unreadable photo is left as it is
+                return None
+            current = tone.normalize_controls(json.loads(row["controls_json"]))
+            pure = {**current, **json.loads(bases[row["id"]])}  # the six of the pure automatic
+            if pure["exposure_ev"] != current["exposure_ev"] and row["iso"]:
+                pure["denoise"], pure["sharpen"] = tone.noise(row["iso"], pure["exposure_ev"])
+            controls, added = _with_change(thumb, pure, total, row["iso"])
+            before, after = learning.controls6(current), learning.controls6(controls)
+            if all(abs(after[k] - before[k]) < 0.02 for k in learning.CONTROLS):
+                return None
+            return row, controls, added
+
+        plan = [item for item in _parallel(one, targets) if item is not None]
+        with self._lock:
+            if fingerprint != self._offer_fingerprint():
+                raise RevisionConflict
+            token = self._keep_plan(
+                {"signature": LEARN_PLAN, "fingerprint": fingerprint, "targets": plan}
+            )
+        examples, later, groups_shown = [], [], set()
+        for row, controls, _ in plan:
+            entry = {"id": row["id"], "controls": controls}
+            (later if row["group_id"] in groups_shown else examples).append(entry)
+            groups_shown.add(row["group_id"])
+        if not plan:
+            text = "Nenhuma foto precisa mudar."
+        elif len(plan) == 1:
+            text = "1 foto que você ainda não abriu vai mudar."
+        else:
+            text = f"{_count_pt(len(plan))} fotos que você ainda não abriu vão mudar."
+        return {
+            "plano": token,
+            "fotos": len(plan),
+            "texto": text,
+            "exemplos": (examples + later)[:LEARN_OFFER_EXAMPLES],
+        }
+
+    def adaptation_apply(self, token):
+        """Write the previewed change in one undo step; refused if anything changed since."""
+        if not isinstance(token, str):
+            raise ReviewRefused(BAD_REQUEST_TEXT)
+        with self._lock:
+            found = self.__dict__.get("_plans", {}).get(token)
+            plan = self._take_plan(token, LEARN_PLAN)
+            if plan is None or plan["fingerprint"] != self._offer_fingerprint():
+                raise RevisionConflict
+            targets = plan["targets"]
+            if targets:
+                sess = self._session_row()
+                profile = learnstore.active_profile(self._conn, learning.engine_id())
+                snapshot = self._capture_snapshot()
+                try:
+                    with self._conn:
+                        self._push_undo("adaptation", snapshot)
+                        for row, controls, added in targets:
+                            rev_id = self._insert_revision(row["id"], controls, REDO_AUTHOR)
+                            learnstore.record_applied(
+                                self._conn,
+                                rev_id,
+                                row["id"],
+                                self.session_id,
+                                added,
+                                None if profile is None else profile[0],
+                                "ensaio",
+                            )
+                            self._conn.execute(
+                                "UPDATE sources SET current_revision_id = ? WHERE id = ?",
+                                (rev_id, row["id"]),
+                            )
+                        for group_id in {row["group_id"] for row, _, _ in targets}:
+                            self._refresh_group_sample(group_id, int(sess["sample_seed"]))
+                except sqlite3.Error:  # nothing was written: the same plan can be tried again
+                    self.__dict__["_plans"][token] = found
+                    raise
+            count = len(targets)
+            if not count:
+                text = "Nenhuma foto precisou mudar."
+            elif count == 1:
+                text = "1 foto ajustada. Use Desfazer para voltar."
+            else:
+                text = f"{_count_pt(count)} fotos ajustadas. Use Desfazer para voltar."
+            return {"mudadas": count, "texto": text, "state": self.get_state()}
 
     # F09-END
 
@@ -2472,7 +2666,8 @@ class ReviewSession:
         )
         return self._conn.execute(
             "SELECT s.id, s.rel_path, s.kind, s.group_id, s.is_exception, "
-            "s.sha256, s.capture, s.current_revision_id, r.controls_json, r.author, "
+            "s.sha256, s.capture, s.camera, s.iso, s.current_revision_id, r.controls_json, "
+            "r.author, "
             "(SELECT COUNT(*) FROM approvals a WHERE a.source_id = s.id) AS approved, "
             "(SELECT COUNT(*) FROM preset_applications p WHERE p.source_id = s.id) AS modeled, "
             f"{dismissed} AS dismissed "
@@ -2515,7 +2710,8 @@ class ReviewSession:
         return text
 
     def _redo_plan(self, source_root, rows):
-        """Read, measure and propose WITHOUT the session lock: (plan, photos not read, bases).
+        """Read, measure and propose WITHOUT the session lock: (plan, photos not read, bases,
+        profile version).
 
         The whole group is measured so neighbours stay even and the frames the grouper set
         apart at creation are set apart again. A file whose content is no longer the one the
@@ -2561,14 +2757,34 @@ class ReviewSession:
             )
             untouched.extend(row for row in read if self._redo_untouched(row))
 
+        read_groups = [  # F09: only the groups that were proposed
+            [row["id"] for row in members if row["id"] in proposals]
+            for members in by_group.values()
+        ]
+        version, learned = _learned_edits(
+            self.db_path,
+            read_groups,
+            {
+                row["id"]: (
+                    entries[row["id"]][0],
+                    measured_by[row["id"]],
+                    tone.normalize_controls(proposals[row["id"]]["controls"]),
+                    row["camera"],
+                )
+                for row in wanted
+                if row["id"] in proposals
+            },
+        )
+
         def proposed(row):
             proposal = proposals[row["id"]]
-            controls = tone.normalize_controls(proposal["controls"])
+            pure = tone.normalize_controls(proposal["controls"])
+            controls, added = learned.get(row["id"], (pure, None))
             if controls == tone.normalize_controls(json.loads(row["controls_json"])):
                 return None
             found = {"detector_status": "not_evaluated"}
             names = []
-            return (row, controls, names, found["detector_status"])
+            return (row, controls, names, found["detector_status"], added)
 
         plan = [item for item in _parallel(proposed, untouched) if item is not None]
         bases = {  # F09: every photo measured, with the pure proposal it gets today
@@ -2580,7 +2796,7 @@ class ReviewSession:
             for row in wanted
             if row["id"] in proposals
         }
-        return plan, unread, bases
+        return plan, unread, bases, version
 
     def redo_automatic(self):
         """Recompute the first automatic edit on the photos nobody touched; one undo step.
@@ -2597,7 +2813,7 @@ class ReviewSession:
             if not source_root.is_dir():
                 raise ValueError(ORIGIN_MISSING_TEXT)
             rows = self._redo_rows()
-        plan, unread, bases = self._redo_plan(source_root, rows)
+        plan, unread, bases, version = self._redo_plan(source_root, rows)
         engine = learning.engine_id()  # F09
         with self._lock:
             current = {row["id"]: row for row in self._redo_rows()}
@@ -2622,8 +2838,18 @@ class ReviewSession:
                 snapshot = self._capture_snapshot()
                 with self._conn:
                     self._push_undo("redo_automatic", snapshot)
-                    for row, controls, names, detector_status in fresh:
+                    for row, controls, names, detector_status, added in fresh:
                         rev_id = self._insert_revision(row["id"], controls, REDO_AUTHOR)
+                        if added:  # F09
+                            learnstore.record_applied(
+                                self._conn,
+                                rev_id,
+                                row["id"],
+                                self.session_id,
+                                added,
+                                version,
+                                "perfil",
+                            )
                         self._conn.execute(
                             "UPDATE sources SET current_revision_id = ?, alerts_json = ?, "
                             "detector_status = ? WHERE id = ?",
@@ -6237,6 +6463,73 @@ def _isolated_frames(rows, entries):
     return list(odd)
 
 
+# F09-BEGIN: the learned style on top of the automatic edit
+LEARN_OFFER_EXAMPLES = 4
+LEARN_PLAN = "adaptacao"
+
+
+def _learned_model(db_path):
+    """(version, Model) in use, or None. A short read that never creates or upgrades a file."""
+    db_file = Path(db_path).absolute()
+    if not db_file.is_file():
+        return None
+    with closing(sqlite3.connect(f"{db_file.as_uri()}?mode=ro", uri=True)) as conn:
+        if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+            return None
+        return learnstore.active_profile(conn, learning.engine_id())
+
+
+def _with_change(thumb, pure, delta, iso):
+    """(controls, what was really added) of one change over the pure automatic controls."""
+    controls, added = learning.personalize(thumb, pure, delta, iso)
+    wanted = dict(zip(learning.CONTROLS, delta, strict=True))
+    if any(abs(added[key] - wanted[key]) > 1e-3 for key in learning.CONTROLS):
+        # only a proposal already at the highlight limit is judged differently: ask only then
+        review = tone.fit(thumb, {"controls": pure, "review": []}, iso)["review"]
+        if tone.REVIEW_FIT_LIMIT in review:
+            controls, added = learning.personalize(thumb, pure, delta, iso, review)
+    return tone.normalize_controls(controls), added
+
+
+def _learned_edits(db_path, groups_keys, entries):
+    """(profile version, {key: (controls, added)}) for the photos the profile changes.
+
+    `entries` maps a key to (thumbnail, measurements, pure controls, camera). Any failure
+    means the pure automatic: learning never keeps a session from opening.
+    """
+    try:
+        found = _learned_model(db_path)
+        keys = [key for members in groups_keys for key in members if key in entries]
+        if found is None or not keys:
+            return None, {}
+        version, model = found
+        measures = [learning.clean_measures(entries[k][1]) for k in keys]
+        deltas = model.predict(measures, [entries[k][3] or "" for k in keys])
+        row_of = {key: row for row, key in enumerate(keys)}
+        lit = [bool(m.get("subject") or m.get("lit50")) for m in measures]
+        for members in groups_keys:
+            rows = [row_of[k] for k in members if k in row_of and lit[row_of[k]]]
+            if rows:
+                deltas[rows] = learning.coherent(deltas[rows])
+
+        def one(key):
+            thumb, measured, pure, _ = entries[key]
+            return _with_change(thumb, pure, deltas[row_of[key]], measured.get("iso"))
+
+        changed = [k for k in keys if deltas[row_of[k]].any()]
+        return version, {
+            key: (controls, added)
+            for key, (controls, added) in zip(changed, _parallel(one, changed), strict=True)
+            if any(added.values())
+        }
+    except Exception as exc:  # noqa: BLE001 - the pure automatic is always good enough
+        applog.log_event("aprendizado_falhou", erro=type(exc).__name__)
+        return None, {}
+
+
+# F09-END
+
+
 def create_session(
     db_path,
     source_dir,
@@ -6249,11 +6542,14 @@ def create_session(
     progress=None,
     cancel=None,
     incomplete=False,
+    learn=True,
 ):
     """C2 (ABERTURA): `progress(etapa, feitas, total, nome)`; `cancel` stops with OpenCancelled.
 
     Every file used is read once; thumbnails, measures, groups, proposals and alerts are all
     computed before the database is touched, and the writing transaction only inserts.
+    With `learn` (F09) the learned change goes on top of the automatic edit; the base kept
+    stays the pure one.
     """
     # ABERTURA-BEGIN
     validate_outside_source(db_path, source_dir)
@@ -6289,6 +6585,18 @@ def create_session(
     measured_by = {}  # F09: what each proposal was made from
     edited = _edit_all(gdoc, thumbs, active_detector, report, cancel, measured_by)
     engine = learning.engine_id()  # F09
+    version, learned = None, {}
+    if learn:
+        feats = gdoc["features"]
+        version, learned = _learned_edits(
+            db_path,
+            [[m for m in grp["members"] if m in edited] for grp in gdoc["groups"]],
+            {
+                name: (thumbs[name], measured_by[name], edited[name][0], known[name].get("camera"))
+                for name in edited
+                if name in feats and name in known
+            },
+        )
     opening.stop_if(cancel)
 
     conn = _open_db(db_path)
@@ -6382,7 +6690,13 @@ def create_session(
                             detector_status,
                         ),
                     )
+                    pure_controls = norm_controls  # F09
+                    norm_controls, added = learned.get(rel_path, (pure_controls, None))
                     rev_id = rev_session._insert_revision(item["id"], norm_controls, "automática")
+                    if added:
+                        learnstore.record_applied(
+                            conn, rev_id, item["id"], session_id, added, version, "perfil"
+                        )
                     conn.execute(
                         "UPDATE sources SET current_revision_id = ? WHERE id = ?",
                         (rev_id, item["id"]),
@@ -6394,7 +6708,7 @@ def create_session(
                         item["sha256"],
                         engine,
                         learning.clean_measures(measured_by[rel_path]),
-                        learning.controls6(norm_controls),
+                        learning.controls6(pure_controls),
                     )
 
                 rev_session._refresh_group_sample(gid, int(sample_seed))
