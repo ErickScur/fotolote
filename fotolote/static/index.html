@@ -359,6 +359,13 @@
           </div>
           <span id="ov-count" class="filmstrip-count" role="status" aria-live="polite"></span>
         </div>
+        <!-- F09-OFFER-BEGIN -->
+        <div id="ov-offer" class="ov-offer hidden">
+          <p id="ov-offer-text" role="status" aria-live="polite"></p>
+          <button type="button" id="btn-learn-view" class="btn btn-secondary" aria-haspopup="dialog">Ver como fica</button>
+          <button type="button" id="btn-learn-later" class="btn btn-quiet">Agora não</button>
+        </div>
+        <!-- F09-OFFER-END -->
         <div id="ov-error" class="ov-error hidden" role="alert">
           <span id="ov-error-text"></span>
           <button type="button" id="btn-ov-retry" class="btn btn-secondary">Tentar de novo</button>
@@ -1197,6 +1204,13 @@
     <div class="modal-card f34-card">
       <h2 id="settings-title">Configurações</h2>
       <div class="f34-body">
+        <!-- F09-SETTINGS-BEGIN -->
+        <section class="f34-block" aria-labelledby="settings-learning-title">
+          <h3 id="settings-learning-title">O que o programa aprendeu</h3>
+          <p id="learn-text" class="f34-strong" role="status" aria-live="polite"></p>
+          <p id="learn-fixes" class="helper-text"></p>
+        </section>
+        <!-- F09-SETTINGS-END -->
         <section class="f34-block" aria-labelledby="settings-storage-title">
           <h3 id="settings-storage-title">Armazenamento</h3>
           <p class="helper-text">Se faltar espaço, libere o que as prévias ocupam. Elas serão refeitas. Fotos, ajustes e entregas ficam onde estão.</p>
@@ -1233,6 +1247,23 @@
     </div>
   </div>
   <!-- F34-SETTINGS-END -->
+
+  <!-- F09-WINDOW-BEGIN -->
+  <div id="learn-window" class="modal-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="learn-title">
+    <div class="modal-card f34-card learn-card">
+      <h2 id="learn-title">Como as fotos vão ficar</h2>
+      <div class="f34-body">
+        <p id="learn-window-text" role="status" aria-live="polite"></p>
+        <div id="learn-examples" class="learn-examples"></div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="btn-learn-cancel" class="btn btn-secondary btn-large">Cancelar</button>
+        <button type="button" id="btn-learn-apply" class="btn btn-primary btn-large" disabled>Refazer essas fotos</button>
+      </div>
+    </div>
+  </div>
+  <!-- F09-WINDOW-END -->
 
   <!-- F34-COPY-BEGIN -->
   <div id="copy-window" class="modal-backdrop hidden" role="dialog" aria-modal="true"

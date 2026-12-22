@@ -240,6 +240,235 @@
   byId("btn-banner-close").addEventListener("click", function () { showBanner(""); });
   /* VIEWER-ZOOM-END */
 
+  /* F09-BEGIN: what the program learned from her (read only), the photo she saw on the bench
+     and the offer to redo the photos she did not touch. Nothing is applied without her click. */
+  const SEEN_MS = 1500;
+  const LEARN_MAX_EXAMPLES = 4;
+  const LEARN_FAILED = "O programa não conseguiu consultar isso agora. Suas fotos e ajustes não mudam.";
+  const seenUi = { key: null, timer: null, sent: new Set() };
+  const learnUi = {
+    offer: null, asking: null, later: new Map(), away: false,
+    seq: 0, settingsSeq: 0, plan: null, busy: false, urls: [],
+  };
+
+  /* The photo she is looking at on the bench, with its picture on the screen. */
+  function seenNow() {
+    if (!state.sessionId || state.currentStep !== 2 || ovGridActive()) return null;
+    if (document.visibilityState === "hidden") return null;
+    const photo = currentPhoto();
+    if (!photo || !photo.readable || !photo.recipe_revision_id) return null;
+    if (slotPhoto.after !== photo.id) return null;
+    return {
+      sid: state.sessionId, photoId: photo.id, revision: photo.recipe_revision_id,
+      key: state.sessionId + "|" + photo.id + "|" + photo.recipe_revision_id,
+    };
+  }
+
+  /* Called whenever the bench may have changed: the same photo keeps its clock. */
+  function seenWatch() {
+    const now = seenNow();
+    const key = now && !seenUi.sent.has(now.key) ? now.key : null;
+    if (key === seenUi.key) return;
+    if (seenUi.timer) clearTimeout(seenUi.timer);
+    seenUi.key = key;
+    seenUi.timer = key ? setTimeout(seenSend, SEEN_MS) : null;
+  }
+
+  /* Sent apart from requestServer: it is not a save, and a failure is nobody's business. */
+  function seenSend() {
+    const key = seenUi.key;
+    seenUi.key = null;
+    seenUi.timer = null;
+    const now = seenNow();
+    if (!now || now.key !== key) return;
+    if (f34.win || !byId("group-modal").classList.contains("hidden")) return;  /* covered */
+    seenUi.sent.add(key);
+    fetch("/api/sessions/" + encodeURIComponent(now.sid) + "/photos/"
+      + encodeURIComponent(now.photoId) + "/seen", {
+      method: "POST",
+      headers: { "X-Fotolote-Token": authKey, "Content-Type": "application/json" },
+      body: JSON.stringify({ revision: now.revision }),
+    }).catch(function () { /* silent */ });
+  }
+
+  window.addEventListener("visibilitychange", seenWatch);
+
+  async function learnSettingsLoad() {
+    const seq = ++learnUi.settingsSeq;
+    byId("learn-text").textContent = "Consultando…";
+    byId("learn-fixes").textContent = "";
+    let text = LEARN_FAILED;
+    let fixes = "";
+    try {
+      const out = await requestServer("/api/learning", "GET");
+      if (out && out.texto) {
+        text = out.texto;
+        fixes = out.correcoes || "";
+      }
+    } catch (_e) {
+      /* the plain sentence stays */
+    }
+    if (seq !== learnUi.settingsSeq) return;
+    byId("learn-text").textContent = text;
+    byId("learn-fixes").textContent = fixes;
+  }
+
+  function offerRender() {
+    const offer = learnUi.offer;
+    const later = learnUi.later.get(state.sessionId);
+    const show = Boolean(offer && offer.disponivel
+      && (later === undefined || Number(offer.correcoes) > later));
+    const box = byId("ov-offer");
+    const changed = box.classList.contains("hidden") === show;
+    box.classList.toggle("hidden", !show);
+    saveSetText(byId("ov-offer-text"), show ? String(offer.texto || "") : "");
+    if (changed && ovGridActive()) drawGrid();  /* the grid has another height now */
+  }
+
+  /* One question at a time. With a save on its way, the end of that save asks. */
+  async function offerAsk() {
+    const sid = state.sessionId;
+    if (!sid || auto.pending || learnUi.asking === sid) return;
+    learnUi.asking = sid;
+    let offer = null;
+    try {
+      offer = await requestServer(ovBase() + "/learning/offer", "GET");
+    } catch (_e) {
+      /* no notice; the next adjustment asks again */
+    }
+    if (learnUi.asking === sid) learnUi.asking = null;
+    if (sid !== state.sessionId || !offer) return;
+    learnUi.offer = offer;
+    offerRender();
+  }
+
+  /* Step 2 shows the grid or one photo: coming back to the grid asks again. */
+  function offerViewShown(grid) {
+    const back = grid && learnUi.away;
+    learnUi.away = !grid;
+    if (back) offerAsk();
+  }
+
+  function offerReset() {
+    learnUi.offer = null;
+    learnUi.away = false;
+    offerRender();
+  }
+
+  function offerDrop() {
+    learnUi.offer = null;
+    offerRender();
+  }
+
+  function learnWindowClosed() {
+    ++learnUi.seq;
+    learnUi.plan = null;
+    learnUi.urls.forEach(function (url) { URL.revokeObjectURL(url); });
+    learnUi.urls = [];
+    byId("learn-examples").replaceChildren();
+  }
+
+  function learnFigure(blob, words) {
+    const figure = document.createElement("figure");
+    const image = document.createElement("img");
+    const url = URL.createObjectURL(blob);
+    learnUi.urls.push(url);
+    image.src = url;
+    image.alt = words;
+    const caption = document.createElement("figcaption");
+    caption.textContent = words;
+    figure.append(image, caption);
+    return figure;
+  }
+
+  async function offerPreview() {
+    const sid = state.sessionId;
+    if (!sid || f34.win || learnUi.busy) return;
+    learnWindowClosed();
+    const seq = learnUi.seq;
+    const stale = function () {
+      return seq !== learnUi.seq || sid !== state.sessionId;
+    };
+    byId("learn-window-text").textContent = "Preparando os exemplos…";
+    byId("btn-learn-apply").textContent = "Refazer essas fotos";
+    byId("btn-learn-apply").disabled = true;
+    f34Open("learn", "btn-learn-view");
+    try {
+      const out = await requestServer(ovBase() + "/learning/offer/preview", "POST", {});
+      if (stale()) return;
+      for (const example of (out.exemplos || []).slice(0, LEARN_MAX_EXAMPLES)) {
+        const photo = photosMap()[example.id];
+        if (!photo) continue;
+        const pair = await Promise.all([
+          previewBlob(photo, "before"),
+          requestDraftBlob(example.id, example.controls),
+        ]).catch(function () {
+          throw new Error(LOST_TEXT);  /* a failed fetch has no words of its own */
+        });
+        if (stale()) return;
+        if (!pair[0] || !pair[1] || pair[1] === DRAFT_REPLACED) continue;
+        const row = document.createElement("div");
+        row.className = "learn-pair";
+        row.append(learnFigure(pair[0], "Antes"), learnFigure(pair[1], "Depois"));
+        byId("learn-examples").appendChild(row);
+      }
+      const count = Number(out.fotos) || 0;
+      learnUi.plan = out.plano;
+      byId("learn-window-text").textContent = out.texto || "";
+      byId("btn-learn-apply").textContent = count === 1
+        ? "Refazer essa foto" : "Refazer essas " + formatCount(count) + " fotos";
+      byId("btn-learn-apply").disabled = !(count && out.plano);
+    } catch (err) {
+      if (stale()) return;
+      learnLeave();
+      offerDrop();
+      byId("ov-grid").focus();
+      showBanner(err.message);
+    }
+  }
+
+  function learnLeave() {
+    if (f34.win === "learn") f34Close();
+  }
+
+  async function offerApply() {
+    const sid = state.sessionId;
+    if (!sid || learnUi.busy || !learnUi.plan) return;
+    learnUi.busy = true;
+    byId("btn-learn-apply").disabled = true;
+    try {
+      const out = await requestServer(
+        ovBase() + "/learning/offer/apply", "POST", { plano: learnUi.plan }
+      );
+      if (sid !== state.sessionId) return;
+      learnLeave();
+      offerDrop();
+      if (out.state) ingestSessionState(out.state);
+      ovShowResult(out.texto || "Fotos refeitas.", !out.mudadas);
+      byId("ov-grid").focus();
+    } catch (err) {
+      if (sid !== state.sessionId) return;
+      learnLeave();
+      if (err.status === 409 || err.status === 400) {
+        offerDrop();
+        byId("ov-grid").focus();
+      }
+      showBanner(err.message);
+    } finally {
+      learnUi.busy = false;
+    }
+  }
+
+  byId("btn-learn-view").addEventListener("click", offerPreview);
+  byId("btn-learn-later").addEventListener("click", function () {
+    if (learnUi.offer) learnUi.later.set(state.sessionId, Number(learnUi.offer.correcoes) || 0);
+    offerRender();
+    byId("ov-grid").focus();
+  });
+  byId("btn-learn-cancel").addEventListener("click", learnLeave);
+  byId("btn-learn-apply").addEventListener("click", offerApply);
+  /* F09-END */
+
   /* F33-BEGIN: whether what she did is saved on this computer. Every request that changes the
      ensaio is followed here; "Salvo" is only said after the program answered. */
   const SAVE_PATH = new RegExp("^/api/sessions/[^/]+/(?:"
@@ -248,6 +477,7 @@
     + "relink/apply|groups/(?:merge|split|[^/]+/apply)|"
     + "regroup/apply|"  /* F31 */
     + "stacks/[^/]+/(?:choose|keep-all)|"
+    + "learning/offer/apply|"  /* F09 */
     + "presets(?:/(?:import|retirar)|/[^/]+/(?:duplicate|favorite|remove|apply|photo))?)$");
   const LOST_TEXT = "Não foi possível falar com o programa. Confira se ele continua aberto.";
   const saveUi = {
@@ -990,6 +1220,7 @@
     /* Photos marked in one step would stay marked, out of sight, in the list of another. */
     if (stepNum !== state.currentStep && sel.ids.size > 1) sel.ids = new Set();
     state.currentStep = stepNum;
+    if (stepNum !== 2) learnUi.away = true;  /* F09 */
     if (stepNum === 3) state.reviewFilter = "stacks";  /* F26: step 3 only holds similar photos */
     if (stepNum !== 3) leaveStacks();
     if (stepNum === 2) {
@@ -1140,6 +1371,7 @@
       }
       viewerBusy(false);
       applyTransformToImages();
+      seenWatch();  /* F09 */
       previewAheadNeighbours(photo);  /* TELA-RAPIDA */
     } catch (_err) {
       if (reqSeq !== viewerRequestSeq) return;
@@ -1368,6 +1600,7 @@
     renderAttention();
     saveRender();  /* F33 */
     placeWatch();  /* F33 */
+    seenWatch();  /* F09 */
     if (!hasSession || (state.currentStep !== 2 && state.currentStep !== 3)) {
       renderFilmstrip();
     }
@@ -2122,6 +2355,7 @@
     photosMemoDrop();  /* TELA-RAPIDA */
     if (res.summary) state.data.summary = res.summary;
     if (Array.isArray(res.groups)) state.data.groups = res.groups;
+    seenWatch();  /* F09: another revision of the photo on show */
     updateUndoButton();
     renderStep1And4();
     if (state.currentStep === 2 && !ovGridActive()) {
@@ -2226,6 +2460,7 @@
         if (!auto.pending && auto.failed.size && auto.phase === "saved") auto.phase = "failed";
         /* The program answered: what other photos still owe goes now, each one once. */
         if (saved && !again && epoch === auto.epoch) autosaveRetryAll();
+        if (saved && !auto.pending && epoch === auto.epoch) offerAsk();  /* F09 */
         renderAutosaveStatus();
       });
   }
@@ -3165,6 +3400,7 @@
     byId("btn-view-grid").setAttribute("aria-pressed", grid ? "true" : "false");
     byId("btn-view-photo").setAttribute("aria-pressed", grid ? "false" : "true");
     if (!grid) ov.shown = false;
+    offerViewShown(grid);  /* F09 */
     return grid;
   }
 
@@ -3338,6 +3574,7 @@
       sel.anchor = null;
       autosaveReset();
       ov.heirs = null;  /* F31 */
+      offerReset();  /* F09 */
     }
     regroupFollowFilter();  /* F31 */
     auto.touched = null;
@@ -5053,6 +5290,10 @@
         ["btn-restore-close"], ["btn-restore-cancel"], ["btn-restore-start"],
         ["btn-restore-again"], ["btn-restore-open"]],
     },
+    learn: {  /* F09 */
+      first: "btn-learn-cancel",
+      controls: [["btn-learn-cancel"], ["btn-learn-apply"]],
+    },
     regroup: {  /* F31 */
       first: "btn-regroup-compare",
       controls: [["chk-regroup-cameras"], ["regroup-list"], ["btn-regroup-keep"],
@@ -5092,6 +5333,7 @@
   function f34Close() {
     if (!f34.win) return;
     if (f34.win === "regroup") regroupClosed();  /* F31 */
+    if (f34.win === "learn") learnWindowClosed();  /* F09 */
     byId(f34.win + "-window").classList.add("hidden");
     f34.win = null;
     f34Behind(false);
@@ -5172,7 +5414,7 @@
     f34MenuClose(false);
     f34.findFromMenu = false;
     ++copyUi.seq;
-    if (f34.win === "copy" || f34.win === "regroup") f34Close();  /* F31: regroup too */
+    if (["copy", "regroup", "learn"].indexOf(f34.win) >= 0) f34Close();  /* F31, F09 */
     byId("archive-message").textContent = "";
     if (restoreUi.restored && restoreUi.restored === state.sessionId
       && restoreUi.opened !== state.sessionId) restoreClear();
@@ -5263,6 +5505,7 @@
     renderCacheConfirm();
     f34Open("settings", opener);
     loadCacheInfo();
+    learnSettingsLoad();  /* F09 */
   }
 
   /* Copy of the adjustments */

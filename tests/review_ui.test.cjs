@@ -278,7 +278,8 @@ function harness(opts = {}) {
     },
     setTimeout: (fn, ms) => {
       if (ms !== 1000 && ms !== 2000 && ms !== 1500 && ms !== 6000 && !(opts.place && ms === 1200)) return setTimeout(fn, ms);
-      const timer = { fn, fake: true, banner: ms === 6000 };
+      /* F09: the clock of the photo seen is not a poll: pendingTimers() leaves it out. */
+      const timer = { fn, fake: true, banner: ms === 6000 || fn.name === "seenSend" };
       timers.push(timer);
       return timer;
     },
@@ -11864,3 +11865,321 @@ test("F37: the crop frame stays clear of a hint that wraps in narrow windows", a
   assert.ok((await bottomGap(36)) >= 44, "the frame runs under a two-line hint");
 });
 // F37-END
+
+// F09-BEGIN: what the program learned, the photo she saw and the offer to redo the others
+const HIDDEN09 = (h, id) => h.el(id).classList.contains("hidden");
+const OFFER09 = { disponivel: true, correcoes: 4, texto: "Posso refazer as outras fotos." };
+const PLAN09 = {
+  plano: "plano-1", fotos: 3, texto: "3 fotos vão mudar.",
+  exemplos: [{ id: "p1", controls: { exposure_ev: 0.2 } },
+    { id: "p2", controls: { exposure_ev: 0.3 } }],
+};
+/* Routes of F09 only; every other path keeps the answer of the plain harness. */
+function learn09(over = {}) {
+  const srv = {
+    log: [],
+    learning: { ensaios: 3, usando: true, texto: "Aprendi com 3 ensaios.", correcoes: "Menos correções." },
+    offer: { ...OFFER09 },
+    preview: { status: 200, body: PLAN09 },
+    apply: null,
+    seen: { status: 200, body: { ok: true } },
+    hold: {},
+    ...over,
+  };
+  const h = harness();
+  h.extra(async (path, method, body) => {
+    const kind = path === "/api/learning" ? "learning"
+      : /\/photos\/[^/]+\/seen$/.test(path) ? "seen"
+      : /\/learning\/offer$/.test(path) ? "offer"
+      : /\/learning\/offer\/preview$/.test(path) ? "preview"
+      : /\/learning\/offer\/apply$/.test(path) ? "apply" : null;
+    if (!kind) return null;
+    srv.log.push({ kind, path, method, body });
+    if (srv.hold[kind]) await srv.hold[kind].promise;
+    if (kind === "seen") return srv.seen;
+    if (kind === "preview") return srv.preview;
+    if (kind === "apply")
+      return srv.apply || { status: 200, body: { mudadas: 3, texto: "3 fotos refeitas.", state: { ...h.data, summary: { can_undo: true } } } };
+    return { status: 200, body: srv[kind] };
+  });
+  srv.h = h;
+  srv.of = (kind) => srv.log.filter((c) => c.kind === kind);
+  return srv;
+}
+async function bench09(over) {
+  const srv = learn09(over);
+  await settle();
+  await goBench(srv.h);
+  return srv;
+}
+/* Back to the grid: the moment she is offered to redo the others. */
+async function offered09(over) {
+  const srv = await bench09(over);
+  await srv.h.el("btn-view-grid").emit("click");
+  await settle();
+  return srv;
+}
+
+test("F09 settings: says what was learned, read only, asked at each opening", async () => {
+  const srv = learn09();
+  const h = srv.h;
+  await settle();
+  await h.el("btn-settings").emit("click");
+  await settle();
+  assert.equal(h.el("learn-text").textContent, "Aprendi com 3 ensaios.");
+  assert.equal(h.el("learn-fixes").textContent, "Menos correções.");
+  await h.el("btn-settings-close").emit("click");
+  srv.learning = { ensaios: 4, usando: true, texto: "Aprendi com 4 ensaios.", correcoes: "" };
+  await h.el("btn-settings").emit("click");
+  await settle();
+  assert.equal(h.el("learn-text").textContent, "Aprendi com 4 ensaios.");
+  assert.equal(h.el("learn-fixes").textContent, "");
+  assert.equal(srv.of("learning").length, 2);
+  const page = PAGE37();
+  const block = page.slice(page.indexOf("<!-- F09-SETTINGS-BEGIN"), page.indexOf("<!-- F09-SETTINGS-END"));
+  assert.match(block, /O que o programa aprendeu/);
+  assert.doesNotMatch(block, /<button|<input|<select/);
+});
+test("F09 settings: a failed request is one plain sentence", async () => {
+  const h = harness();
+  h.extra(async (path) => (path === "/api/learning" ? { status: 500, body: { erro: "Traceback C:\\x" } } : null));
+  await settle();
+  await h.el("btn-settings").emit("click");
+  await settle();
+  assert.equal(h.el("learn-text").textContent, "O programa não conseguiu consultar isso agora. Suas fotos e ajustes não mudam.");
+  assert.equal(h.el("learn-fixes").textContent, "");
+});
+
+test("F09 seen: after 1.5 s on the bench, once per photo and revision, without touching Salvo", async () => {
+  const srv = await bench09();
+  const h = srv.h;
+  assert.equal(srv.of("seen").length, 0, "not before the wait");
+  const saved = h.el("save-state").textContent;
+  const focus = h.focusLog.length;
+  await h.tick();
+  assert.equal(srv.of("seen").length, 1);
+  assert.equal(srv.of("seen")[0].path, "/api/sessions/s/photos/p1/seen");
+  assert.deepEqual(srv.of("seen")[0].body, { revision: 1 });
+  assert.equal(h.el("save-state").textContent, saved);
+  assert.equal(h.focusLog.length, focus);
+  await stripGo(h, "p2");
+  await settle();
+  await h.tick();
+  await stripGo(h, "p1");
+  await settle();
+  await h.tick();
+  assert.deepEqual(srv.of("seen").map((c) => c.path.split("/")[5]), ["p1", "p2"]);
+});
+test("F09 seen: changing photo or leaving the bench before the time calls it off", async () => {
+  const srv = await bench09();
+  const h = srv.h;
+  await stripGo(h, "p2");
+  await settle();
+  await h.tick();
+  assert.deepEqual(srv.of("seen").map((c) => c.path.split("/")[5]), ["p2"]);
+  const other = await bench09();
+  await other.h.el("btn-view-grid").emit("click");
+  await settle();
+  await other.h.tick();
+  assert.equal(other.of("seen").length, 0, "the grid is not the bench");
+});
+test("F09 seen: a hidden window does not count; showing it again starts the wait", async () => {
+  const srv = await bench09();
+  const h = srv.h;
+  const show = async (state) => {
+    h.doc.visibilityState = state;
+    for (const fn of h.listeners.visibilitychange || []) fn({});
+    await settle();
+  };
+  await show("hidden");
+  await h.tick();
+  assert.equal(srv.of("seen").length, 0);
+  await show("visible");
+  await h.tick();
+  assert.equal(srv.of("seen").length, 1);
+});
+test("F09 seen: a failure is silent", async () => {
+  for (const status of [404, 409, 500]) {
+    const srv = await bench09({ seen: { status, body: { erro: "não" } } });
+    await srv.h.tick();
+    assert.equal(srv.of("seen").length, 1);
+    assert.equal(srv.h.el("status-banner").textContent, "");
+  }
+});
+
+test("F09 offer: nothing without one; with one it shows quietly in the overview", async () => {
+  const none = await offered09({ offer: { disponivel: false, correcoes: 1, texto: "" } });
+  assert.equal(none.of("offer").length >= 1, true);
+  assert.equal(HIDDEN09(none.h, "ov-offer"), true);
+  const srv = learn09();
+  const h = srv.h;
+  await settle();
+  await goBench(h);
+  const focus = h.focusLog.length;
+  await h.el("btn-view-grid").emit("click");
+  await settle();
+  assert.equal(HIDDEN09(h, "ov-offer"), false);
+  assert.equal(h.el("ov-offer-text").textContent, OFFER09.texto);
+  assert.equal(h.focusLog.length, focus);
+  assert.equal(srv.of("apply").length, 0);
+  const page = PAGE37();
+  assert.match(page, /id="ov-offer-text"[^>]*role="status"/);
+});
+test("F09 offer: asked after a saved adjustment, one question at a time", async () => {
+  const srv = await bench09();
+  const h = srv.h;
+  const before = srv.of("offer").length;
+  srv.hold.offer = deferred();
+  h.el("ctrl-exposure").value = "0.5";
+  await h.el("ctrl-exposure").emit("input");
+  await h.el("ctrl-exposure").emit("change");
+  await settle();
+  assert.equal(srv.of("offer").length, before + 1);
+  await h.el("btn-view-grid").emit("click");
+  await settle();
+  assert.equal(srv.of("offer").length, before + 1, "one on the way is enough");
+});
+test("F09 offer: Agora não hides until there are more corrections than before", async () => {
+  const srv = await offered09();
+  const h = srv.h;
+  await h.el("btn-learn-later").emit("click");
+  assert.equal(HIDDEN09(h, "ov-offer"), true);
+  const again = async () => {
+    await h.el("btn-view-photo").emit("click");
+    await settle();
+    await h.el("btn-view-grid").emit("click");
+    await settle();
+  };
+  await again();
+  assert.equal(HIDDEN09(h, "ov-offer"), true);
+  srv.offer = { ...OFFER09, correcoes: 6 };
+  await again();
+  assert.equal(HIDDEN09(h, "ov-offer"), false);
+});
+test("F09 preview: up to four before and after pairs, focus on Cancelar, nothing applied", async () => {
+  const many = { ...PLAN09, exemplos: ["p1", "p2", "p1", "p2", "p1"].map((id) => ({ id, controls: {} })) };
+  const srv = await offered09({ preview: { status: 200, body: many } });
+  const h = srv.h;
+  const drafts = h.drafts.length;
+  await h.el("btn-learn-view").emit("click");
+  await settle();
+  assert.equal(HIDDEN09(h, "learn-window"), false);
+  assert.equal(h.doc.activeElement.id, "btn-learn-cancel");
+  assert.equal(h.el("learn-examples").children.length, 4);
+  assert.equal(h.drafts.length, drafts + 4);
+  assert.match(h.drafts.at(-1).path, /\/api\/sessions\/s\/preview\/p2$/);
+  assert.deepEqual(h.drafts.at(-1).body, { controls: {} });
+  assert.equal(h.el("learn-window-text").textContent, "3 fotos vão mudar.");
+  assert.equal(h.el("btn-learn-apply").textContent, "Refazer essas 3 fotos");
+  assert.equal(h.el("btn-learn-apply").disabled, false);
+  assert.equal(h.el("app-main").inert, true);
+  assert.equal(srv.of("apply").length, 0);
+});
+test("F09 preview: Esc and Cancelar close, give the focus back, and keys act on nothing behind", async () => {
+  const srv = await offered09();
+  const h = srv.h;
+  await h.el("btn-learn-view").emit("click");
+  await settle();
+  const calls = h.calls.length;
+  await h.key("x");
+  await h.key("e");
+  assert.equal(h.calls.length, calls);
+  await h.key("Tab", h.el("btn-learn-apply"));
+  assert.equal(h.doc.activeElement.id, "btn-learn-cancel");
+  await h.key("Escape", h.el("btn-learn-cancel"));
+  assert.equal(HIDDEN09(h, "learn-window"), true);
+  assert.equal(h.doc.activeElement.id, "btn-learn-view");
+  assert.equal(HIDDEN09(h, "ov-offer"), false);
+  assert.equal(h.revoked.length >= 4, true, "the pictures of the window are freed");
+  await h.el("btn-learn-view").emit("click");
+  await settle();
+  await h.el("btn-learn-cancel").emit("click");
+  assert.equal(HIDDEN09(h, "learn-window"), true);
+  assert.equal(srv.of("apply").length, 0);
+});
+test("F09 apply: sends the plan once, takes the new state, says it and Desfazer stays", async () => {
+  const srv = await offered09();
+  const h = srv.h;
+  await h.el("btn-learn-view").emit("click");
+  await settle();
+  srv.hold.apply = deferred();
+  const first = h.el("btn-learn-apply").emit("click");
+  await settle();
+  assert.equal(h.el("btn-learn-apply").disabled, true);
+  h.el("btn-learn-apply").emit("click");
+  await settle();
+  assert.equal(h.el("save-state").textContent, "Salvando…");
+  srv.hold.apply.resolve();
+  await first;
+  await settle();
+  assert.equal(srv.of("apply").length, 1);
+  assert.deepEqual(srv.of("apply")[0].body, { plano: "plano-1" });
+  assert.equal(HIDDEN09(h, "learn-window"), true);
+  assert.equal(HIDDEN09(h, "ov-offer"), true);
+  assert.equal(h.el("bulk-result-text").textContent, "3 fotos refeitas.");
+  assert.equal(HIDDEN09(h, "btn-bulk-undo"), false);
+  assert.equal(h.el("btn-undo").disabled, false);
+  assert.equal(h.doc.activeElement.id, "ov-grid");
+});
+test("F09 apply: a 409 says why and closes the window; a refused preview too", async () => {
+  const srv = await offered09({ apply: { status: 409, body: { erro: "As fotos mudaram." } } });
+  const h = srv.h;
+  await h.el("btn-learn-view").emit("click");
+  await settle();
+  await h.el("btn-learn-apply").emit("click");
+  await settle();
+  assert.equal(HIDDEN09(h, "learn-window"), true);
+  assert.equal(HIDDEN09(h, "ov-offer"), true);
+  assert.equal(h.el("status-banner").textContent, "As fotos mudaram.");
+  const bad = await offered09({ preview: { status: 409, body: { erro: "Nada a refazer." } } });
+  await bad.h.el("btn-learn-view").emit("click");
+  await settle();
+  assert.equal(HIDDEN09(bad.h, "learn-window"), true);
+  assert.equal(bad.h.el("status-banner").textContent, "Nada a refazer.");
+});
+test("F09 preview: a picture that cannot be fetched is said in plain words", async () => {
+  const srv = await offered09();
+  const h = srv.h;
+  h.mode("fail");
+  await h.el("btn-learn-view").emit("click");
+  await settle();
+  assert.equal(HIDDEN09(h, "learn-window"), true);
+  assert.match(h.el("status-banner").textContent, /^Não foi possível falar com o programa/);
+});
+test("F09 offer: another ensaio clears it, closes the window and late answers are ignored", async () => {
+  const srv = await offered09();
+  const h = srv.h;
+  await h.el("btn-learn-view").emit("click");
+  await settle();
+  await h.el("btn-learn-cancel").emit("click");
+  h.data.summary = { can_undo: true };
+  h.data.session_id = "outro";
+  for (const fn of h.listeners.keydown || [])
+    fn({ key: "z", ctrlKey: true, code: "", target: { tagName: "BODY" }, preventDefault() {} });
+  await settle();
+  assert.equal(HIDDEN09(h, "ov-offer"), true);
+  assert.equal(h.el("ov-offer-text").textContent, "");
+
+  const late = await bench09();
+  late.hold.offer = deferred();
+  await late.h.el("btn-view-grid").emit("click");
+  await settle();
+  late.h.data.summary = { can_undo: true };
+  late.h.data.session_id = "outro";
+  for (const fn of late.h.listeners.keydown || [])
+    fn({ key: "z", ctrlKey: true, code: "", target: { tagName: "BODY" }, preventDefault() {} });
+  await settle();
+  late.hold.offer.resolve();
+  await settle();
+  assert.equal(HIDDEN09(late.h, "ov-offer"), true);
+});
+test("F09 layout: the notice takes its own height from the grid and keeps one strong button", () => {
+  const style = style37(".ov-offer");
+  assert.equal(style.flex, "none");
+  const page = PAGE37();
+  const block = page.slice(page.indexOf("<!-- F09-OFFER-BEGIN"), page.indexOf("<!-- F09-OFFER-END"));
+  assert.ok(page.indexOf("<!-- F09-OFFER-BEGIN") < page.indexOf('id="ov-grid"'));
+  assert.doesNotMatch(block, /btn-primary/);
+  assert.match(page, /id="btn-learn-apply" class="btn btn-primary/);
+});
+// F09-END

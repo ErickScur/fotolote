@@ -4361,3 +4361,59 @@ img.provisional {
   }
 }
 /* F37-END */
+
+/* F09-BEGIN: the offer in the overview takes its height from the grid; the pairs of the window */
+.ov-offer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 4px 12px;
+  background: var(--selected);
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+
+.ov-offer p {
+  flex: 1 1 320px;
+  margin: 0;
+}
+
+.bench .ov-offer .btn {
+  min-height: 32px;
+  padding: 4px 12px;
+  font-size: 13px;
+}
+
+.f34-card.learn-card {
+  max-width: 900px;
+}
+
+.learn-examples {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 20px;
+}
+
+.learn-pair {
+  display: flex;
+  gap: 6px;
+}
+
+.learn-pair figure {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  text-align: center;
+  font-size: 13px;
+}
+
+.learn-pair img {
+  display: block;
+  width: 100%;
+  height: 24vh;
+  object-fit: contain;
+  background: var(--stage);
+}
+/* F09-END */
