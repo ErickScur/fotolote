@@ -5,7 +5,7 @@ pytest e pytest-cov para testes. Executar da raiz, após instalar o ambiente
 definido pelo projeto. Não lê diretórios nem procura fotos automaticamente.
 Use exclusivamente fixtures sintéticas ou arquivos autorizados.
 
-A recepção privada de pares usa `photoqa references` ([contrato F38](referencias.md)) e a comparação retomável em lote sobre referências autorizadas usa `photoqa batch` ([F39](../features/F39.md)). Implementar as ferramentas não autoriza coleta real nem substitui avaliação visual humana.
+A recepção privada de pares usa `photoqa references` ([contrato F38](referencias.md)) e a comparação retomável em lote sobre referências autorizadas usa `photoqa batch` ([F39](../features/F39.md)). O mapa de estilo usa `photoqa style` ([F40](../features/F40.md)). Implementar as ferramentas não autoriza coleta real nem substitui avaliação visual humana.
 
 ```sh
 uv run --frozen python -m photoqa test ARQUIVO
@@ -106,3 +106,26 @@ uv run --frozen python -m photoqa batch report b001
   ou execução interrompida (`SIGINT`/`SIGTERM`); `2` entrada inválida, permissão,
   partição, revogação, trava, estado adulterado ou par em `error`. Métricas são
   técnicas em sRGB 8 bits e não representam estilo, preferência ou aceite visual.
+
+## Mapa de estilo (`photoqa style` · F40)
+
+Lê ensaios da F38 em `desenvolvimento` ou `calibracao`, com `inspecionar` e `medir`.
+A reserva cega é recusada antes de abrir qualquer arquivo.
+
+```sh
+uv run --frozen python -m photoqa style measure --ensaio e001
+uv run --frozen python -m photoqa style report --labels ARQUIVO
+```
+
+- `measure` aceita `--before-source auto|jpeg|nef`, `--max-pixels` e `--max-pairs`.
+  Grava par a par e retoma sem decodificar o que não mudou. Mudança no motor do
+  Fotolote ou no método refaz a medida.
+- `report` aceita `--ensaio` repetido; sem ele, usa todos os permitidos já medidos.
+  Nada do relatório é gravado. `--labels` é um arquivo seu, fora do repositório
+  ([como escrever](separar-pares.md#5-escrever-os-rótulos)).
+- Os dois aceitam `--destination` e `--repository`, como `batch`.
+- Saídas: `0` completo; `1` interrompido ou parcial; `2` recusa ou erro em algum par.
+- Toda conclusão traz denominador, método, incerteza e exclusões por motivo. Só
+  números e IDs neutros saem. As medidas não dizem qualidade nem preferência.
+- `automatico_atual` compara a edição automática de uma foto sozinha, sem a
+  suavização entre vizinhas do grupo e sem detector de rosto.
