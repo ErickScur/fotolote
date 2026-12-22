@@ -12,7 +12,7 @@ Diagnóstico concluído em 19/12/2026. L01 autorizado em 19/12/2026. Este índic
 | [F06](features/F06.md) | Exportação e retomada | F05 | Em validação |
 | [F07](features/F07.md) | Lente, rotação e recorte assistidos | F05 | Em validação |
 | [F08](features/F08.md) | Lote de 2 mil e distribuição | F06 | Em validação |
-| [F09](features/F09.md) | Aprender o estilo com os ajustes dela | F08, F22, F40, F41 | Proposta |
+| [F09](features/F09.md) | Aprender o estilo com os ajustes dela | F08, F22, F40, F41 | Em execução |
 
 ## Extensões após o diagnóstico
 
