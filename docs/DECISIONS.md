@@ -110,6 +110,14 @@
 | D29 | Aceita com limite | O programa reconhece uma divisão feita à mão por ela começar onde ele não dividiria. Evitou migrar o banco e serve também para ensaio restaurado. Dividir à mão no mesmo ponto em que o programa dividiria não é reconhecido | Se ela refizer a mesma separação mais de uma vez |
 | D30 | Provisória | Grupos recolhíveis, abertos por padrão, antes da comparação dos [dois esboços](esbocos/) com a fotógrafa | Na comparação com a fotógrafa |
 
+## QA de estilo e prova cega · L10 · 22/12/2026
+
+| ID | Estado | Decisão e motivo | Quando rever |
+|---|---|---|---|
+| D31 | Aprovada com o lote | O QA identifica o motor pelo hash do código que decide o resultado, não pela versão do programa | Se o motor passar a ter versão própria |
+| D32 | Aprovada com o lote | Relatórios agregados do QA não são gravados; só medidas por ensaio. Revogar o ensaio basta para ele sair das conclusões | Se o cálculo pesar |
+| D33 | Aprovada com o lote | Reserva aberta em uma prova não serve para outra, e ensaio revogado depois do encerramento impede promover receita | Só com novo desenho de prova |
+
 ## Aprendizado e reconhecimento de pessoas · 21/12/2026
 
 | ID | Estado | Decisão e motivo | Quando rever |

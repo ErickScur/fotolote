@@ -5,7 +5,7 @@ pytest e pytest-cov para testes. Executar da raiz, após instalar o ambiente
 definido pelo projeto. Não lê diretórios nem procura fotos automaticamente.
 Use exclusivamente fixtures sintéticas ou arquivos autorizados.
 
-A recepção privada de pares usa `photoqa references` ([contrato F38](referencias.md)) e a comparação retomável em lote sobre referências autorizadas usa `photoqa batch` ([F39](../features/F39.md)). Implementar as ferramentas não autoriza coleta real nem substitui avaliação visual humana.
+A recepção privada de pares usa `photoqa references` ([contrato F38](referencias.md)) e a comparação retomável em lote sobre referências autorizadas usa `photoqa batch` ([F39](../features/F39.md)). O mapa de estilo usa `photoqa style` ([F40](../features/F40.md)). Implementar as ferramentas não autoriza coleta real nem substitui avaliação visual humana.
 
 ```sh
 uv run --frozen python -m photoqa test ARQUIVO
@@ -106,3 +106,63 @@ uv run --frozen python -m photoqa batch report b001
   ou execução interrompida (`SIGINT`/`SIGTERM`); `2` entrada inválida, permissão,
   partição, revogação, trava, estado adulterado ou par em `error`. Métricas são
   técnicas em sRGB 8 bits e não representam estilo, preferência ou aceite visual.
+
+## Mapa de estilo (`photoqa style` · F40)
+
+Lê ensaios da F38 em `desenvolvimento` ou `calibracao`, com `inspecionar` e `medir`.
+A reserva cega é recusada antes de abrir qualquer arquivo.
+
+```sh
+uv run --frozen python -m photoqa style measure --ensaio e001
+uv run --frozen python -m photoqa style report --labels ARQUIVO
+```
+
+- `measure` aceita `--before-source auto|jpeg|nef`, `--max-pixels` e `--max-pairs`.
+  Grava par a par e retoma sem decodificar o que não mudou. Mudança no motor do
+  Fotolote ou no método refaz a medida.
+- `report` aceita `--ensaio` repetido; sem ele, usa todos os permitidos já medidos.
+  Nada do relatório é gravado. `--labels` é um arquivo seu, fora do repositório
+  ([como escrever](separar-pares.md#5-escrever-os-rótulos)).
+- Os dois aceitam `--destination` e `--repository`, como `batch`.
+- Saídas: `0` completo; `1` interrompido ou parcial; `2` recusa ou erro em algum par.
+- Toda conclusão traz denominador, método, incerteza e exclusões por motivo. Só
+  números e IDs neutros saem. As medidas não dizem qualidade nem preferência.
+- `automatico_atual` compara a edição automática de uma foto sozinha, sem a
+  suavização entre vizinhas do grupo e sem detector de rosto.
+
+## Prova cega (`photoqa trial` · F41)
+
+Compara o automático atual (A), uma receita única (B) e receitas por contexto (C) em
+ensaios da `reserva_cega`. Formato da configuração e regras em
+[L10](../agentic/lotes/L10.md#f41--contrato). A ferramenta não ativa nem treina nada.
+
+```sh
+uv run --frozen python -m photoqa trial freeze t001 --config ARQUIVO --labels ARQUIVO
+uv run --frozen python -m photoqa trial open t001
+uv run --frozen python -m photoqa trial next t001
+uv run --frozen python -m photoqa trial rate t001 --item i001 --version V1 --luz aceito --cor ajuste_leve --detalhe aceito --ativos 35
+uv run --frozen python -m photoqa trial close t001
+uv run --frozen python -m photoqa trial report t001
+```
+
+- `next` devolve os nomes dos arquivos JPG a abrir na pasta privada. Avalie todas as
+  versões listadas; quando alternativas coincidem, há menos de três.
+- Notas: `aceito`, `ajuste_leve` ou `refazer`. `--ativos` é o tempo de correção em
+  segundos, `--espera` é opcional e `--grave MOTIVO` pode repetir. `--corrigir` muda uma
+  nota e fica contado.
+- Parou no meio? Repita o mesmo comando. Se o processo foi morto, sobra um arquivo
+  `trial-t001.lock` ou `trial-abertura.lock` na pasta privada: confira que nada está
+  rodando antes de apagá-lo.
+- “Arquivo auxiliar inesperado” quer dizer que o processo morreu dentro de uma gravação
+  do registro (contrato da [F38](referencias.md)). Não apague o `-journal`: sem ele o
+  registro pode se perder. Confira que nada está rodando, copie a pasta privada e deixe
+  o SQLite concluir, com o caminho do seu `ownership.sqlite3`. Deve responder `ok`:
+
+```sh
+uv run --frozen python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute('PRAGMA integrity_check').fetchone()[0]); v=c.execute('PRAGMA user_version').fetchone()[0]; c.execute(f'PRAGMA user_version={v}'); c.close()" CAMINHO/ownership.sqlite3
+```
+
+- Até `close`, nenhuma saída diz qual versão é qual. As finais só são lidas ali.
+- Motor ou ferramenta diferente do congelado recusa a prova. Congele só depois de
+  integrar tudo o que muda a imagem.
+- Saídas: `0` completo; `1` interrompido ou incompleto; `2` recusa.

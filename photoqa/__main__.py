@@ -52,6 +52,45 @@ def main(argv=None):
             bsub.add_argument("--memory-budget-mb", type=int)
             bsub.add_argument("--max-pairs", type=int)
     # F39-END
+    # F40-BEGIN
+    style = commands.add_parser("style", add_help=False)
+    style_ops = style.add_subparsers(dest="operation", required=True)
+    for op in ("measure", "report"):
+        ssub = style_ops.add_parser(op, add_help=False, allow_abbrev=False)
+        ssub.add_argument("--destination")
+        ssub.add_argument("--repository")
+        if op == "measure":
+            ssub.add_argument("--ensaio", required=True)
+            ssub.add_argument("--before-source", default="auto")
+            ssub.add_argument("--max-pixels", type=int, default=MAX_PIXELS)
+            ssub.add_argument("--max-pairs", type=int)
+        else:
+            ssub.add_argument("--ensaio", action="append")
+            ssub.add_argument("--labels")
+    # F40-END
+    # F41-BEGIN
+    trial = commands.add_parser("trial", add_help=False)
+    trial_ops = trial.add_subparsers(dest="operation", required=True)
+    for op in ("freeze", "open", "next", "rate", "close", "report"):
+        tsub = trial_ops.add_parser(op, add_help=False, allow_abbrev=False)
+        tsub.add_argument("trial_id")
+        tsub.add_argument("--destination")
+        tsub.add_argument("--repository")
+        if op == "freeze":
+            tsub.add_argument("--config", required=True)
+            tsub.add_argument("--labels")
+        elif op == "open":
+            tsub.add_argument("--max-items", type=int)
+        elif op == "rate":
+            for name in ("item", "version", "luz", "cor", "detalhe"):
+                tsub.add_argument(f"--{name}", required=True)
+            tsub.add_argument("--ativos", type=float, required=True)
+            tsub.add_argument("--espera", type=float)
+            tsub.add_argument("--grave", action="append")
+            tsub.add_argument("--corrigir", action="store_true")
+        elif op == "close":
+            tsub.add_argument("--parcial", action="store_true")
+    # F41-END
     for command in ("test", "compare", "benchmark"):
         sub = commands.add_parser(command, add_help=False)
         sub.add_argument("file")
@@ -127,6 +166,35 @@ def main(argv=None):
                 )
             output = {"ok": code == 0, "data": data}
         # F39-END
+        # F40-BEGIN
+        elif args.command == "style":
+            from photoqa import style as style_map
+
+            if args.operation == "measure":
+                code, data = style_map.measure(
+                    args.ensaio,
+                    destination=args.destination,
+                    repository=args.repository,
+                    before_source=args.before_source,
+                    max_pixels=args.max_pixels,
+                    max_pairs=args.max_pairs,
+                )
+            else:
+                code, data = style_map.report(
+                    destination=args.destination,
+                    repository=args.repository,
+                    ensaios=args.ensaio,
+                    labels=args.labels,
+                )
+            output = {"ok": code == 0, "data": data}
+        # F40-END
+        # F41-BEGIN
+        elif args.command == "trial":
+            from photoqa import trial as blind_trial
+
+            code, data = blind_trial.run(args)
+            output = {"ok": code == 0, "data": data}
+        # F41-END
         elif args.command == "test":
             data = inspect(args.file, args.max_pixels)
             code = 0 if data.get("within_limits", True) else 1

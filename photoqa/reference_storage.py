@@ -13,6 +13,15 @@ from pathlib import Path
 
 from photoqa.core import QAError
 
+# L10-BEGIN
+SNAPSHOT_PREFIX_RE = re.compile(
+    r"batch:[bl][0-9]{3,12}|(?:style|trial:t[0-9]{3,12}):(?P<eid>[ep][0-9]{3,12})"
+)
+OBJECT_NAME_RE = re.compile(r"[a-f0-9]{32}(\.jpg)?")  # managed files may be viewable
+FILE_LOGICAL_RE = re.compile(r"(?=[^/]{1,160}$)[a-z][a-z0-9_-]*(:[a-z0-9_-]+)+")
+MANAGED_KINDS = ("batch", "style", "trial")
+# L10-END
+
 
 def identity(path):
     stat = path.stat()
@@ -190,7 +199,7 @@ class PrivateFiles:
         ).fetchall()
         for name, logical, eid, digest, dev, ino, complete in rows:
             if (
-                not re.fullmatch(r"[a-f0-9]{32}", name)
+                not OBJECT_NAME_RE.fullmatch(name)  # L10
                 or not re.fullmatch(r"[ep][0-9]{3,12}", eid)
                 or not re.fullmatch(r"[a-f0-9]{64}", digest)
                 or not isinstance(logical, str)
@@ -356,7 +365,7 @@ class PrivateFiles:
         return len(self.read_managed(logical, eid, expected_digest))
 
     def _snapshot_rows(self, conn, prefix):
-        if not re.fullmatch(r"batch:[bl][0-9]{3,12}", prefix):
+        if not SNAPSHOT_PREFIX_RE.fullmatch(prefix):  # L10
             raise QAError("Identificador neutro de lote inválido.")
         pattern = re.compile(rf"^{re.escape(prefix)}:([0-9]{{12}})$")
         found = []
@@ -370,6 +379,11 @@ class PrivateFiles:
     def save_managed_snapshot(self, prefix, eid, content):
         if not isinstance(content, bytes):
             raise QAError("Estado de lote inválido.")
+        # L10-BEGIN
+        match = SNAPSHOT_PREFIX_RE.fullmatch(prefix)
+        if match and match["eid"] not in (None, eid):
+            raise QAError("Estado pertence a outro ensaio.")
+        # L10-END
         self.check_root()
         objects = self.root / "objects"
         objects.mkdir(mode=0o700, exist_ok=True)
@@ -471,6 +485,95 @@ class PrivateFiles:
             return owner, data
 
     # F39-END
+
+    # L10-BEGIN
+    def managed_prefixes(self, kind):
+        """Read-only list of (prefix, ensaio) that have a confirmed snapshot."""
+        if kind not in MANAGED_KINDS:
+            raise QAError("Tipo de estado inválido.")
+        pattern = re.compile(rf"({kind}:.+):[0-9]{{12}}")
+        with self.connection() as conn:
+            found = {
+                (match[1], row[2])
+                for row in self.rows(conn)
+                if row[6] == 1
+                and (match := pattern.fullmatch(row[1]))
+                and SNAPSHOT_PREFIX_RE.fullmatch(match[1])
+            }
+        return sorted(found)
+
+    def _check_file_logical(self, logical, eid):
+        if (
+            not isinstance(logical, str)
+            or not FILE_LOGICAL_RE.fullmatch(logical)
+            or re.search(r":[0-9]{12}$", logical)  # reserved for snapshots
+        ):
+            raise QAError("Nome lógico inválido.")
+        parts = logical.split(":")
+        owner = {"style": parts[1:2], "trial": parts[2:3]}.get(parts[0])
+        if owner is not None and owner != [eid]:
+            raise QAError("Objeto pertence a outro ensaio.")
+
+    def managed_file_name(self, logical, eid):
+        """Name under objects/ of a confirmed managed file, or None."""
+        self.check_root()
+        with self.connection() as conn:
+            for name, key, owner, _, dev, ino, complete in self.rows(conn):
+                if key == logical and owner == eid and complete == 1 and name.endswith(".jpg"):
+                    self.check_owned(self.root / "objects" / name, dev, ino)
+                    return name
+        return None
+
+    def save_managed_file(self, logical, eid, content, suffix=".jpg"):
+        """Managed object with a viewable name; discard(eid) reaches it like any other."""
+        self._check_file_logical(logical, eid)
+        if suffix != ".jpg" or not isinstance(content, bytes):
+            raise QAError("Arquivo gerido inválido.")
+        self.check_root()
+        objects = self.root / "objects"
+        objects.mkdir(mode=0o700, exist_ok=True)
+        digest = hashlib.sha256(content).hexdigest()
+        # The journal mutex is held for the whole block, so revocation cannot interleave.
+        with self.connection(immediate=True) as conn:
+            if self._is_revoked_conn(conn, eid):
+                raise QAError("Finalidade bloqueada.")
+            for name, key, owner, expected, dev, ino, complete in self.rows(conn):
+                if key != logical:
+                    continue
+                path = objects / name
+                if owner != eid or complete and expected != digest:
+                    raise QAError("Conteúdo gerido divergente.")
+                if complete:
+                    self.check_owned(path, dev, ino)
+                    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                        raise QAError("Objeto gerido alterado.")
+                    return name
+                if path.exists() or path.is_symlink():
+                    self.check_owned(path, dev, ino)
+                    path.unlink()
+                conn.execute("DELETE FROM objects WHERE name=?", (name,))
+            name = uuid.uuid4().hex + suffix
+            fd = os.open(objects / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                stat = os.fstat(fd)
+                conn.execute(
+                    "INSERT INTO objects VALUES (?,?,?,?,?,?,0)",
+                    (name, logical, eid, digest, stat.st_dev, stat.st_ino),
+                )
+                conn.execute("COMMIT")  # ownership is durable before any sensitive byte
+                with os.fdopen(fd, "wb", closefd=False) as stream:
+                    stream.write(content)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                conn.execute("BEGIN IMMEDIATE")
+                if self._is_revoked_conn(conn, eid):
+                    raise QAError("Finalidade bloqueada.")
+                conn.execute("UPDATE objects SET complete=1 WHERE name=?", (name,))
+            finally:
+                os.close(fd)
+        return name
+
+    # L10-END
 
 
 # F38-END
