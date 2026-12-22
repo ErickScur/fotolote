@@ -12,7 +12,7 @@ Um **par** é a foto como saiu da câmera e a final entregue da mesma tomada. O 
 |---|---|---|
 | Descobrir o estilo e propor regras | `desenvolvimento` | 3 ou mais; com 1 o mapa só mostra resultado exploratório |
 | Conferir as regras antes de congelar | `calibracao` | 1 ou mais, se houver |
-| Prova cega | `reserva_cega` | 3 no mínimo; 5 ou mais dão incerteza melhor |
+| Prova cega | `reserva_cega` | 3 no mínimo; prefira 5 ou mais, porque com 3 o acaso ainda pode parecer ganho |
 
 Para um tipo de trabalho são, portanto, pelo menos 6 ensaios. Se houver menos, reserve primeiro os 3 da prova e aceite um mapa exploratório, ou escolha só um tipo de trabalho para começar.
 
@@ -24,7 +24,7 @@ Para um tipo de trabalho são, portanto, pelo menos 6 ensaios. Se houver menos, 
 - Dias, clientes e locais diferentes. Dois arquivos do mesmo evento são um ensaio só.
 - A escolha é definitiva. Ensaio aberto em uma prova não serve para outra.
 
-De 20 a 40 pares por ensaio bastam. Uma rajada conta como uma foto só: escolha momentos diferentes. O mapa só propõe algo com dois ensaios de três momentos ou mais, e só diz que um ajuste acompanha a luz com oito ou mais em cada ensaio. Na prova, cada foto é avaliada em três versões: 3 ensaios de 20 fotos são 180 avaliações.
+De 20 a 40 pares por ensaio bastam. Uma rajada conta como uma foto só: escolha momentos diferentes. O mapa só propõe algo com dois ensaios de três momentos ou mais, e só diz que um ajuste acompanha a luz com oito ou mais em cada ensaio. Na prova, cada foto é avaliada em até três versões: 3 ensaios de 20 fotos são até 180 avaliações.
 
 ## 2. Montar as pastas
 
