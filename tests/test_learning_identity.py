@@ -1,6 +1,7 @@
 """F09: with nothing learned, the first automatic edit is the one of the code before F09.
 
 The expected recipes were written by commit c756113 (before any learning code existed).
+L12 changed one number on purpose: Shadows of the two backlit photos (no learning involved).
 """
 
 import json

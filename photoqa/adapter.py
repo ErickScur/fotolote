@@ -177,7 +177,8 @@ def _adapt_jpeg(blob, max_pixels):
             except Image.DecompressionBombError:
                 raise PendingPair("dimensao_acima_do_limite") from None
             try:
-                if image.format != "JPEG" or getattr(image, "n_frames", 1) != 1:
+                # MPO is what cameras write as .JPG: the photo is the first frame
+                if image.format not in {"JPEG", "MPO"}:
                     raise PendingPair("formato_nao_suportado")
                 if image.width * image.height > max_pixels:
                     raise PendingPair("dimensao_acima_do_limite")

@@ -137,3 +137,10 @@ Decisões tomadas durante a execução autônoma, para a pessoa responsável rev
 | D38 | Aprovada com o lote | A oferta no ensaio aberto não muda foto aberta, ajustada, copiada, com modelo, deixada de fora ou já gravada, e exige concordância além do acaso. O botão “Refazer a edição automática” continua como antes | Se ela pedir a oferta mais cedo |
 | D39 | Aprovada com o lote | `learning.py` fica fora da assinatura de `photoqa/engine.py`: o QA mede o automático puro, que o aprendizado não altera. O motor do aprendizado é identificado pelo comportamento, o que funciona no executável | Se o QA passar a medir a proposta personalizada |
 | D40 | Aprovada com o lote | O banco vai para o esquema 12 com tabelas próprias. O aprendizado em segundo plano nunca cria nem migra o banco | — |
+
+## Pares reais · L12 · 22/12/2026
+
+| ID | Estado | Decisão e motivo | Quando rever |
+|---|---|---|---|
+| D41 | Aceita com limite | O contraluz deixa de ter alvo mais claro e sombra extra ([L12](agentic/lotes/L12.md)). A escolha se repetiu deixando cada um dos 11 ensaios de fora, mas a primeira versão reprovou na conferência e não sobrou conjunto intocado | Com ensaios novos de contraluz ou se ela achar o assunto escuro |
+| D42 | Aprovada com o lote | Calor, Pretos e sombras gerais não mudam no automático: o que ela faz varia entre ensaios. Fica para o aprendizado da [F09](features/F09.md), com a prova dele | Com mais ensaios do mesmo tipo |

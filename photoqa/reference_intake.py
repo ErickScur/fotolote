@@ -457,7 +457,7 @@ class ReferenceStore:
                         if image.info.get("icc_profile")
                         else None
                     )
-                    if image.format != "JPEG":
+                    if image.format not in {"JPEG", "MPO"}:  # MPO: JPEG plus previews
                         raise QAError("JPEG inválido.")
             else:
                 import rawpy

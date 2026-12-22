@@ -43,7 +43,7 @@
   "denoise": 0.0,
   "exposure_ev": 0.75,
   "highlights": 0.8,
-  "shadows": 0.4,
+  "shadows": 0.2,
   "sharpen": 0.3,
   "temperature": 0.0,
   "wb": {
@@ -62,7 +62,7 @@
   "denoise": 0.0,
   "exposure_ev": 0.6625,
   "highlights": 0.8,
-  "shadows": 0.4,
+  "shadows": 0.2,
   "sharpen": 0.3,
   "temperature": 0.0,
   "wb": {

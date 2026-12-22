@@ -4071,7 +4071,7 @@ def test_f22_new_session_never_darkens_a_backlit_subject(tmp_path):
     for photo in photos:
         assert photo["controls"]["exposure_ev"] >= 1.0
         assert photo["controls"]["highlights"] >= 0.3
-        assert photo["controls"]["shadows"] >= 0.3
+        assert photo["controls"]["shadows"] == pytest.approx(tone.STYLE_SHADOWS, abs=1e-4)  # L12
     assert _file_hashes(source) == before
     again = session.create_session(tmp_path / "estado" / "c2.sqlite", source, detector=NoFaces())
     assert _exposures(again) == _exposures(rev)

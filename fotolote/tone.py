@@ -20,13 +20,14 @@ ISO_HARD = 6400
 UNCERTAIN_SHARE = 0.15  # subject share of the central weight below which the measure is unsure
 UNCERTAIN_EV_MAX = 1.0  # moderate gain when the measure is unsure
 BACKLIGHT_MIN = 0.05  # bright-background share of the frame where backlight handling starts
-BACKLIGHT_FULL = 0.3  # share at which it is fully on: Exposure follows the subject alone
-BACKLIGHT_TARGET = 0.5  # level a fully backlit subject is pulled towards: as bright as it may be
+# Backlight values from 11 real sessions (L12): the same choice came out with any session left out.
+BACKLIGHT_FULL = 0.4  # share at which it is fully on: Exposure follows the subject alone
+BACKLIGHT_TARGET = 0.36  # level a fully backlit subject is pulled towards: that of any subject
 STAGE_MIN = 0.5  # black share of the frame where a stage starts to be handled like backlight
 STAGE_FULL = 0.7  # share at which Exposure follows the subject alone
 STYLE_SHADOWS = 0.2  # shadows are opened a little on every lit scene
 STYLE_HIGHLIGHTS = 0.2  # highlights are held a little on every lit scene
-BACKLIGHT_SHADOWS = 0.2  # added with full backlight
+BACKLIGHT_SHADOWS = 0.0  # added with full backlight: her finals keep the usual depth
 BACKLIGHT_HIGHLIGHTS = 0.3  # added with full backlight
 HIGHLIGHT_SAFE = 0.8  # subject highlights pushed above this level raise Highlights
 BACKGROUND_LUMA = 0.45  # luminance from which a pixel counts as bright background
@@ -266,7 +267,7 @@ def _backlight(features):
 
 
 def _target(back):
-    """Level the subject is pulled towards: brighter the more it stands against the light."""
+    """Level the subject is pulled towards; backlight may have its own (today the same)."""
     return SUBJECT_TARGET + back * (BACKLIGHT_TARGET - SUBJECT_TARGET)
 
 
@@ -275,7 +276,7 @@ def propose(features):
 
     The subject decides, not the scene: Exposure covers part of the distance between the subject
     level and a bright target, all of it under backlight or on a black stage, and is never
-    negative because of a bright background. Under backlight the target itself is brighter.
+    negative because of a bright background.
     Shadows open and highlights are held in the photographer's direction, on a black stage too:
     the curve multiplies, so black stays black. An unsure measure never turns the backlight
     handling on and keeps Shadows closed on a stage.

@@ -645,3 +645,65 @@ def test_revoke_index_failure_still_blocks_access(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         store.require("e001", "inspecionar")
     assert store.revoke("e001", "2026-12-22")["removed"] == 2
+
+
+def camera_mpo():
+    """What a Nikon writes as .JPG: an MPO, the photo first and its previews after it."""
+    import io
+
+    out = io.BytesIO()
+    exif = Image.Exif()
+    exif[271] = "NIKON CORPORATION"  # Pillow drops an Exif that only has inner tables
+    exif.get_ifd(34665)[40961] = 1
+    Image.new("RGB", (8, 6), "red").save(
+        out, "MPO", save_all=True, append_images=[Image.new("RGB", (4, 3), "blue")], exif=exif
+    )
+    with Image.open(io.BytesIO(out.getvalue())) as image:
+        assert image.format == "MPO"
+    return out.getvalue()
+
+
+def test_camera_jpeg_with_embedded_previews_is_received(tmp_path):
+    from photoqa.reference_intake import ReferenceStore
+
+    source, manifest = fixture(tmp_path)
+    data = camera_mpo()
+    (source / "antes.jpg").write_bytes(data)
+    manifest["arquivos"][0].update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+    store = ReferenceStore(tmp_path / "private", tmp_path / "repo")
+    assert store.intake(manifest, source)["pares_completos"] == 1
+
+
+def test_camera_jpeg_with_embedded_previews_reads_the_photo():
+    from photoqa.adapter import adapt_reference
+
+    image, provenance = adapt_reference(camera_mpo(), "JPEG")
+    with image:
+        assert image.size == (8, 6)
+        red, _, blue = image.getpixel((4, 3))
+    assert red > 200 and blue < 60
+    assert provenance["color_source"] == "exif_declared_srgb"
+
+
+def test_camera_mpo_is_turned_upright_and_uses_its_own_profile():
+    import io
+
+    from PIL import ImageCms
+
+    from photoqa.adapter import adapt_reference
+
+    out, exif = io.BytesIO(), Image.Exif()
+    exif[274] = 6
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    Image.new("RGB", (8, 6), "red").save(
+        out,
+        "MPO",
+        save_all=True,
+        append_images=[Image.new("RGB", (4, 3), "blue")],
+        exif=exif,
+        icc_profile=icc,
+    )
+    image, provenance = adapt_reference(out.getvalue(), "JPEG")
+    with image:
+        assert image.size == (6, 8)
+    assert provenance["color_source"] == "embedded_icc"

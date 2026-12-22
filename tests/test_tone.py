@@ -37,10 +37,10 @@ def test_constants():
     assert (tone.SUBJECT_TARGET, tone.SUBJECT_SHARE, tone.SUBJECT_BRIGHT) == (0.36, 0.5, 0.5)
     assert (tone.EV_MAX_HIGH_ISO, tone.ISO_SOFT, tone.ISO_HARD) == (1.25, 1600, 6400)
     assert (tone.UNCERTAIN_SHARE, tone.UNCERTAIN_EV_MAX) == (0.15, 1.0)
-    # tune: backlight starts earlier and pulls the subject to a brighter level
-    assert (tone.BACKLIGHT_MIN, tone.BACKLIGHT_FULL, tone.BACKLIGHT_TARGET) == (0.05, 0.3, 0.5)
+    # L12: 11 real sessions; she keeps a backlit subject at the level of any other photo
+    assert (tone.BACKLIGHT_MIN, tone.BACKLIGHT_FULL, tone.BACKLIGHT_TARGET) == (0.05, 0.4, 0.36)
     assert (tone.STYLE_SHADOWS, tone.STYLE_HIGHLIGHTS) == (0.2, 0.2)
-    assert (tone.BACKLIGHT_SHADOWS, tone.BACKLIGHT_HIGHLIGHTS) == (0.2, 0.3)
+    assert (tone.BACKLIGHT_SHADOWS, tone.BACKLIGHT_HIGHLIGHTS) == (0.0, 0.3)
     assert (tone.HIGHLIGHT_SAFE, tone.BACKGROUND_LUMA, tone.BLOWN_LUMA) == (0.8, 0.45, 0.7)
     assert (tone.WHITE_LUMA, tone.UNLIT, tone.FIT_SHADOWS_STEP) == (0.9, 0.001, 0.1)
     assert (tone.CHANNEL_CLIP, tone.CHANNEL_GROWTH, tone.BACKGROUND_CLIP_SHARE) == (
@@ -100,7 +100,7 @@ def test_bright_window_never_darkens_and_follows_the_subject():
     c = result["controls"]
     assert c["exposure_ev"] == pytest.approx(EV_MAX, abs=1e-4)  # wanted log2(0.36/0.05) = 2.85
     assert c["highlights"] == pytest.approx(0.5, abs=1e-4)  # style 0.2 + backlight 0.3
-    assert c["shadows"] == pytest.approx(0.4, abs=1e-4)  # style 0.2 + backlight 0.2
+    assert c["shadows"] == pytest.approx(0.2, abs=1e-4)  # L12: the usual style, no extra
     assert "área estourada, revisar realces" in result["review"]
     assert "ganho extremo" in result["review"]
     scene_only = propose(feats(lit50=0.3, q99=1.0, clip=0.15, dark=0.1))
@@ -1227,7 +1227,7 @@ def test_f22_repair_fit_raises_highlights_before_cutting_exposure():
     c = result["controls"]
     assert c["exposure_ev"] >= 1.0  # was +0.5
     assert tone.FIT_HIGHLIGHTS < c["highlights"] <= tone.FIT_HIGHLIGHTS_MAX
-    assert subject_gain(thumb, mask, c) > 1.5
+    assert subject_gain(thumb, mask, c) > 1.3  # L12: less Shadows, same Exposure
     _, blown = marks(thumb, c)
     window = (thumb @ tone.LUMA) >= tone.BACKGROUND_LUMA
     assert float(blown[window].mean()) <= tone.BACKGROUND_CLIP_SHARE + tone.CLIP_SOFT / 0.5
@@ -1246,7 +1246,7 @@ def test_f22_repair_backlit_gains_more_and_keeps_the_bright_dress():
     thumb, mask = backlit_gradient(0.06)
     result, _ = automatic(thumb)
     assert result["controls"]["exposure_ev"] >= 1.25
-    assert subject_gain(thumb, mask, result["controls"]) > 1.7
+    assert subject_gain(thumb, mask, result["controls"]) > 1.5  # L12: less Shadows
     thumb, mask, dress = backlit_dress()
     result, _ = automatic(thumb)
     _, blown = marks(thumb, result["controls"])
@@ -1316,20 +1316,20 @@ def test_f22_repair_smoothing_needs_two_frames_with_capture_data():
 # ------------------------------------------ F22 tune: closer to the finals on stage and backlight
 
 
-def test_f22_tune_backlight_starts_earlier_and_aims_brighter():
+def test_l12_backlight_follows_the_subject_alone_up_to_the_usual_level():
     def ev(backlight, level=0.2, **extra):
         data = feats(lit50=0.3, q99=0.9)
         data.update(subject=level, subject_hi=level, subject_share=0.9, backlight=backlight)
         return propose({**data, **extra})["controls"]["exposure_ev"]
 
     assert ev(0.05) == pytest.approx(0.5 * math.log2(0.36 / 0.2), abs=1e-4)  # not yet backlight
-    assert ev(0.175) == pytest.approx(0.75 * math.log2(0.43 / 0.2), abs=1e-4)  # half way
-    assert ev(0.3) == pytest.approx(math.log2(0.5 / 0.2), abs=1e-4)  # the subject alone decides
-    assert ev(0.9) == ev(0.3)
-    assert ev(0.3, level=0.4) == pytest.approx(math.log2(0.5 / 0.4), abs=1e-4)
-    assert ev(0.3, level=0.5) == 0.0
-    assert ev(0.3, level=0.6) == pytest.approx(math.log2(0.5 / 0.6), abs=1e-4)  # still comes down
-    # an unsure measure never turns the brighter target on
+    assert ev(0.225) == pytest.approx(0.75 * math.log2(0.36 / 0.2), abs=1e-4)  # half way
+    assert ev(0.4) == pytest.approx(math.log2(0.36 / 0.2), abs=1e-4)  # the subject alone decides
+    assert ev(0.9) == ev(0.4)
+    assert ev(0.4, level=0.4) == 0.0  # bright enough already: left alone
+    assert ev(0.4, level=0.5) == 0.0
+    assert ev(0.4, level=0.6) == pytest.approx(math.log2(0.5 / 0.6), abs=1e-4)  # still comes down
+    # an unsure measure never turns the backlight handling on
     assert ev(0.9, level=0.2, subject_share=0.05, subject_kind="centro") == pytest.approx(
         0.5 * math.log2(0.36 / 0.2), abs=1e-4
     )
@@ -1341,12 +1341,14 @@ def test_f22_tune_moderate_backlight_opens_the_subject_further():
     result, data = automatic(thumb)
     c = result["controls"]
     assert 0.12 < data["backlight"] < 0.2 and data["subject"] == pytest.approx(0.2, abs=0.02)
-    assert c["exposure_ev"] >= 0.7  # was +0.51
-    assert subject_gain(thumb, mask, c) >= 0.9  # was +0.74
+    plain = propose({**data, "backlight": 0.0})["controls"]["exposure_ev"]
+    assert c["exposure_ev"] > plain + 0.1  # further than the same subject with no window
+    assert subject_gain(thumb, mask, c) >= 0.7
     channel, blown = marks(thumb, c)
     assert float(channel[mask].mean()) == 0.0
     assert float(blown.mean()) <= tone.CLIP_SOFT  # the window keeps its detail
-    assert c["highlights"] > tone.STYLE_HIGHLIGHTS and c["shadows"] > tone.STYLE_SHADOWS
+    assert c["highlights"] > tone.STYLE_HIGHLIGHTS
+    assert c["shadows"] == pytest.approx(tone.STYLE_SHADOWS, abs=1e-4)
 
 
 def test_f22_tune_stage_opens_shadows_and_the_black_stays_black():
@@ -1421,3 +1423,17 @@ def test_e1_blur_gives_the_very_same_pixels_without_take(monkeypatch):
 
 
 # E1-IMAGEM-END
+
+
+def test_l12_backlight_never_washes_the_subject():
+    """A backlit subject goes to the usual level: no brighter target and no extra Shadows."""
+    for level in (0.05, 0.1, 0.2, 0.3):
+        for backlight in (0.1, 0.25, 0.4, 0.9):
+            data = feats(lit50=0.5, q99=0.6, iso=100)
+            data.update(subject=level, subject_hi=level, subject_share=0.6, backlight=backlight)
+            c = propose(data)["controls"]
+            assert level * 2 ** c["exposure_ev"] <= tone.SUBJECT_TARGET + 1e-3, (level, backlight)
+            plain = propose({**data, "backlight": 0.0})["controls"]
+            assert c["exposure_ev"] >= plain["exposure_ev"]  # still opened by the subject alone
+            if c["exposure_ev"] < EV_MAX:
+                assert c["shadows"] == pytest.approx(tone.STYLE_SHADOWS, abs=1e-4)
