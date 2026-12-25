@@ -180,7 +180,8 @@ def _epoch(photo):
     return None if value is None else float(value)
 
 
-def _joins(stack, photo):
+def _joins(stack, photo, like=None):
+    """True when `photo` follows `stack`; `like` is the member it must look like (the last)."""
     last = stack[-1]
     first_t, last_t, t = _epoch(stack[0]), _epoch(last), _epoch(photo)
     if t is None or last_t is None or first_t is None or len(stack) >= MAX_STACK:
@@ -191,15 +192,33 @@ def _joins(stack, photo):
         return False
     if not 0 <= t - last_t <= BURST_SECONDS or t - first_t > BREAK_SECONDS:
         return False
-    return similarity(last["signature"], photo["signature"]) >= SIMILARITY_MIN
+    return similarity((like or last)["signature"], photo["signature"]) >= SIMILARITY_MIN
+
+
+def _bridges(stack, photo, after):
+    """True for a blown out frame whose neighbours on both sides look alike: it was the flash,
+    not another picture. It needs the next frame, so it never ends a stack."""
+    if after is None or photo["clipped"] <= CLIP_LIMIT:
+        return False
+    before = stack[-1]
+    anyway = {**before, "signature": photo["signature"]}
+    return _joins(stack, photo, anyway) and _joins([*stack, photo], after, before)
 
 
 def _runs(photos):
-    runs, current = [], []
-    for photo in photos:
-        if current and _joins(current, photo):
+    photos = list(photos)
+    runs, current, like = [], [], None
+    for index, photo in enumerate(photos):
+        if current and _joins(current, photo, like):
+            current.append(photo)
+            like = None
+            continue
+        after = photos[index + 1] if index + 1 < len(photos) else None
+        if current and like is None and _bridges(current, photo, after):
+            like = current[-1]  # the next one is compared with the frame before the flash
             current.append(photo)
             continue
+        like = None
         if len(current) >= 2:
             runs.append(current)
         current = [photo]

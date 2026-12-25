@@ -287,6 +287,11 @@
   margin: 8px 0 0;
 }
 
+/* A notice that is not an error. */
+.deliver .export-message.neutral {
+  color: var(--text);
+}
+
 .deliver .export-progress-box {
   margin-top: 12px;
   padding-top: 10px;

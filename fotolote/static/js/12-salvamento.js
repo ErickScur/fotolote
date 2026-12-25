@@ -344,8 +344,21 @@
     if (low) opts.priority = "low";  /* TELA-RAPIDA: a picture asked ahead never overtakes */
     const resp = await fetch(path, opts);
     if (!resp.ok) {
+      await previewRefused(resp);
       return null;
     }
     return resp.blob();
   }
+
+  /* PREVIA-MOTIVO-BEGIN: a refused picture carries the sentence of the program (`erro`). */
+  async function previewRefused(resp) {
+    let said = "";
+    try {
+      said = String((await resp.json()).erro || "");
+    } catch (_e) {
+      /* no words came: the general sentence of the place that asked is used */
+    }
+    if (said) throw Object.assign(new Error(said), { said: said });
+  }
+  /* PREVIA-MOTIVO-END */
 

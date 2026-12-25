@@ -195,7 +195,8 @@
         const pair = await Promise.all([
           previewBlob(photo, "after"),  /* the edit she has now */
           requestDraftBlob(example.id, example.controls),
-        ]).catch(function () {
+        ]).catch(function (err) {
+          if (err.said) return [];  /* refused: this example is left out, the offer stays */
           throw new Error(LOST_TEXT);  /* a failed fetch has no words of its own */
         });
         if (stale()) return;

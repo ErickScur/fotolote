@@ -21,6 +21,7 @@
     const resp = await fetch(path, opts);
     if (resp.status === 409) return DRAFT_REPLACED;
     if (!resp.ok) {
+      await previewRefused(resp);
       return null;
     }
     return resp.blob();
@@ -353,11 +354,13 @@
         if (job.reqSeq !== viewerRequestSeq) return;
         viewerBusy(false);
         proposalReady = true;
+        viewerMissing("");
         updateDecisionButtons();
         if (slotPhoto.before !== photo.id) {
           /* She moved a control before the original arrived: nothing else will ask for it. */
           const saved = photosMap()[photo.id] || photo;
-          const before = await previewBlob(saved, "before");
+          /* Refused, it stays as it was: the draft just drawn is not lost for it. */
+          const before = await previewBlob(saved, "before").catch(function () { return null; });
           if (before && job.reqSeq === viewerRequestSeq) {
             setSlotImage("before", byId("img-before"), before);
             slotPhoto.before = photo.id;
@@ -369,10 +372,12 @@
       if (job.reqSeq === viewerRequestSeq && job.nav === draftRun.nav) {
         viewerBusy(false);
         clearImages();
-        showBanner(originUnavailable()
+        const words = _err.said || (originUnavailable()
           ? "Sem a pasta das fotos não dá para mostrar a foto com o ajuste. "
             + "Use Localizar pasta."
           : "Falha ao carregar a prévia. Mexa de novo no controle ou abra a foto outra vez.");
+        viewerMissing(words);
+        showBanner(words);
       }
     } finally {
       if (draftRun.ctrl === ctrl) draftRun.ctrl = null;

@@ -88,6 +88,14 @@
       }
       node.ovImg = img;
       frame.appendChild(img);
+      /* Changed or gone from the folder: the room stays, with the reason, never a broken icon. */
+      let gone = null;
+      img.addEventListener("error", function () {
+        if (gone) return;
+        img.classList.add("hidden");
+        gone = makeEl("span", "mudou ou saiu da pasta", "film-missing");
+        frame.appendChild(gone);
+      });
     } else {
       frame.appendChild(makeEl("span", "não foi possível ler", "film-missing"));
       const again = makeEl("button", "Tentar ler de novo", "btn btn-quiet ov-cell-retry");
@@ -469,11 +477,15 @@
     byId("btn-ov-attention").addEventListener("click", function () {
       ovSetFilter("falhas", null);
     });
-    byId("btn-ov-stacks").addEventListener("click", function () { setStep(3); });
+    byId("btn-ov-stacks").addEventListener("click", function () {
+      setStep(3);
+      byId("stacks-title").focus();  /* the button she used left with its screen */
+    });
     byId("btn-stacks-back").addEventListener("click", function () {
       leaveStacks();
       ov.view = "grade";
       setStep(2);
+      byId("ov-grid").focus();  /* the button she used left with its screen */
     });
     byId("btn-leave-out").addEventListener("click", function () { toggleLeaveOutCurrent(); });
     byId("btn-follow-group").addEventListener("click", followGroupAgain);

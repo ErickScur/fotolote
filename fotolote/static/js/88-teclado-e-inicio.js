@@ -42,6 +42,30 @@
     el.addEventListener("change", function () { focusBack(el); });
   });
 
+  /* FOCO-PERTO-BEGIN: a button that goes grey or leaves drops the keyboard on the page;
+     the first of these that can take it does. */
+  function focusUsable(el) {
+    return Boolean(el) && el !== document.body && !el.disabled && el.isConnected !== false
+      && !el.classList.contains("hidden")
+      && !(el.closest && el.closest(".hidden, details:not([open]) > :not(summary)"));
+  }
+
+  function focusRescue(list) {
+    if (focusUsable(document.activeElement)) return;
+    const next = list.find(focusUsable);
+    if (next) next.focus();
+  }
+
+  /* After a question or a long work: what started it, else the nearest action left. */
+  function focusAfter(opener) {
+    const modal = byId("group-modal");
+    if (modal && !modal.classList.contains("hidden")) return;
+    const details = opener && opener.closest ? opener.closest("details:not([open])") : null;
+    focusRescue([opener, details && details.querySelector("summary"),
+      byId("btn-bulk-close"), byId("btn-ov-redo-auto"), byId("btn-open-folder")]);
+  }
+  /* FOCO-PERTO-END */
+
   function modalFocusables() {
     const list = [];
     if (!byId("modal-option-row").classList.contains("hidden")) list.push(byId("modal-option"));
@@ -169,6 +193,9 @@
     }
 
     if (tag === "input" || tag === "select" || tag === "textarea") {
+      if (state.currentStep === 2 && ev.target.type === "range" && ev.key.toLowerCase() === "x") {
+        showBanner("Solte o controle ou aperte Tab antes de usar o X.");
+      }
       return;
     }
 
@@ -277,6 +304,8 @@
       const done = await requestServer("/api/update/apply", "POST", {});
       byId("update-message").textContent =
         done && done.texto ? done.texto : "Versão nova pronta. O programa vai reabrir.";
+      /* This window belongs to the old version: nothing more is done on it. */
+      lockInterface(byId("update-message").textContent + " Esta janela pode ser fechada.");
     } catch (err) {
       byId("update-message").textContent = err.message;
       button.disabled = false;

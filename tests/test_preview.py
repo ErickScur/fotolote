@@ -851,13 +851,13 @@ def test_e1_source_hash_is_checked_again_only_when_size_or_date_change(tmp_path,
         cache.get_preview(source, "a.jpg", "jpeg", sha, {**tone.neutral(), "exposure_ev": ev})
     cache.get_thumbnail(source, "a.jpg", "jpeg", sha)
     assert digests == ["a.jpg"]
-    with pytest.raises(ValueError, match="alterado"):  # a wrong hash is still refused
+    with pytest.raises(ValueError, match="mudou"):  # a wrong hash is still refused
         cache.get_preview(source, "a.jpg", "jpeg", "0" * 64, tone.neutral())
     assert digests == ["a.jpg"]
     stamp = photo.stat().st_mtime_ns
     make_synthetic_jpeg(photo, width=320, height=240, rgb=(10, 200, 30))  # edited elsewhere
     os.utime(photo, ns=(stamp + 2_000_000_000, stamp + 2_000_000_000))
-    with pytest.raises(ValueError, match="alterado"):
+    with pytest.raises(ValueError, match="mudou"):
         cache.get_preview(source, "a.jpg", "jpeg", sha, {**tone.neutral(), "exposure_ev": 0.9})
     assert digests == ["a.jpg", "a.jpg"]
 

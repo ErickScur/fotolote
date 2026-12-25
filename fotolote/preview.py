@@ -25,6 +25,7 @@ from .color import SRGB, nef_params
 from .develop import MAX_PIXELS, encode, load_linear
 from .develop import reduce as develop_reduce  # E1-IMAGEM
 from .inventory import digest, linked
+from .selection import SelectionRefused
 
 # F46: the disk ceiling is a part of the free space, between these two; unused previews expire
 DEFAULT_MAX_BYTES = 200 * 1024 * 1024
@@ -50,6 +51,16 @@ RESERVED_NAME = re.compile(r"fotolote-[0-9a-f]{32}\.jpg")
 PREVIEW_WORKERS = 3  # screen previews decoded side by side (requests no longer wait in line)
 BASE_ENTRIES = 8  # reduced linear pictures kept in memory: a new adjustment skips the decoding
 BASE_MAX_BYTES = 192 * 1024 * 1024  # ...and never more than this (a detail picture is ~46 MB)
+CHANGED_TEXT = (
+    "Esta foto mudou na pasta depois de aberta. Devolva o arquivo original ou deixe a foto de fora."
+)
+GONE_TEXT = "Esta foto não está mais na pasta do ensaio."
+MISSING_FOLDER_TEXT = (
+    "Não foi possível encontrar esta pasta. Confira se ela continua no mesmo lugar."
+)
+LINKED_FOLDER_TEXT = "Esta pasta é um atalho. Escolha a pasta de verdade, com as fotos."
+NOT_A_FOLDER_TEXT = "Isto não é uma pasta. Escolha a pasta com as fotos."
+OVERLAP_TEXT = "Destino não pode ficar dentro da pasta de origem"
 DIGEST_MEMORY = 4096  # originals whose checked hash is remembered by size and date
 _PLANES = ThreadPoolExecutor(max_workers=3)  # colour planes of one exact reduction
 _STRIPS = ThreadPoolExecutor(max_workers=CROP_STRIPS)  # DETALHE: its own, filters use theirs
@@ -109,11 +120,13 @@ def validate_outside_source(target_path, source_dir):
 
     if source_dir is not None:
         src = Path(source_dir)
-        if not os.path.lexists(src) or linked(src):
-            raise ValueError("Pasta de origem inválida ou com link simbólico")
+        if not os.path.lexists(src):
+            raise SelectionRefused(MISSING_FOLDER_TEXT)
+        if linked(src):
+            raise SelectionRefused(LINKED_FOLDER_TEXT)
         resolved_source = src.resolve(strict=True)
         if not resolved_source.is_dir():
-            raise ValueError("Pasta de origem inválida")
+            raise SelectionRefused(NOT_A_FOLDER_TEXT)
         folded_target = Path(os.path.normcase(resolved_target))
         folded_source = Path(os.path.normcase(resolved_source))
         if (
@@ -124,7 +137,7 @@ def validate_outside_source(target_path, source_dir):
             or folded_source.is_relative_to(folded_target)
             or _same_tree(existing_target, resolved_source, existing_target == target)
         ):
-            raise ValueError("Destino não pode ficar dentro da pasta de origem")
+            raise ValueError(OVERLAP_TEXT)
     return target
 
 
@@ -462,10 +475,31 @@ class ProxyCache:
 
     # E1-IMAGEM-BEGIN
     def _check_source(self, src_file, expected_sha256):
-        if not os.path.lexists(src_file) or linked(src_file):
-            raise ValueError("Arquivo de origem inválido ou link simbólico")
-        if self._source_digest(src_file) != expected_sha256:
-            raise ValueError("Arquivo de origem foi alterado")
+        if not os.path.lexists(src_file):
+            raise SelectionRefused(GONE_TEXT)
+        if linked(src_file) or self._source_digest(src_file) != expected_sha256:
+            raise SelectionRefused(CHANGED_TEXT)
+
+    def check_unchanged(self, source_dir, rel_path, expected_sha256, stamp=None):
+        """F50: refuse to show a kept picture of an original that was replaced or deleted.
+
+        `stamp` is the (size, mtime_ns) saved by the last check of the session. The file is
+        read again only when neither it nor the one remembered here matches, so a date
+        rounded by the disk costs one reading and never a refusal. A folder out of reach or
+        a disk that does not answer is no proof of change.
+        """
+        src_file = Path(source_dir) / rel_path
+        try:
+            info = os.stat(src_file)
+            if stamp == (info.st_size, info.st_mtime_ns) and not linked(src_file):
+                return
+            if linked(src_file) or self._source_digest(src_file) != expected_sha256:
+                raise SelectionRefused(CHANGED_TEXT)
+        except FileNotFoundError:
+            if os.path.isdir(source_dir):
+                raise SelectionRefused(GONE_TEXT) from None
+        except OSError:
+            return
 
     def _source_digest(self, src_file):
         """sha256 of the original, read again only when its size or date changed (D-P5)."""

@@ -40,7 +40,7 @@ REASON_NO_ROOM = "Não há espaço livre suficiente no destino."
 REASON_MEMORY = "O computador estava com pouca memória livre."
 REASON_BUSY = "Este ensaio estava sendo gravado pela tela."
 REASON_UNEXPECTED = "Houve um problema inesperado ao gravar."
-REASON_SESSION = "Não encontrei este ensaio."
+REASON_SESSION = "Este ensaio não foi encontrado."
 REASON_NO_PHOTOS = "Este ensaio não tem mais fotos para gravar."
 PENDENCY = {
     REASON_FULL: ("Libere espaço no destino e clique em Tentar de novo.", "retry"),
@@ -183,6 +183,8 @@ class QueueStore:
     @contextmanager
     def _connect(self, write=False):
         if not self.db_path.exists():
+            if write:  # no database yet: there is no entry to change
+                raise QueueNotFound("Este ensaio não está na fila.")
             yield None
             return
         conn = sqlite3.connect(str(self.db_path), timeout=10, isolation_level=None)
@@ -472,6 +474,8 @@ class QueueStore:
             return json.loads(row["summary_json"]) if row and row["summary_json"] else None
 
     def set_summary(self, summary):
+        if summary is None and not self.db_path.exists():
+            return  # nothing to dismiss
         with self._connect(write=True) as conn:
             self._state_row(conn)
             conn.execute(

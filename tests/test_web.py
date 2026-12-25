@@ -1597,7 +1597,7 @@ def test_diagnostics_route_uses_injected_builder_and_reports_folder(tmp_path):
         assert status == 200 and body["arquivo"] == "fotolote-diagnostico.zip"
         assert body["texto"].startswith("Pacote criado")
         default_dir = tmp_path / "local_db" / "diagnosticos"
-        assert body["pasta"] == str(default_dir) and seen["out_dir"] == default_dir
+        assert body["pasta"] == default_dir.name and seen["out_dir"] == default_dir
         assert seen["log_dir"] == tmp_path / "logs"
         assert seen["db_path"] == server.db_path
     finally:
@@ -1879,7 +1879,7 @@ def test_f13_two_destinations_run_one_pass_and_both_conclude(make_server, tmp_pa
     assert [d["rotulo"] for d in status["destinos"]] == ["Pen Drive", "Banlek"]
     assert [d["resumo"]["exportadas"] for d in status["destinos"]] == [6, 6]
     assert status["resumo"]["exportadas"] == 12 and status["falhas"] == []
-    assert status["resumo"]["texto"] == "Pronto! 2 entregas gravadas."
+    assert status["resumo"]["texto"] == "Pronto! 2 entregas gravadas. 1 foto não pôde ser lida."
     assert status["destino"] == status["destinos"][0]["destino"] and status["perfil"] == "pen_drive"
     assert status["job"] == status["destinos"][0]["job"] and status["falhas"] == []
     assert len(list(pen.glob("*.jpg"))) == 6 and len(list(banlek.glob("*.jpg"))) == 6
@@ -1964,7 +1964,7 @@ def test_f13_one_destination_with_full_disk_pauses_alone_then_resume_finishes(
     final = wait_state(server, sid, "concluida")
     assert [d["estado"] for d in final["destinos"]] == ["concluida", "concluida"]
     assert len(list(banlek.glob("*.jpg"))) == 6 and tree_hashes(pen) == pen_hashes
-    assert final["resumo"]["texto"] == "Pronto! 2 entregas gravadas."
+    assert final["resumo"]["texto"] == "Pronto! 2 entregas gravadas. 1 foto não pôde ser lida."
 
 
 def test_f13_cancel_a_pass_with_two_destinations_and_start_again_completes(make_server, tmp_path):
@@ -2399,7 +2399,7 @@ def test_f20_state_tells_whether_the_photo_folder_is_still_there(make_server, tm
     code, state = call(server, f"/api/sessions/{sid}")
     assert code == 200 and state["origem"]["disponivel"] is False
     assert state["origem"]["texto"] == (
-        "Não encontrei a pasta das fotos deste ensaio. Ela pode ter mudado de lugar."
+        "Não foi possível encontrar a pasta das fotos deste ensaio. Ela pode ter mudado de lugar."
     )
 
 
@@ -2557,7 +2557,9 @@ def test_f20_archive_and_restore_over_http(make_server, tmp_path):
     assert code == 200
     assert body["arquivo"].startswith("fotolote-ajustes-fotos_ensaio-")
     assert body["arquivo"].endswith(".json") and (dest / body["arquivo"]).exists()
-    assert body["texto"] == "Criei a cópia dos ajustes deste ensaio. As fotos não foram copiadas."
+    assert (
+        body["texto"] == "A cópia dos ajustes deste ensaio foi criada. As fotos não foram copiadas."
+    )
     assert body["pasta"] == str(dest)
 
     assert call(server, "/api/archive/restore")[1]["estado"] == "nenhuma"
@@ -3136,7 +3138,7 @@ def test_f11_stacks_start_empty_with_plain_text_and_default_criteria(make_server
             "olhos": False,
             "olhos_disponivel": False,
         },
-        "texto": "Ainda não procurei fotos parecidas.",
+        "texto": "As fotos parecidas ainda não foram procuradas.",
         "pilhas": [],
     }
 
@@ -3157,7 +3159,7 @@ def test_f11_end_to_end_build_choose_keep_all_and_state(make_server, tmp_path):
     body = wait_stacks(server, sid, "pronta", "falhou")
     assert body["estado"] == "pronta" and body["feitas"] == body["total"] == 8
     assert body["criterios"]["olhos"] is False and body["criterios"]["olhos_disponivel"] is False
-    assert body["texto"] == "Encontrei 2 grupos de fotos parecidas (7 fotos)."
+    assert body["texto"] == "2 grupos de fotos parecidas encontrados (7 fotos)."
     names = photo_names(server, sid)
     assert sorted(sorted(names[f["id"]] for f in s["fotos"]) for s in body["pilhas"]) == [
         ["R1_0.jpg", "R1_1.jpg", "R1_2.jpg", "R1_3.jpg"],
@@ -3221,7 +3223,9 @@ def test_f11_errors_are_plain_and_never_500(make_server, tmp_path):
     )
     assert code == 400 and err["erro"] == "Esta foto não está neste grupo de fotos parecidas."
     code, err = call(server, f"{base}/naoexiste/choose", "POST", {"source_id": other_stack_photo})
-    assert code == 404 and err["erro"] == "Não encontrei este grupo de fotos parecidas."
+    assert (
+        code == 404 and err["erro"] == "Não foi possível encontrar este grupo de fotos parecidas."
+    )
     code, err = call(server, f"{base}/naoexiste/keep-all", "POST", {"manter": True})
     assert code == 404 and "erro" in err
     for hostile in (None, 5, [1], {"a": 1}, "", "x" * 5000, True):
@@ -3271,7 +3275,7 @@ def test_f11_build_while_calculating_is_refused_and_olhos_is_ignored(
     assert started["texto"] == "Procurando fotos parecidas..."
     assert entered.wait(5)
     code, err = call(server, f"/api/sessions/{sid}/stacks/build", "POST", {})
-    assert code == 400 and "procurando" in err["erro"]
+    assert code == 400 and "andamento" in err["erro"]
     code, mid = call(server, f"/api/sessions/{sid}/stacks")  # the screen keeps answering
     assert code == 200 and mid["estado"] == "calculando" and mid["total"] == 8
     code, _ = call(server, f"/api/sessions/{sid}")
@@ -3292,7 +3296,7 @@ def test_f11_stacks_survive_a_failed_build_and_report_it(make_server, tmp_path, 
     monkeypatch.setattr(stacks_module, "build", boom)
     call(server, f"/api/sessions/{sid}/stacks/build", "POST", {})
     failed = wait_stacks(server, sid, "falhou")
-    assert failed["texto"] == "Não consegui procurar fotos parecidas. Tente de novo."
+    assert failed["texto"] == "Não foi possível procurar fotos parecidas. Tente de novo."
     assert "privado" not in json.dumps(failed)
 
 
@@ -3306,7 +3310,7 @@ def test_f11_zero_stacks_text(make_server, tmp_path):
     sid = state["session_id"]
     call(server, f"/api/sessions/{sid}/stacks/build", "POST", {})
     body = wait_stacks(server, sid, "pronta")
-    assert body["pilhas"] == [] and body["texto"] == "Não encontrei fotos parecidas neste ensaio."
+    assert body["pilhas"] == [] and body["texto"] == "Nenhuma foto parecida neste ensaio."
 
 
 def test_f11_server_close_stops_the_manager_before_closing_sessions(tmp_path):
@@ -3416,7 +3420,10 @@ def test_f22_redo_automatic_route_errors_are_plain(make_server, tmp_path):
     source.rename(tmp_path / "outro_lugar")
     code, body = call(server, f"/api/sessions/{state['session_id']}/redo-automatic", "POST", {})
     assert code == 400
-    assert "Não encontrei a pasta das fotos" in body["erro"] and str(tmp_path) not in body["erro"]
+    assert (
+        "Não foi possível encontrar a pasta das fotos" in body["erro"]
+        and str(tmp_path) not in body["erro"]
+    )
     request_no_token = request(
         f"{server.base_url}/api/sessions/{state['session_id']}/redo-automatic", method="POST"
     )
@@ -3624,7 +3631,7 @@ def test_thumb_route_errors_are_plain(l05, tmp_path):
     (source / "B_03.jpg").rename(source.parent / "sumiu.jpg")
     code, body = call(server, f"/api/sessions/{sid}/photos/{ids['B_03.jpg']}/thumb")
     assert_plain_error(code, body, 400, tmp_path)
-    assert body["erro"] == "Não consegui montar a miniatura desta foto."
+    assert body["erro"] == "Esta foto não está mais na pasta do ensaio."  # F50: says why
     assert raw_get(server, f"/api/sessions/{sid}/photos/{ids['B_02.jpg']}/thumb")[0] == 200
 
 
@@ -4045,7 +4052,7 @@ def test_thumb_route_survives_any_decoder_error(l05, monkeypatch, tmp_path):
     for name in ("A_00.jpg", "A_01.jpg", "A_03.jpg"):
         code, body = call(server, f"/api/sessions/{sid}/photos/{ids[name]}/thumb")
         assert_plain_error(code, body, 400, tmp_path)
-        assert body["erro"] == "Não consegui montar a miniatura desta foto."
+        assert body["erro"] == "Não foi possível montar a miniatura desta foto."
     monkeypatch.undo()
     assert raw_get(server, f"/api/sessions/{sid}/photos/{ids['A_00.jpg']}/thumb")[0] == 200
 
@@ -4149,7 +4156,9 @@ def test_routes_refuse_to_write_while_the_photo_folder_is_out_of_reach(l05, tmp_
     group = next(p for p in state["photos"] if p["id"] == ids["A_00.jpg"])["group_id"]
     chosen = [ids["A_01.jpg"], ids["A_03.jpg"]]
     source.rename(source.with_name("desligada"))
-    text = "Não encontrei a pasta das fotos deste ensaio. Ela pode ter mudado de lugar."
+    text = (
+        "Não foi possível encontrar a pasta das fotos deste ensaio. Ela pode ter mudado de lugar."
+    )
     base = f"/api/sessions/{sid}"
     selection = {"source_ids": chosen, "reference_source_id": ids["A_00.jpg"],
                  "controls": {"shadows": 0.3}}  # fmt: skip
@@ -4507,7 +4516,7 @@ def test_open_job_runs_outside_the_server_lock_and_reports_progress(
     assert now["segundos_restantes"] is None and now["session_id"] is None and now["erro"] is None
     assert isinstance(now["segundos_passados"], int)
     code, busy = call(server, "/api/sessions", "POST", {"source_dir": str(folder)})
-    assert code == 409 and busy == {"erro": "Já estou abrindo uma pasta. Aguarde terminar."}
+    assert code == 409 and busy == {"erro": "Uma pasta já está sendo aberta. Aguarde terminar."}
     slow_open.release.set()
     done = wait_job(server, job, "concluido")
     new_sid = done["session_id"]

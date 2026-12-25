@@ -60,7 +60,18 @@
     }
   }
 
+  /* SEM-FOTO-BEGIN: where a picture did not come, the place says why. */
+  function viewerMissing(words) {
+    ["before", "after", "review"].forEach(function (slot) {
+      const note = byId("missing-" + slot);
+      note.textContent = words;
+      note.classList.toggle("hidden", !words);
+    });
+  }
+  /* SEM-FOTO-END */
+
   function clearImages() {
+    viewerMissing("");
     [["before", "img-before"], ["after", "img-after"], ["review", "img-review"]].forEach(function (pair) {
       byId(pair[1]).removeAttribute("src");
       if (slotUrls[pair[0]]) URL.revokeObjectURL(slotUrls[pair[0]]);

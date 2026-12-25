@@ -283,6 +283,8 @@
     if (queueActive() || !queueUi.awakeTouched) awake.checked = Boolean(data.manter_acordado);
     awake.disabled = !available || queueActive() || queueUi.busy;
     byId("queue-awake-unavailable").classList.toggle("hidden", available);
+    awake.setAttribute("aria-describedby",
+      available ? "queue-awake-help" : "queue-awake-help queue-awake-unavailable");
     byId("queue-message").textContent = queueUi.message;
     setAlertRole("queue-message", Boolean(queueUi.message));
     renderQueueButton();
@@ -302,7 +304,17 @@
     }, QUEUE_POLL_MS);
   }
 
+  /* The queue records without this step asking: when the open shoot moves in it, ask. */
+  function queuedState() {
+    return queueEntries().filter(function (entry) {
+      return entry.sessao === state.sessionId;
+    }).map(function (entry) {
+      return entry.id + " " + entry.estado;
+    }).join();
+  }
+
   function applyQueue(body) {
+    const before = queuedState();
     queueUi.data = body && typeof body === "object" ? body : null;
     queueUi.pollErrors = 0;
     if (!queueActive()) queueUi.confirmingCancel = false;
@@ -313,6 +325,7 @@
     }
     renderQueue();
     scheduleQueuePoll();
+    if (before && before !== queuedState()) refreshExportStatus();
   }
 
   async function refreshQueue() {
@@ -373,6 +386,7 @@
     const sid = state.sessionId;
     queueUi.busy = true;
     byId("export-queue-message").textContent = "";
+    byId("export-queue-message").classList.remove("neutral");
     renderQueueButton();
     try {
       const payload = Object.assign({ sessao: sid }, exportOptions());
@@ -380,6 +394,7 @@
       ++queueUi.seq;
       applyQueue(body);
       byId("export-queue-message").textContent = QUEUE_QUEUED_TEXT;
+      byId("export-queue-message").classList.add("neutral");
       setAlertRole("export-queue-message", false);
     } catch (err) {
       byId("export-queue-message").textContent = err.message;

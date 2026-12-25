@@ -132,7 +132,7 @@ def test_source_status_present_renamed_emptied_and_missing_drive(tmp_path):
     status = rev.source_status()
     assert status["disponivel"] is False
     assert status["texto"] == (
-        "Não encontrei a pasta das fotos deste ensaio. Ela pode ter mudado de lugar."
+        "Não foi possível encontrar a pasta das fotos deste ensaio. Ela pode ter mudado de lugar."
     )
     assert rev.get_state()["origem"] == status
 
@@ -312,7 +312,7 @@ def test_relink_whole_folder_moved_is_exact_and_reads_from_the_new_place(tmp_pat
     assert plan["encontradas"] == 6
     assert plan["faltando"] == 0 and plan["alteradas"] == 0 and plan["mudaram_de_lugar"] == 0
     assert plan["exata"] is True
-    assert plan["texto"].startswith("Encontrei todas as 6 fotos")
+    assert plan["texto"].startswith("As 6 fotos estão")
     archive.apply_relink(rev, new, plan)
     assert rev.source_status()["disponivel"] is True
     assert Path(rev._session_row()["source_dir"]) == new.resolve()
@@ -356,7 +356,7 @@ def test_relink_missing_and_modified_files_are_not_linked(tmp_path):
     assert plan["alteradas"] == 1
     assert plan["exata"] is False
     assert plan["texto"] == (
-        "Encontrei 4 de 6 fotos nesta pasta. 2 fotos não estão aqui. "
+        "4 de 6 fotos estão nesta pasta. 2 fotos não estão aqui. "
         "1 foto com o mesmo nome tem conteúdo diferente e não foi usada."
     )
     row = rev._conn.execute(
@@ -1268,7 +1268,7 @@ def test_copy_disk_full_while_writing_leaves_nothing_of_ours(tmp_path, monkeypat
     rev.close()
 
 
-@pytest.mark.parametrize("code, word", [(errno.ENOSPC, "espaço"), (errno.EIO, "não consegui")])
+@pytest.mark.parametrize("code, word", [(errno.ENOSPC, "espaço"), (errno.EIO, "não foi possível")])
 def test_copy_failed_sync_is_not_success(tmp_path, monkeypatch, code, word):
     rev, dest = copy_setup(tmp_path)
 
@@ -1505,11 +1505,16 @@ def test_copy_name_taken_between_the_check_and_the_promotion(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == [other.name, "nome-2.json", "nome.json"]
 
 
-def test_copy_failed_promotion_removes_only_what_it_created(tmp_path, monkeypatch):
+@pytest.mark.parametrize("method", ["renomeia", "reserva"])
+def test_copy_failed_promotion_removes_only_what_it_created(tmp_path, monkeypatch, method):
     def fail(*_args):
         raise OSError(errno.EIO, "falha")
 
-    monkeypatch.setattr(archive.os, "replace", fail)
+    if method == "reserva":
+        monkeypatch.setattr(export, "_rename_exclusive", lambda tmp, final: False)
+        monkeypatch.setattr(archive.os, "replace", fail)
+    else:
+        monkeypatch.setattr(export, "_rename_exclusive", fail)
     with pytest.raises(ValueError, match="Nenhum arquivo foi criado"):
         archive._write_new(tmp_path, "nome", b"meu")
     assert list(tmp_path.iterdir()) == []

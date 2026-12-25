@@ -83,9 +83,12 @@ img.provisional {
   min-height: 40px;
   gap: 4px;
   justify-content: center;
-  white-space: nowrap;
+  /* The whole text shows: in half a column it goes to a second line, inside the same height. */
+  white-space: normal;
+  text-align: center;
+  line-height: 1.2;
   font-size: 13px;
-  padding: 4px 8px;
+  padding: 3px 4px;
   border: 1px solid var(--control-line);
   border-radius: var(--radius);
   background: var(--card);
@@ -480,3 +483,15 @@ img.provisional {
 }
 /* F34-END */
 
+/* FALHA-AO-SALVAR-BEGIN: the whole sentence shows; the name gives it the room, so the top
+   line does not grow. */
+.save-box:has(.save-state.save-failed) .session-name {
+  display: none;
+}
+
+.save-state.save-failed {
+  grid-row: 1 / span 2;
+  min-width: 7.5em;
+  white-space: normal;
+}
+/* FALHA-AO-SALVAR-END */

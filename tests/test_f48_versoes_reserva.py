@@ -101,5 +101,5 @@ def test_an_empty_file_of_someone_else_stays_and_is_reported(
     assert (result["summary"]["exported"], result["summary"]["failed"]) == (1, 1)
     assert (empty.stat().st_size, empty.stat().st_mtime_ns) == (0, 10**18)
     reasons = [i["reason"] for i in export.list_items(rev, result["job_id"]) if i["reason"]]
-    assert reasons == [export.REASON_EXISTS]
+    assert reasons == [export.REASON_EMPTY.format(empty.name)]
     rev.close()

@@ -1,10 +1,14 @@
 """Double-click launcher: private data folder, single instance, Edge app window, clean exit."""
 
 import argparse
+import errno
+import http.client
+import io
 import json
 import logging
 import os
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -12,10 +16,14 @@ import webbrowser
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import frozen, update, web
+from . import frozen, queue, update, web
 from .version import __version__
 
 LOCK_NAME = "fotolote.lock"
+ALIVE_NAME = "fotolote.vivo"  # held by the running program; only the end of the process frees it
+PAGE_TITLE = b"<title>Fotolote</title>"  # how a program on the port is recognised
+PAGE_HEAD_BYTES = 4096
+EXIT_GRACE_SECONDS = 15.0  # for reading threads, once every recording has ended
 MUTEX_NAME = "FotoloteInstanceMutex"  # also read by the installer to know the program is open
 LOCK_WAIT_SECONDS = 10.0  # a second double click waits this long for a starting instance
 LOCK_FRESH_SECONDS = 30.0  # an older lock of a silent process is not trusted (pid reuse)
@@ -31,12 +39,21 @@ START_ERROR_TEXT = (
     "Se continuar, o registro do que aconteceu está na pasta Fotolote\\logs, dentro da pasta "
     "de dados do Windows (%LOCALAPPDATA%). Mande esse registro para quem cuida do programa."
 )
+BROKEN_INSTALL_TEXT = (
+    "Falta uma parte do programa. Instale o Fotolote de novo pelo instalador mais recente.\n\n"
+    "Suas fotos e escolhas continuam guardadas."
+)
+BUSY_TEXT = (
+    "O Fotolote já está aberto e ainda não respondeu, ou está terminando de gravar e fechar. "
+    "Espere um minuto e abra de novo.\n\nSe continuar assim, reinicie o computador."
+)
 ADDRESS_TEXT = (
-    "O Fotolote está aberto, mas não consegui abrir o navegador sozinho.\n\n"
+    "O Fotolote está aberto, mas o navegador não abriu sozinho.\n\n"
     "Copie o endereço abaixo (Ctrl+C nesta janela) e cole na barra de endereços de um "
     "navegador:\n\n{url}"
 )
 LOG = logging.getLogger("fotolote.launcher")
+_HELD = []  # keeps the instance holder of a closing program from being collected
 
 
 def resolve_home(env=None, platform=None, home=None):
@@ -84,15 +101,79 @@ def browser_command(url, platform, edge_path, profile_dir):
     return None
 
 
-def acquire_lock(lock_path, url):
-    """Create the private lock file atomically; False if one already exists."""
+def acquire_lock(lock_path, url, **extra):
+    """Create the private lock file with its content, atomically; False if one already exists.
+
+    It is written aside and then given its name, so nobody ever reads it half made.
+    """
+    lock_path = Path(lock_path)
+    data = {"pid": os.getpid(), "url": url, **extra}
+    fd, temp = tempfile.mkstemp(prefix=lock_path.name + ".", dir=lock_path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        try:
+            if os.name == "nt":
+                os.rename(temp, lock_path)  # Windows never renames over a file
+            else:
+                os.link(temp, lock_path)
+        except FileExistsError:
+            return False
+        except OSError:  # a disk that cannot do it: exclusive, filled right after
+            return _create_in_place(lock_path, data)
+        return True
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def _create_in_place(lock_path, data):
     try:
         fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError:
         return False
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump({"pid": os.getpid(), "url": url}, handle)
+        handle.write(json.dumps(data))
     return True
+
+
+def _system_lock(handle):
+    """Exclusive lock of the system on an open file; OSError when another process has it."""
+    if os.name == "nt":  # pragma: no cover - needs Windows
+        import msvcrt
+
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def hold_instance(home):
+    """A system lock kept while this process lives; None when another process has it.
+
+    The system frees it when the process ends, however it ends. A disk that cannot lock gives
+    a holder that guards nothing (`_guards` is False): that must never keep her out.
+    """
+    handle = None
+    try:
+        handle = open(Path(home) / ALIVE_NAME, "a+b")  # noqa: SIM115 - kept open
+        _system_lock(handle)
+        return handle
+    except OSError as exc:
+        busy = {errno.EACCES, errno.EAGAIN, errno.EDEADLK, getattr(errno, "EDEADLOCK", None)}
+        refused = handle is not None and exc.errno in busy
+        if handle is not None:
+            handle.close()
+        if refused:
+            return None
+        LOG.error("Trava do programa indisponível (%s)", type(exc).__name__)
+        return io.BytesIO()
+
+
+def _guards(holder):
+    """True when the holder really keeps other processes out."""
+    return not isinstance(holder, io.BytesIO)
 
 
 def read_lock(lock_path):
@@ -107,13 +188,24 @@ def release_lock(lock_path, url):
     """Remove the lock only if it is still ours."""
     data = read_lock(lock_path)
     if data is not None and data.get("url") == url:
-        Path(lock_path).unlink(missing_ok=True)
+        _remove_if_same(lock_path, data)
 
 
-def _remove_if_same(lock_path, seen):
-    """Remove a stale lock only if nobody replaced it since we read it."""
-    if read_lock(lock_path) == seen:
-        Path(lock_path).unlink(missing_ok=True)
+def _remove_if_same(lock_path, seen, wait_seconds=LOCK_WAIT_SECONDS):
+    """Remove a lock only if nobody replaced it since we read it.
+
+    Windows refuses while another click is reading it: try again, and leave it after the limit.
+    """
+    deadline = time.monotonic() + wait_seconds
+    while read_lock(lock_path) == seen:
+        try:
+            Path(lock_path).unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                LOG.error("A trava do programa continua em uso")
+                return
+            time.sleep(0.05)
 
 
 def pid_running(pid):
@@ -158,15 +250,31 @@ def take_instance_mutex(platform=None, kernel=None):
         return None
 
 
-def instance_alive(url, timeout=1.5, opener=urllib.request.urlopen):
+_LOCAL_ONLY = urllib.request.build_opener(urllib.request.ProxyHandler({}), update._NoRedirect).open
+
+
+def instance_alive(url, timeout=1.5, opener=_LOCAL_ONLY):
+    """True when Fotolote itself answers there: another program may have reused the port."""
     try:
         parsed = urlparse(url)
         if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or not parsed.port:
             return False
-        with opener(url, timeout=timeout) as resp:
-            return resp.status == 200
-    except (OSError, ValueError):
+    except ValueError:
         return False
+    found = []
+
+    def ask():
+        try:
+            with opener(url, timeout=timeout) as resp:
+                found.append(resp.status == 200 and PAGE_TITLE in resp.read(PAGE_HEAD_BYTES))
+        except (OSError, ValueError, http.client.HTTPException):
+            pass
+
+    # The socket limit is per read; the thread bounds an answer that only trickles.
+    thread = threading.Thread(target=ask, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    return bool(found) and found[0]
 
 
 def _default_message_box(title, text):
@@ -219,7 +327,7 @@ def _stale_or_alive(
                 break
         else:
             return None
-    _remove_if_same(lock_path, data)
+    _remove_if_same(lock_path, data, wait_seconds)
     return None
 
 
@@ -233,6 +341,34 @@ def _is_fresh(lock_path):
 def _hard_exit(code):  # pragma: no cover - ends the real process
     logging.shutdown()
     os._exit(code)
+
+
+def _missing_screen_parts():
+    """Parts of the screen that are not where the program was installed."""
+    wanted = [web.STATIC_DIR / "index.html"]
+    for folder, names in web.SCREEN_PARTS.values():
+        wanted += [web.STATIC_DIR / folder / name for name in names]
+    return [part for part in wanted if not part.is_file()]
+
+
+def _wait_for_recordings():
+    """Work that writes and did not stop in time ends by itself: ending would cut it."""
+    names = (
+        web.EXPORT_THREAD_PREFIX,
+        queue.THREAD_NAME,
+        "fotolote-restore",  # archive: decisions being restored
+        "fotolote-relink-",  # archive: photos being looked for in another folder
+    )
+    for thread in threading.enumerate():
+        if thread is not threading.current_thread() and thread.name.startswith(names):
+            thread.join()
+
+
+def _end_if_stuck(seconds, hard_exit):
+    """A read stuck on a disk that stopped answering must not keep the closed program alive."""
+    timer = threading.Timer(seconds, hard_exit, args=(0,))
+    timer.daemon = True  # an exit that goes well takes the timer with it
+    timer.start()
 
 
 def _watch_idle(server, idle_seconds, poll, done, clock=time.monotonic):
@@ -366,7 +502,9 @@ def main(
     hard_exit=_hard_exit,
     idle_seconds=IDLE_SECONDS,
     idle_poll=IDLE_POLL_SECONDS,
+    lock_wait=LOCK_WAIT_SECONDS,
 ):
+    real_program = argv is None  # the double click, not a test or a tool calling main
     parser = argparse.ArgumentParser(prog="fotolote.launcher")
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--no-browser", action="store_true")
@@ -388,6 +526,7 @@ def main(
     server = None
     url = None
     owns_lock = False
+    holder = None
     leaving = threading.Event()  # set once the installer was launched
     done = threading.Event()  # set when this run ends: stops the idle watcher
     try:
@@ -397,31 +536,60 @@ def main(
             logging_setup(paths["logs"])
         except Exception as exc:  # noqa: BLE001 - logging is optional for the photographer
             LOG.error("Registro em arquivo indisponível (%s)", type(exc).__name__)
-        running = _stale_or_alive(paths["lock"], alive) if paths["lock"].exists() else None
+        home_dir = paths["lock"].parent
+        running = None
+        deadline = time.monotonic() + lock_wait
+        while holder is None:
+            seen = read_lock(paths["lock"]) or {}
+            if isinstance(seen.get("url"), str) and alive(seen["url"]):
+                running = seen["url"]
+                break
+            holder = hold_instance(home_dir)
+            if holder is None:  # another process: starting, recording or closing
+                if time.monotonic() >= deadline:
+                    message_box("Fotolote", BUSY_TEXT)
+                    return 1
+                time.sleep(0.25)
+        if running is None and paths["lock"].exists():
+            seen = read_lock(paths["lock"])
+            if _guards(holder) and seen and seen.get("trava"):
+                _remove_if_same(paths["lock"], seen, lock_wait)  # its maker is gone
+            else:  # no system lock to trust, the previous version, or an unreadable lock
+                running = _stale_or_alive(paths["lock"], alive, wait_seconds=lock_wait)
+            if running is None and paths["lock"].exists():  # silent but running, or still in use
+                message_box("Fotolote", BUSY_TEXT)
+                return 1
+        if running is None:
+            missing = _missing_screen_parts()
+            if missing:
+                for part in missing:
+                    LOG.error(
+                        "Tela incompleta: falta a parte %s (%s)",
+                        part.stem.replace("-", " "),
+                        part.suffix[1:],
+                    )
+                message_box("Fotolote", BROKEN_INSTALL_TEXT)
+                return 1
+            server = create_server(
+                paths["db"],
+                paths["cache"],
+                port=args.port,
+                log_dir=paths["logs"],
+                diagnostics_dir=paths["diagnostics"],
+            )
+            url = f"{server.base_url}/?token={server.token}"
+            promise = {"trava": 1} if _guards(holder) else {}
+            if not acquire_lock(paths["lock"], url, **promise):
+                running = _stale_or_alive(paths["lock"], alive, wait_seconds=lock_wait)
+                if not running and not acquire_lock(paths["lock"], url, **promise):
+                    message_box("Fotolote", BUSY_TEXT)
+                    return 1
         if running:
             if not args.no_browser:
                 _open_existing(
                     running, platform, env, paths, popen, open_browser, edge_exists, message_box
                 )
             return 0
-        server = create_server(
-            paths["db"],
-            paths["cache"],
-            port=args.port,
-            log_dir=paths["logs"],
-            diagnostics_dir=paths["diagnostics"],
-        )
-        url = f"{server.base_url}/?token={server.token}"
-        if not acquire_lock(paths["lock"], url):
-            running = _stale_or_alive(paths["lock"], alive)
-            if running:
-                if not args.no_browser:
-                    _open_existing(
-                        running, platform, env, paths, popen, open_browser, edge_exists, message_box
-                    )
-                return 0
-            if not acquire_lock(paths["lock"], url):
-                raise OSError("lock busy")
         owns_lock = True
         take_instance_mutex(platform)
         _start_updater(server, paths, update_transport, leaving)
@@ -456,11 +624,19 @@ def main(
     finally:
         done.set()
         if server is not None:
-            server.server_close()
+            try:
+                server.server_close()
+            finally:
+                _wait_for_recordings()
         if owns_lock:
             release_lock(paths["lock"], url)
         if leaving.is_set():
             hard_exit(0)  # no leftover thread may hold the process open under the installer
+        if real_program and server is not None:
+            _end_if_stuck(EXIT_GRACE_SECONDS, hard_exit)
+            _HELD.append(holder)  # stays held until the process is really gone
+        elif holder is not None:
+            holder.close()
 
 
 if __name__ == "__main__":

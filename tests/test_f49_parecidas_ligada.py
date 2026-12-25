@@ -338,8 +338,14 @@ def test_a_search_that_loses_the_photos_stores_nothing_and_is_redone(
         return features.linear_thumbnail(path, kind, size)
 
     mgr = manager(reader=reader)
+    if how == "reads failing" and moment == "large":  # F50: the folder is there: no stop
+        assert prepare(mgr, rev)["estado"] == "pronta"
+        assert not any(f["sugerida"] for s in rev.get_stacks()["pilhas"] for f in s["fotos"])
+        return
     assert prepare(mgr, rev)["estado"] == "falhou"
-    assert mgr.body(rev)["texto"] == session.STACKS_FOLDER_TEXT
+    # F50: only a folder that left is called missing
+    text = session.STACKS_FOLDER_TEXT if how == "folder gone" else session.STACKS_FAILED_TEXT
+    assert mgr.body(rev)["texto"] == text
     assert rev.stack_outdated() and rev.get_stacks()["pilhas"] == []
     if how == "folder gone":
         away.rename(source)

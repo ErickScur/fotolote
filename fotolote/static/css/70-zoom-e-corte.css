@@ -476,3 +476,17 @@
   font-size: 13px;
 }
 
+/* SEM-FOTO-BEGIN: a picture with no source leaves its room empty, never a broken icon. */
+img:not([src]),
+img[src=""] {
+  visibility: hidden;
+}
+
+.viewer-missing {
+  position: absolute;
+  inset: 45% 16px auto;
+  margin: 0;
+  text-align: center;
+  color: var(--text);
+}
+/* SEM-FOTO-END */

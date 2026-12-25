@@ -250,6 +250,11 @@
       : formatCount(moved) + " fotos mudaram enquanto o programa calculava e ficaram como estão.");
   }
 
+  /* "Parado. Nenhuma foto mudou." is about the last work: the next one takes it away. */
+  function ovForgetStopped() {
+    if (/^Parado\./.test(byId("bulk-result-text").textContent)) ovHideResult();
+  }
+
   function ovHideResult() {
     byId("bulk-result").classList.add("hidden");
     byId("bulk-result-text").textContent = "";
@@ -418,7 +423,7 @@
   function ovWorking(count) {
     if (count < 2) return;
     ov.keepResult = true;
-    byId("bulk-result-text").textContent = "Aplicando a " + formatCount(count) + " fotos…";
+    byId("bulk-result-text").textContent = "Aplicando a " + countWords(count, "foto", "fotos") + "…";
     byId("btn-bulk-undo").classList.add("hidden");
     byId("bulk-result").classList.remove("hidden");
   }
@@ -444,7 +449,10 @@
   }
 
   function workStart(title) {
+    ovForgetStopped();
     const epoch = workBegin(false);
+    longWork.opener = focusUi.modalOpener || focusUi.last || document.activeElement;
+    longWork.stopped = false;
     byId("long-work-title").textContent = title;
     workBusy(true);
     workPoll(epoch);
@@ -470,6 +478,12 @@
     longWork.timer = null;
     byId("long-work").classList.add("hidden");
     if (longWork.on) workBusy(false);
+    if (longWork.stopped) {
+      /* Once the one that asked has let its buttons go. */
+      const opener = longWork.opener;
+      longWork.stopped = false;
+      setTimeout(function () { focusAfter(opener); }, 0);
+    }
   }
 
   async function workFinished() {
@@ -521,6 +535,7 @@
 
   async function workStop() {
     const epoch = longWork.epoch;
+    longWork.stopped = true;
     byId("btn-long-work-stop").disabled = true;
     try {
       const view = await requestServer(longWork.base + "/cancel", "POST", {});
@@ -533,7 +548,7 @@
   /* ANDAMENTO-LONGO-END */
 
   /* ---- redo the first automatic edit on the photos she has not touched (F22) ---- */
-  const OV_REDO_TEXT = "Refazer a edição automática das fotos que eu não mexi";
+  const OV_REDO_TEXT = "Refazer a edição automática das fotos sem ajuste à mão";
 
   function renderOvRedo() {
     const button = byId("btn-ov-redo-auto");

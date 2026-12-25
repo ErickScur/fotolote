@@ -12,6 +12,7 @@ import os
 import secrets
 import threading
 import unicodedata
+from collections import Counter
 from pathlib import Path
 
 from . import alerts, applog, opening
@@ -20,13 +21,13 @@ from .preview import validate_outside_source
 
 PHOTO_SUFFIXES = {".jpg", ".jpeg", ".mpo", ".nef"}
 CHUNK = 1024 * 1024
-NOT_FOUND_TEXT = "Não encontrei essa pasta. Confira o caminho e tente de novo."
+NOT_FOUND_TEXT = "Essa pasta não foi encontrada. Confira o caminho e tente de novo."
 INSIDE_TEXT = "Escolha uma pasta de fotos que não contenha os dados do programa."
-RUNNING_TEXT = "Já estou conferindo uma pasta para este ensaio. Aguarde ou cancele."
+RUNNING_TEXT = "Uma pasta deste ensaio já está sendo conferida. Aguarde ou cancele."
 NOT_READY_TEXT = "Não há uma conferência pronta para confirmar."
 NONE_FOUND_TEXT = "Nenhuma foto deste ensaio foi encontrada nessa pasta."
 APPLIED_TEXT = "Pronto. O ensaio agora usa a pasta nova."
-FAILED_TEXT = "Não consegui terminar a conferência desta pasta. Tente de novo."
+FAILED_TEXT = "Não foi possível terminar a conferência desta pasta. Tente de novo."
 CANCELLED_TEXT = "Conferência cancelada. Nada foi alterado."
 WORKING_TEXT = "Conferindo as fotos desta pasta."
 
@@ -126,29 +127,59 @@ def _choose(paths, wanted):
     return same_name[0] if same_name else min(paths)
 
 
+LOST_SHOWN = 5
+
+
+def _assign(wanted, by_hash, share):
+    """key -> file of the same content, from (key, sha256, old path). The old path is taken
+    first, then the same name, then any: a file is repeated only with `share`, when no identical
+    one is free."""
+    mapping, used = {}, set()
+    for exact, named in ((True, False), (False, True), (False, False)):
+        for key, checksum, rel in wanted:
+            free = [p for p in by_hash.get(checksum, ()) if p not in used]
+            if exact:
+                free = [p for p in free if p == rel]
+            elif named:
+                free = [p for p in free if Path(p).name == Path(rel).name]
+            elif not free and share:
+                free = by_hash.get(checksum, [])
+            if key not in mapping and free:
+                mapping[key] = _choose(free, rel)
+                used.add(mapping[key])
+    return mapping
+
+
 def relink_text(found, missing, changed, total):
     if total == 0:
         return "Este ensaio não tem fotos para conferir."
+    all_of = f"{count_text(total)} fotos"
     if missing == 0:
-        parts = [f"Encontrei todas as {count_text(total)} fotos nesta pasta."]
-        if total == 1:
-            parts = ["Encontrei a foto nesta pasta."]
+        parts = ["A foto está nesta pasta." if total == 1 else f"As {all_of} estão nesta pasta."]
+    elif found == 0 and missing == total:
+        parts = [
+            "A foto não está nesta pasta."
+            if total == 1
+            else f"Nenhuma das {all_of} está nesta pasta."
+        ]
     else:
-        parts = [f"Encontrei {count_text(found)} de {count_text(total)} fotos nesta pasta."]
+        there = _plural(found, "está", "estão")
+        parts = [f"{count_text(found)} de {all_of} {there} nesta pasta."]
         parts.append(
             f"{count_text(missing)} "
             + _plural(missing, "foto não está aqui.", "fotos não estão aqui.")
         )
     if changed:
-        parts.append(
-            f"{count_text(changed)} "
-            + _plural(
-                changed,
-                "foto com o mesmo nome tem conteúdo diferente e não foi usada.",
-                "fotos com o mesmo nome têm conteúdo diferente e não foram usadas.",
-            )
-        )
+        parts.append(_changed_text(changed))
     return " ".join(parts)
+
+
+def _changed_text(changed):
+    return f"{count_text(changed)} " + _plural(
+        changed,
+        "foto com o mesmo nome tem conteúdo diferente e não foi usada.",
+        "fotos com o mesmo nome têm conteúdo diferente e não foram usadas.",
+    )
 
 
 def plan_relink(rev, folder, *, on_progress=None, should_stop=None):
@@ -160,15 +191,23 @@ def plan_relink(rev, folder, *, on_progress=None, should_stop=None):
     """
     _, rows = rev.relink_rows()
     by_hash, by_path, _ = _scan(Path(folder), on_progress, should_stop)
-    mapping, moved, changed = {}, 0, 0
+    mapping = _assign([(r["id"], r["sha256"], r["rel_path"]) for r in rows], by_hash, True)
+    moved, changed = 0, 0
     for row in rows:
-        paths = by_hash.get(row["sha256"])
-        if paths:
-            chosen = _choose(paths, row["rel_path"])
-            mapping[row["id"]] = chosen
-            moved += chosen != row["rel_path"]
+        if row["id"] in mapping:
+            moved += mapping[row["id"]] != row["rel_path"]
         elif row["rel_path"] in by_path:
             changed += 1
+    uses = Counter(mapping.values())
+    sharing = sum(count for count in uses.values() if count > 1)
+    text = relink_text(
+        found=len(mapping), missing=len(rows) - len(mapping), changed=changed, total=len(rows)
+    )
+    if sharing:
+        text += (
+            f" {count_text(sharing)} fotos iguais usam o mesmo arquivo nesta pasta; "
+            "cada uma mantém os próprios ajustes."
+        )
     found, total = len(mapping), len(rows)
     missing = total - found
     return {
@@ -177,7 +216,7 @@ def plan_relink(rev, folder, *, on_progress=None, should_stop=None):
         "mudaram_de_lugar": moved,
         "alteradas": changed,
         "exata": total > 0 and missing == 0,
-        "texto": relink_text(found, missing, changed, total),
+        "texto": text,
         "mapa": mapping,
     }
 
@@ -352,7 +391,7 @@ OTHER_VERSION_TEXT = (
     "Esta cópia dos ajustes foi feita por outra versão do programa e não pode ser lida aqui."
 )
 TOO_BIG_TEXT = "Este arquivo é grande demais para ser uma cópia dos ajustes."
-SAVED_TEXT = "Criei a cópia dos ajustes deste ensaio. As fotos não foram copiadas."
+SAVED_TEXT = "A cópia dos ajustes deste ensaio foi criada. As fotos não foram copiadas."
 ENGINE_WARNING = (
     "Esta cópia dos ajustes foi feita por outra versão do programa. "
     "O resultado pode ficar um pouco diferente."
@@ -361,7 +400,7 @@ ENGINE_WARNING = (
 NOT_CREATED_TEXT = "Nenhum arquivo foi criado."
 LEFTOVER_TEXT = "Ficou um arquivo incompleto nessa pasta: {}. Pode apagá-lo."
 COPY_FULL_TEXT = "Não há espaço livre nessa pasta para a cópia dos ajustes. Libere espaço."
-COPY_FAILED_TEXT = "Não consegui criar a cópia dos ajustes nessa pasta. Confira a pasta."
+COPY_FAILED_TEXT = "Não foi possível criar a cópia dos ajustes nessa pasta. Confira a pasta."
 COPY_DAMAGED_TEXT = "A cópia dos ajustes não passou na conferência depois de gravada."
 # F34-END
 CONTROL_KEYS = {
@@ -423,22 +462,27 @@ def _promote_new(tmp, directory, stem):
     for attempt in range(1, 1000):
         name = f"{stem}.json" if attempt == 1 else f"{stem}-{attempt}.json"
         final = directory / name
+        own = None
         try:
-            descriptor = os.open(final, _NEW_FILE, 0o600)  # reserves the name, empty
-        except FileExistsError:
-            continue
-        try:
-            own = export._ident(os.fstat(descriptor))
-        finally:
-            os.close(descriptor)
-        if not export._is_our_reservation(final, own):  # someone else's by now
-            continue
-        try:
+            if export._promote_exclusive(tmp, final):
+                return final
+            try:  # this volume cannot rename without replacing: reserve the name first
+                descriptor = os.open(final, _NEW_FILE, 0o600)
+            except FileExistsError:
+                continue
+            try:
+                own = export._ident(os.fstat(descriptor))
+            finally:
+                os.close(descriptor)
+            if not export._is_our_reservation(final, own):  # someone else's by now
+                continue
             export._promote(tmp, final)
         except BaseException as failure:
-            removed = export._remove_own_reservation(final, own)
+            removed = own is None or export._remove_own_reservation(final, own)
             if not isinstance(failure, export._ItemFailure | export._JobPause):
                 raise
+            if own is None and getattr(failure, "reason", None) == export.REASON_EXISTS:
+                continue
             refused = CopyFailed(COPY_FAILED_TEXT)
             refused.leftover = None if removed else final.name
             raise refused from None
@@ -516,6 +560,9 @@ def _build(rev):
         source_dir, groups, rows = rev.decisions_snapshot()
         scope = rev.source_scope()
         changes = rev.saved_info()["mudancas"]
+    # photos that shared one file and then got their own may be missing from the recorded list
+    listed = set(scope["membros"])
+    scope["membros"] += [p for p in dict.fromkeys(r["rel_path"] for r in rows) if p not in listed]
     order = {g["id"]: g["position"] for g in groups}
     rows.sort(key=lambda r: (order.get(r["group_id"], 10**9), r["position"], r["rel_path"]))
     index_of = {r["id"]: i for i, r in enumerate(rows)}
@@ -870,26 +917,75 @@ def read_document(path):
 def plan_restore(document, folder, *, on_progress=None, should_stop=None):
     """Match the archived photos to files of identical content under `folder`."""
     by_hash, by_path, _ = _scan(Path(folder), on_progress, should_stop)
-    used, mapping, changed = set(), {}, 0
-    for index, photo in enumerate(document["fotos"]):
-        free = [p for p in by_hash.get(photo["sha256"], []) if p not in used]
-        if free:
-            chosen = _choose(free, photo["rel_path"])
-            used.add(chosen)
-            mapping[index] = chosen
+    photos = document["fotos"]
+    mapping = _assign(_with_a_file(photos, by_hash), by_hash, False)
+    changed, lost = 0, []
+    for index, photo in enumerate(photos):
+        if index in mapping:
+            continue
+        if photo["sha256"] in by_hash:  # every identical file already has its photo
+            lost.append(Path(photo["rel_path"]).name)
         elif photo["rel_path"] in by_path:
             changed += 1
-    found, total = len(mapping), len(document["fotos"])
-    missing = total - found
+    found, total, repeated = len(mapping), len(photos), len(lost)
+    missing = total - found - repeated
     return {
         "encontradas": found,
         "faltando": missing,
         "alteradas": changed,
-        "exata": total > 0 and missing == 0,
-        "texto": relink_text(found, missing, changed, total),
+        "repetidas": repeated,
+        "sem_ajustes": lost,
+        "exata": total > 0 and found == total,
+        "texto": _restore_text(found, missing, changed, lost, total),
         "aviso_motor": engine_warning(document),
         "mapa": mapping,
     }
+
+
+def _with_a_file(photos, by_hash):
+    """(index, sha256, old path) of the photos that get a file. With fewer identical files than
+    photos, those she did not leave out go first, then those with their own adjustment."""
+
+    def rank(pair):
+        _, photo = pair
+        return (
+            photo["aprovacao"] == "review",
+            not (photo["excecao"] or photo["revisao"] > 1),
+            photo["rel_path"] not in by_hash.get(photo["sha256"], ()),
+        )
+
+    free = {checksum: len(paths) for checksum, paths in by_hash.items()}
+    chosen = []
+    for index, photo in sorted(enumerate(photos), key=rank):
+        checksum = photo["sha256"]
+        if free.get(checksum, 1):
+            chosen.append((index, checksum, photo["rel_path"]))
+            if checksum in free:
+                free[checksum] -= 1
+    return chosen
+
+
+def _restore_text(found, missing, changed, lost, total):
+    if not lost:
+        return relink_text(found, missing, changed, total)
+    parts = [f"Esta pasta tem arquivo para {count_text(found)} de {count_text(total)} fotos."]
+    if missing:
+        parts.append(
+            f"{count_text(missing)} "
+            + _plural(missing, "foto não está aqui.", "fotos não estão aqui.")
+        )
+    if changed:
+        parts.append(_changed_text(changed))
+    names = ", ".join(lost[:LOST_SHOWN])
+    if len(lost) > LOST_SHOWN:
+        names += f" e mais {count_text(len(lost) - LOST_SHOWN)}"
+    what = _plural(
+        len(lost),
+        "1 foto é igual a outra e ficou sem os ajustes",
+        f"{count_text(len(lost))} fotos são iguais a outras e ficaram sem os ajustes",
+    )
+    parts.append(f"{what}: {names}.")
+    return " ".join(parts)
 
 
 def apply_restore(rev, document, plan, new_paths):
@@ -943,7 +1039,7 @@ def apply_restore(rev, document, plan, new_paths):
 
 
 PREPARING_TEXT = "Preparando as fotos para o ensaio restaurado."
-COMMITTING_TEXT = "Já estou terminando de restaurar os ajustes. Aguarde um instante."
+COMMITTING_TEXT = "A restauração dos ajustes já está terminando. Aguarde um instante."
 
 
 class RestoreManager:
@@ -1035,8 +1131,23 @@ class RestoreManager:
                     if not run.stop.is_set():
                         run.state, run.text, run.result = "falhou", NONE_FOUND_TEXT, None
                 return
-            renamed = {document["fotos"][i]["rel_path"]: name for i, name in plan["mapa"].items()}
-            frozen = [renamed.get(name, name) for name in document["escopo"]["membros"]]
+            renamed = {}  # old path -> files; photos that shared one may get one each
+            for i, name in plan["mapa"].items():
+                renamed.setdefault(document["fotos"][i]["rel_path"], []).append(name)
+            # an identical photo without a file leaves its name to the one that took the file
+            taken = set(plan["mapa"].values())
+            lost = {
+                p["rel_path"]
+                for i, p in enumerate(document["fotos"])
+                if i not in plan["mapa"]
+                and p["rel_path"] in taken
+                and p["sha256"] in {document["fotos"][j]["sha256"] for j in plan["mapa"]}
+            }
+            frozen = [
+                new
+                for name in document["escopo"]["membros"]
+                for new in renamed.get(name, [] if name in lost else [name])
+            ]
             with self._lock:
                 if run.stop.is_set():
                     return
@@ -1066,8 +1177,12 @@ class RestoreManager:
                 plan["faltando"] += changed
                 plan["alteradas"] += changed
                 plan["exata"] = False
-                plan["texto"] = relink_text(
-                    plan["encontradas"], plan["faltando"], plan["alteradas"], len(document["fotos"])
+                plan["texto"] = _restore_text(
+                    plan["encontradas"],
+                    plan["faltando"],
+                    plan["alteradas"],
+                    plan["sem_ajustes"],
+                    len(document["fotos"]),
                 )
             session_id = rev.session_id
             if self._publish is not None:

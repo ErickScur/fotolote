@@ -34,9 +34,10 @@
     });
   });
 
-  function lockInterface() {
+  function lockInterface(words) {
     byId("close-confirm").classList.add("hidden");
-    byId("app-closed-notice").textContent = "Pode fechar esta janela.";
+    byId("app-closed-notice").textContent = typeof words === "string"
+      ? words : "Pode fechar esta janela.";
     byId("app-closed-notice").classList.remove("hidden");
     document.querySelectorAll("button, input, select, textarea").forEach(function (item) {
       item.disabled = true;
@@ -120,7 +121,11 @@
     libRender();  /* F33 */
     byId("folder-form").classList.add("hidden");
     byId("selection-panel").classList.remove("hidden");
-    byId("selection-count").textContent = view.total + " fotos escolhidas";
+    /* It lists files: a NEF and its JPG are two here and one photo once opened. */
+    const pairs = view.itens.some(function (item) { return item.formato === "NEF"; });
+    byId("selection-count").textContent = countWords(view.total,
+      "arquivo escolhido", "arquivos escolhidos")
+      + (pairs ? ". NEF e JPG com o mesmo nome contam como uma foto só." : "");
     byId("selection-left-out").textContent = view.fora || "";  /* NAO-ACEITOS */
     byId("selection-left-out").classList.toggle("hidden", !view.fora);
     const grid = byId("selection-grid");
@@ -357,7 +362,7 @@
       openJob.misses += 1;
       if (openJob.misses >= OPEN_POLL_TRIES) {
         byId("open-progress-eta").textContent =
-          "O programa está demorando para responder. Continuo esperando.";
+          "O programa está demorando para responder. A espera continua.";
       }
       openJobNext(openJob.misses >= OPEN_POLL_TRIES ? OPEN_POLL_SLOW_MS : OPEN_POLL_MS);
       return;
@@ -375,6 +380,7 @@
       return;
     }
     if (job.estado === "concluido" && job.session_id) {
+      openJob.opened = job.trabalho || openJob.id;
       openJobRender(job);
       if (openJob.timer) clearTimeout(openJob.timer);  /* F33: followed once */
       const epoch = openJob.epoch;
@@ -408,7 +414,11 @@
         ? "Não foi possível abrir o ensaio." : "Não foi possível abrir a pasta."));
   }
 
-  async function openJobStop() {
+  const OPEN_TOO_LATE = "O ensaio já tinha aberto.";
+
+  async function openJobStop(asked) {
+    /* It may have opened while the question was on the screen. */
+    if (asked && openJob.opened === asked) showBanner(OPEN_TOO_LATE);
     if (!openJob.id) return;
     const epoch = openJob.epoch;
     byId("btn-open-stop").disabled = true;
@@ -418,7 +428,10 @@
       );
       if (epoch !== openJob.epoch) return;
       if (job && job.estado) openJobRender(job);
-      if (job && job.estado && OPEN_ACTIVE.indexOf(job.estado) < 0) openJobFollow(job);
+      if (job && job.estado && OPEN_ACTIVE.indexOf(job.estado) < 0) {
+        await openJobFollow(job);
+        if (job.estado === "concluido") showBanner(OPEN_TOO_LATE);
+      }
     } catch (err) {
       if (epoch !== openJob.epoch) return;
       byId("btn-open-stop").disabled = false;
@@ -428,9 +441,10 @@
 
   byId("btn-open-stop").addEventListener("click", function () {
     if (!openJob.id) return;
+    const asked = openJob.id;
     openConfirmModal(
       openJob.library ? "Parar de abrir este ensaio?" : "Parar de abrir esta pasta?",  /* F33 */
-      "Nenhuma foto é alterada.", openJobStop, "Parar"
+      "Nenhuma foto é alterada.", function () { return openJobStop(asked); }, "Parar"
     );
     byId("modal-option").checked = false;
     byId("modal-option-row").classList.add("hidden");

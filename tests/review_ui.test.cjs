@@ -1133,6 +1133,7 @@ test("singular and plural wording in the progress and final summary", async () =
     status: 200,
     body: running(1, 0, {
       estado: "concluida",
+      falhas: [{ nome: "a.jpg", motivo: "Sem espaço" }],
       resumo: { total: 3, exportadas: 1, a_exportar: 0, pendentes: 1, falhas: 1, texto: "t" },
     }),
   }));
@@ -3331,7 +3332,7 @@ test("F11: nothing searched yet shows the plain text and the button builds with 
       ? { status: 202, body: stackBody({ estado: "calculando", feitas: 0, total: 40, pilhas: [] }) }
       : { status: 200, body: none },
   );
-  assert.match(h.el("stacks-empty-text").textContent, /Ainda não procurei fotos parecidas neste ensaio\./);
+  assert.match(h.el("stacks-empty-text").textContent, /A procura de fotos parecidas ainda não foi feita neste ensaio\./);
   assert.equal(hasClass(h, "stacks-empty"), false);
   assert.equal(poll(h).length, 1);
   await h.el("btn-stacks-build").emit("click");
@@ -5517,7 +5518,7 @@ test("F25: redoing the automatic edit asks first, shows it is working and can be
       }),
   });
   const button = h.el("btn-ov-redo-auto");
-  assert.match(PAGE25(), /id="btn-ov-redo-auto"[^>]*>\s*Refazer a edição automática das fotos que eu não mexi/);
+  assert.match(PAGE25(), /id="btn-ov-redo-auto"[^>]*>\s*Refazer a edição automática das fotos sem ajuste à mão/);
   await button.emit("click");
   await settle();
   assert.equal(srv.of(/^redo-automatic$/).length, 0, "nothing happens before she confirms");
@@ -5537,7 +5538,7 @@ test("F25: redoing the automatic edit asks first, shows it is working and can be
   await working;
   await settle();
   assert.equal(button.disabled, false);
-  assert.equal(button.textContent, "Refazer a edição automática das fotos que eu não mexi");
+  assert.equal(button.textContent, "Refazer a edição automática das fotos sem ajuste à mão");
   assert.equal(h.el("bulk-result-text").textContent, "A edição automática foi refeita em 3 fotos.");
   assert.equal(hasClass(h, "bulk-result"), false);
   await h.el("btn-bulk-undo").emit("click");

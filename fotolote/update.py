@@ -372,7 +372,7 @@ class Updater:
             resp = _open(url, self.transport, DOWNLOAD_TIMEOUT)
         except (FetchError, OSError) as exc:
             raise UpdateRefused(
-                "Não consegui baixar a versão nova. Confira a internet e tente de novo."
+                "Não foi possível baixar a versão nova. Confira a internet e tente de novo."
             ) from exc
         try:
             declared = resp.headers.get("content-length")
@@ -401,7 +401,7 @@ class Updater:
             part.unlink(missing_ok=True)
             LOG.info("Download interrompido (%s)", type(exc).__name__)
             raise UpdateRefused(
-                "Não consegui baixar a versão nova. Confira a internet e o espaço no disco."
+                "Não foi possível baixar a versão nova. Confira a internet e o espaço no disco."
             ) from exc
         finally:
             resp.close()
@@ -418,7 +418,7 @@ class Updater:
             match = None
         if not match:
             raise UpdateRefused(
-                "Não consegui conferir a versão nova (arquivo de conferência ausente). "
+                "Não foi possível conferir a versão nova (arquivo de conferência ausente). "
                 "Nada foi instalado."
             )
         return match.group(0)[:64].lower()
@@ -464,7 +464,7 @@ class Updater:
             if got != expected:
                 part.unlink(missing_ok=True)
                 raise UpdateRefused(
-                    "Não consegui conferir o arquivo baixado, por segurança nada foi instalado."
+                    "Não foi possível conferir o arquivo baixado. Por segurança, nada foi instalado."
                 )
             self._refuse_after_download(part)
             try:
@@ -472,7 +472,7 @@ class Updater:
             except OSError as exc:
                 part.unlink(missing_ok=True)
                 raise UpdateRefused(
-                    "Não consegui guardar a versão nova. Feche o instalador antigo e tente de novo."
+                    "Não foi possível guardar a versão nova. Feche o instalador antigo e tente de novo."
                 ) from exc
             self._prune(target.name)
             self._refuse_if_busy()  # last look: a recording may have started during the download
@@ -480,7 +480,7 @@ class Updater:
                 self._launch(target)
             except OSError as exc:
                 raise UpdateRefused(
-                    "Não consegui abrir o instalador. Ele ficou guardado na pasta do programa."
+                    "O instalador não abriu. Ele ficou guardado na pasta do programa."
                 ) from exc
             self._stop()
             return {"texto": "Versão nova pronta. O programa vai fechar e abrir de novo."}
@@ -532,4 +532,4 @@ def handle(updater, method, path, payload):
         return 409, {"erro": str(refused)}
     except Exception as exc:  # noqa: BLE001 - the page must always get an answer
         LOG.error("Atualização falhou (%s)", type(exc).__name__)
-        return 409, {"erro": "Não consegui atualizar agora. Nada foi instalado."}
+        return 409, {"erro": "Não foi possível atualizar agora. Nada foi instalado."}

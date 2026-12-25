@@ -818,7 +818,8 @@ def test_a_reader_blocking_the_commit_says_not_saved(server, tmp_path):
         code, body = call(srv, url, "POST", {"controls": {"exposure_ev": 0.4}})
         other.rollback()
     assert code == 503 and body["nao_salvo"] is True
-    assert not rev._conn.in_transaction
+    with rev._lock:  # F49: the search for similar photos writes on the same connection
+        assert not rev._conn.in_transaction
     assert saved_values(srv.db_path) == before
     assert rev.get_state()["photos"][0]["controls"] == state["photos"][0]["controls"]
 

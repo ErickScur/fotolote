@@ -25,6 +25,7 @@
   const auto = {
     tail: Promise.resolve(), pending: 0, touched: null, epoch: 0, phase: "idle",
     failed: new Map(), why: "", waiting: [], banner: "", dropped: 0,
+    refused: new Set(),  /* refused for the photo itself: trying again changes nothing */
   };
   let draftLoading = 0;
   let draftWaiters = [];
@@ -49,13 +50,17 @@
   /* How many photos have an adjustment the program could not keep yet, in words. */
   function autosavePendingWords() {
     const count = auto.failed.size;
+    const again = Array.from(auto.failed.keys()).some(function (id) {
+      return !auto.refused.has(id);
+    });
     if (count === 1 && auto.failed.has(state.selectedPhotoId)) {
-      return [AUTOSAVE_WORDS.failed, auto.why, AUTOSAVE_RETRY].filter(Boolean).join(" ");
+      return [AUTOSAVE_WORDS.failed, auto.why, again ? AUTOSAVE_RETRY : ""]
+        .filter(Boolean).join(" ");
     }
     const said = count === 1
       ? "1 foto está com ajuste ainda não guardado."
       : formatCount(count) + " fotos estão com ajuste ainda não guardado.";
-    return [said, auto.why, AUTOSAVE_RETRY_ALL].filter(Boolean).join(" ");
+    return [said, auto.why, again ? AUTOSAVE_RETRY_ALL : ""].filter(Boolean).join(" ");
   }
 
   /* Never "guardados" while any photo still has an adjustment waiting to be saved. */
@@ -315,7 +320,11 @@
         /* Nothing was written: the values stay on the screen and go again with the next save. */
         if (err.status !== 404) autosaveKeepFailed(photoId, controls);
         detailSettle(photoId);  /* DETALHE: what failed is kept in auto.failed */
-        auto.why = ORIGIN_GONE.test(err.message) ? err.message : "";
+        /* A folder away comes back; a photo changed or gone is refused again. */
+        const gone = ORIGIN_GONE.test(err.message);
+        const lasting = !gone && err.status >= 400 && err.status < 500;
+        if (lasting) auto.refused.add(photoId); else auto.refused.delete(photoId);
+        auto.why = gone || lasting ? err.message : "";
         if (!again) {
           auto.banner = err.message;
           showBanner(err.message);

@@ -115,13 +115,18 @@
 
   /* F36-BEGIN: one server request covers the entire persisted session */
   let allCancelled = false;
-  byId("all-options").addEventListener("toggle", async function () {
-    if (!byId("all-options").open) return;
-    const photo = currentPhoto();
+  function renderAllLabel() {
     const count = state.data && state.data.photos ? state.data.photos.length : 0;
     const scope = state.data && state.data.summary && state.data.summary.source_scope;
     byId("all-label").textContent = scope && scope.modo === "arquivos"
-      ? "Todas as " + count + " fotos abertas" : "Aplicar a todas (" + count + ")";
+      ? (count === 1 ? "A foto aberta" : "Todas as " + count + " fotos abertas")
+      : "Aplicar a todas (" + count + ")";
+  }
+
+  byId("all-options").addEventListener("toggle", async function () {
+    if (!byId("all-options").open) return;
+    const photo = currentPhoto();
+    renderAllLabel();
     const values = Object.assign({}, readSliders());
     if (photo && photo.controls) {
       values.denoise = photo.controls.denoise || 0;
@@ -130,6 +135,10 @@
     const names = { exposure_ev: "Exposição", shadows: "Sombras", highlights: "Realces",
       whites: "Brancos", blacks: "Pretos", temperature: "Calor", bw: "Preto e branco",
       denoise: "Redução de ruído (automática)", sharpen: "Nitidez (automática)" };
+    /* The number and the sign the control shows (Realces runs the other way). */
+    const ALL_AS_CONTROL = {
+      highlights: -100, shadows: 100, whites: 100, blacks: 100, temperature: 100,
+    };
     const fields = byId("all-fields");
     fields.textContent = "";
     Object.keys(values).forEach(function (key) {
@@ -139,6 +148,7 @@
       input.checked = Boolean(values[key]); input.dataset.value = JSON.stringify(values[key]);
       const formatted = key === "bw" ? (values[key] ? "Ligado" : "Desligado")
         : key === "exposure_ev" ? formatExposure(values[key])
+        : ALL_AS_CONTROL[key] ? String(Math.round(Number(values[key]) * ALL_AS_CONTROL[key]))
         : Math.round(Number(values[key]) * 100) + "%";
       label.appendChild(input);
       label.appendChild(document.createTextNode(names[key] + ": " + formatted));
@@ -168,6 +178,9 @@
     allCancelled = false; applyUi.busy = true;
     byId("all-status").textContent = "Calculando todas as fotos… Você pode cancelar.";
     autosaveFlush();
+    let work = null;
+    let failed = false;
+    ovForgetStopped();
     try {
       await autosaveIdle();
       if (allCancelled) return;
@@ -188,13 +201,21 @@
         incluir_fora: byId("all-outside").checked,
         preset_id: byId("all-preset").value || null,
         intensidade: Number(byId("all-intensity").value) };
+      work = workStart("Conferindo o que vai mudar");
       const reach = await requestServer(ovBase() + "/all/preview-apply", "POST", body);
+      workEnd(work);
       if (allCancelled) return;
+      if (reach.parado) {
+        ovShowResult(reach.texto, true);
+        return;
+      }
       const examples = byId("all-examples");
       examples.textContent = "";
       for (const example of (reach.exemplos || [])) {
         if (allCancelled) return;
-        const blob = await requestDraftBlob(example.source_id, example.controles);
+        /* An example that does not open is left out: the question is asked all the same. */
+        const blob = await requestDraftBlob(example.source_id, example.controles)
+          .catch(function () { return null; });
         if (!blob || blob === DRAFT_REPLACED) continue;
         const figure = document.createElement("figure");
         const image = document.createElement("img");
@@ -215,19 +236,36 @@
       openConfirmModal(byId("all-label").textContent, text + extra, async function () {
         if (allCancelled) return;
         let result;
+        const applying = workStart("Ajustando todas as fotos");
         try {
           result = await requestServer(ovBase() + "/all/apply", "POST", { plano: reach.plano });
         } catch (err) {
           showBanner("A sessão pode ter mudado. Gere uma nova prévia. " + err.message);
+          workEnd(applying);
+          workResume();
+          return;
+        }
+        workEnd(applying);
+        if (result.parado) {
+          ovShowResult(result.texto, true);
+          if (result.state) ingestSessionState(result.state);
           return;
         }
         ingestSessionState(result.state);
         renderAll();
         byId("all-options").open = false;
+        byId("all-label").focus();  /* what held the keyboard closed with the section */
         showBanner(result.texto + " As versões já gravadas podem estar desatualizadas.");
       });
-    } catch (err) { showBanner(err.message); }
-    finally { applyUi.busy = false; byId("all-status").textContent = ""; }
+    } catch (err) {
+      failed = true;
+      showBanner(err.message);
+    } finally {
+      if (work !== null) workEnd(work);
+      if (failed) workResume();
+      applyUi.busy = false;
+      byId("all-status").textContent = "";
+    }
   });
   /* F36-END */
 
@@ -314,6 +352,9 @@
     button.disabled = true;
     button.textContent = "Calculando…";
     hideApplyLimitLink();
+    ovForgetStopped();
+    const work = body.modo === "adaptar" ? workStart("Conferindo o que vai mudar") : null;
+    let failed = false;
     try {
       const reach = await requestServer(
         "/api/sessions/" + encodeURIComponent(state.sessionId)
@@ -321,7 +362,10 @@
         "POST",
         body
       );
-      if (body.modo === "adaptar") {
+      if (work !== null) workEnd(work);
+      if (reach.parado) {
+        ovShowResult(reach.texto, true);
+      } else if (body.modo === "adaptar") {
         openConfirmModal(
           "Ajustar o grupo pela referência",
           adaptDialogText(reach, photo) + words,
@@ -343,8 +387,11 @@
         );
       }
     } catch (err) {
+      failed = true;
       showBanner(err.message);
     } finally {
+      if (work !== null) workEnd(work);
+      if (failed) workResume();
       applyUi.busy = false;
       button.disabled = false;
       button.textContent = APPLY_BUTTON_TEXT;
@@ -359,16 +406,20 @@
 
   byId("btn-modal-confirm").addEventListener("click", async function () {
     const action = modalAction;
+    const opener = focusUi.modalOpener;
     closeGroupModal();
     if (action) {
       await action();
     }
+    focusAfter(opener);
   });
 
   async function applyManualToGroup(groupId, body) {
     if (!groupId || !state.sessionId) {
       return;
     }
+    const work = body.modo === "adaptar" ? workStart("Ajustando o grupo") : null;
+    let failed = false;
     try {
       const res = await requestServer(
         "/api/sessions/" + encodeURIComponent(state.sessionId)
@@ -376,6 +427,11 @@
         "POST",
         body
       );
+      if (res && res.parado) {
+        ovShowResult(res.texto, true);
+        if (res.state) ingestSessionState(res.state);
+        return;
+      }
       ingestSessionState(res && res.state ? res.state : res);
       if (body.modo === "adaptar") {
         showBanner(ovMovedText(res, res.texto || "Fotos ajustadas pela referência."));
@@ -383,7 +439,11 @@
         showBanner("Ajustes aplicados ao grupo, preservando os ajustes individuais.");
       }
     } catch (err) {
+      failed = true;
       showBanner(err.message);
+    } finally {
+      if (work !== null) workEnd(work);
+      if (failed) workResume();
     }
   }
 

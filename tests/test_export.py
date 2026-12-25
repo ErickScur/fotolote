@@ -531,7 +531,8 @@ def test_alien_file_with_same_name_is_never_touched_and_photo_fails_with_reason(
     items = items_by_name(rev, result["job_id"])
     for name in ("b.jpg", "c.jpg"):
         assert items[name]["state"] == "falha"
-        assert "já existe" in items[name]["reason"]
+        said = "já existe" if name == "b.jpg" else "c.jpg está vazio nesta pasta"
+        assert said in items[name]["reason"]
     assert items["a.jpg"]["state"] == "exportada"
     assert leftovers(dest) == []
 
@@ -1164,6 +1165,7 @@ def test_nef_dimensions_come_from_rawpy_sizes_without_decoding(tmp_path, monkeyp
     raw = MagicMock()
     raw.__enter__.return_value = raw
     raw.sizes.raw_width, raw.sizes.raw_height = 6000, 4000
+    raw.sizes.flip = 0
     monkeypatch.setattr("rawpy.imread", MagicMock(return_value=raw))
     assert export._dimensions(tmp_path / "x.nef", "nef") == (6000, 4000)
     assert export._pixels(tmp_path / "x.nef", "nef") == 24_000_000
@@ -1745,7 +1747,7 @@ def test_h7_preexisting_empty_foreign_file_is_checked_before_marking_and_never_t
     (dest / "a.jpg").write_bytes(b"")
     result = export.run_export(rev, dest)
     item = items_by_name(rev, result["job_id"])["a.jpg"]
-    assert item["state"] == "falha" and "já existe" in item["reason"]
+    assert item["state"] == "falha" and "está vazio nesta pasta" in item["reason"]
     assert (dest / "a.jpg").stat().st_size == 0 and leftovers(dest) == []
     with closing(sqlite3.connect(rev.db_path)) as conn:
         assert conn.execute("SELECT reservation_state FROM export_items").fetchone()[0] is None
@@ -1844,7 +1846,7 @@ def test_r3_m1_marker_without_identity_never_authorises_replacing_a_foreign_empt
     before = (dest / "a.jpg").stat().st_mtime_ns
     result = export.run_export(rev, dest)
     item = items_by_name(rev, result["job_id"])["a.jpg"]
-    assert item["state"] == "falha" and "já existe" in item["reason"]
+    assert item["state"] == "falha" and "está vazio nesta pasta" in item["reason"]
     assert (dest / "a.jpg").stat().st_size == 0 and (dest / "a.jpg").stat().st_mtime_ns == before
 
 

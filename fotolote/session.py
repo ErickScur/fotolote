@@ -15,7 +15,7 @@ import weakref
 from collections import OrderedDict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -38,6 +38,7 @@ from . import (
     tone,
 )
 from .preview import validate_outside_source
+from .selection import SelectionRefused
 
 SCHEMA_VERSION = 13
 LENS_NOTE = {
@@ -46,7 +47,9 @@ LENS_NOTE = {
 }
 GEOMETRY_THUMB = 512  # long side, in pixels, of the thumbnail the proposal is computed from
 ORIGIN_SAMPLE = 20  # files looked up when checking that the photo folder is still there
-ORIGIN_MISSING_TEXT = "Não encontrei a pasta das fotos deste ensaio. Ela pode ter mudado de lugar."
+ORIGIN_MISSING_TEXT = (
+    "Não foi possível encontrar a pasta das fotos deste ensaio. Ela pode ter mudado de lugar."
+)
 STEPS = ("1", "2", "3", "4")
 UNDO_LIMIT = 500  # small undo steps (one photo) kept per session; older ones are pruned
 UNDO_MASS_LIMIT = 100  # whole-session undo steps kept; small steps never push one of these out
@@ -306,7 +309,7 @@ CREATE TABLE stack_state (
 
 STACK_EXPOSURES = ("boa", "clara", "escura")
 STACK_EYES = ("abertos", "fechados", stacks.EYES_UNAVAILABLE)
-STACK_NOT_FOUND_TEXT = "Não encontrei este grupo de fotos parecidas."
+STACK_NOT_FOUND_TEXT = "Não foi possível encontrar este grupo de fotos parecidas."
 STACK_FOREIGN_TEXT = "Esta foto não está neste grupo de fotos parecidas."
 STACK_CRITERIA_TEXT = "Os critérios precisam ser ligados ou desligados."
 DEFAULT_STACK_CRITERIA = {"nitidez": True, "exposicao": True, "olhos": False}
@@ -352,7 +355,7 @@ TOO_MANY_TEXT = f"Selecione no máximo {SELECTION_MAX} fotos de cada vez."
 BAD_REFERENCE_TEXT = "A foto de referência precisa ser uma foto legível deste ensaio."
 NO_SUCH_ALERT_TEXT = "Esta foto não tem este aviso."
 UNREADABLE_NOW_TEXT = (
-    "Não consegui ler esta foto agora, então nada foi guardado. "
+    "Não foi possível ler esta foto agora, então nada foi guardado. "
     "Confira se o arquivo continua na pasta das fotos."
 )
 FIX_WOULD_ALERT_TEXT = (
@@ -437,8 +440,9 @@ def _parallel(work, items):
 WORK_TEXTS = {"lendo": "Lendo as fotos", "editando": "Editando"}
 WORK_PLAIN = {"preparando": "Preparando…", "gravando": "Gravando as mudanças…"}
 WORK_KINDS = {  # what the screen calls it, and why another long work is refused
-    "refazer": ("Refazendo a edição automática", "Estou refazendo a edição automática"),
-    "adaptar": ("Ajustando as fotos selecionadas", "Estou adaptando fotos"),
+    "refazer": ("Refazendo a edição automática", "O programa está refazendo a edição automática"),
+    "adaptar": ("Ajustando as fotos selecionadas", "O programa está adaptando fotos"),
+    "todas": ("Aplicando a todas as fotos", "O programa está aplicando ajustes às fotos"),
 }
 
 
@@ -1480,13 +1484,13 @@ class ReviewSession:
             sess = self._session_row()
             row = self._conn.execute(
                 "SELECT s.rel_path, s.sha256, s.kind, s.iso, s.readable, s.current_revision_id, "
-                "r.controls_json "
+                "s.check_size, s.check_mtime_ns, r.controls_json "
                 "FROM sources s LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
                 "WHERE s.session_id = ? AND s.id = ?",
                 (self.session_id, source_id),
             ).fetchone()
             if row is None or not row["readable"]:
-                raise ValueError("Foto indisponível para prévia")
+                raise SelectionRefused("Esta foto não pôde ser lida, então não tem prévia.")
             saved_controls = (
                 json.loads(row["controls_json"]) if row["controls_json"] else tone.neutral()
             )
@@ -1504,6 +1508,7 @@ class ReviewSession:
                 "sha256": row["sha256"],
                 "kind": row["kind"],
                 "controls": controls,
+                "stamp": (row["check_size"], row["check_mtime_ns"]),
             }
 
     def get_revision_history(self, source_id):
@@ -2195,16 +2200,15 @@ class ReviewSession:
                 "UPDATE sessions SET source_dir = ? WHERE id = ?", (str(new_dir), self.session_id)
             )
             scope = self.source_scope()["membros"]
-            old_names = {
-                r["id"]: r["rel_path"]
-                for r in self._conn.execute(
-                    "SELECT id, rel_path FROM sources WHERE session_id = ?", (self.session_id,)
-                )
-            }
-            replacements = {
-                old_names[key]: name for key, name in new_paths.items() if key in old_names
-            }
-            frozen = list(dict.fromkeys(replacements.get(name, name) for name in scope))
+            names_now = {}  # old name -> the new one of each photo that used it (F50)
+            for r in self._conn.execute(
+                "SELECT id, rel_path FROM sources WHERE session_id = ?", (self.session_id,)
+            ):
+                new_name = new_paths.get(r["id"], r["rel_path"])
+                names_now.setdefault(r["rel_path"], []).append(new_name)
+            frozen = list(
+                dict.fromkeys(new for name in scope for new in names_now.get(name, [name]))
+            )
             self._conn.execute(
                 "DELETE FROM session_members WHERE session_id = ?", (self.session_id,)
             )
@@ -2269,9 +2273,14 @@ class ReviewSession:
         if mode not in APPLY_MODES:
             raise ValueError("Modo de aplicação inválido.")
         if mode == "adaptar":
-            with self._lock:
-                prep = self._adapt_prepare(group_id, controls, reference_source_id)
-            plan = self._adapt_plan(prep)  # reads the photos: never under the lock
+            with self._tracked("adaptar") as work:  # F50
+                try:
+                    with self._lock:
+                        prep = self._adapt_prepare(group_id, controls, reference_source_id)
+                    plan = self._adapt_plan(prep, work)  # reads the photos: never under the lock
+                    work.stop_if()
+                except opening.OpenCancelled:
+                    return dict(STOPPED_ACTION)
             return {**self._adapt_reach(plan), **self._adapt_summary(plan)}
         if controls is not None:
             tone.normalize_controls(controls)
@@ -2346,13 +2355,15 @@ class ReviewSession:
             "controls": controls,
         }
 
-    def _adapt_plan(self, prep):
+    def _adapt_plan(self, prep, work=None):
         """Outside the lock: what adapting the group to its reference would do; writes nothing."""
         rows = prep["rows"]
         return {
             "group_id": prep["group_id"],
             "rows": rows,
-            "targets": self._adapt_targets(prep["sess"], rows, prep["ref_row"], prep["controls"]),
+            "targets": self._adapt_targets(
+                prep["sess"], rows, prep["ref_row"], prep["controls"], work=work
+            ),
             "exceptions": [r["id"] for r in rows if r["is_exception"]],
         }
 
@@ -2404,7 +2415,7 @@ class ReviewSession:
         work.begin("editando", len(wanted))
         ref_read = read(ref_row)
         if ref_read is None:
-            raise ValueError("Não consegui ler a foto de referência.")
+            raise ValueError("Não foi possível ler a foto de referência.")
         ref_controls = _merge_controls_for_photo(existing_of[ref_id], controls, ref_row["iso"])
         # DETALHE: thumbnails are measured without the manual filters, real only at full size
         reference = autoadjust.measure_reference(
@@ -2552,10 +2563,19 @@ class ReviewSession:
             }
 
     def _apply_adapted(self, group_id, controls, reference_source_id):
+        with self._tracked("adaptar") as work:  # F50: the same slot and progress as the others
+            try:
+                with self._lock:
+                    prep = self._adapt_prepare(group_id, controls, reference_source_id)
+                plan = self._adapt_plan(prep, work)  # reads the photos: never under the lock
+                return self._write_adapted(group_id, plan, work)
+            except opening.OpenCancelled:
+                stopped = {"modo": "adaptar", "ajustadas": 0, "no_limite": 0}
+                return {**stopped, **STOPPED_ACTION, "state": self.get_state()}
+
+    def _write_adapted(self, group_id, plan, work):
         with self._lock:
-            prep = self._adapt_prepare(group_id, controls, reference_source_id)
-        plan = self._adapt_plan(prep)  # reads the photos: never under the lock
-        with self._lock:
+            work.commit()
             sess = self._session_row()
             same = self._unchanged_since([t["row"] for t in plan["targets"]], group_id)
             moved = len(plan["targets"]) - len(same)
@@ -2866,9 +2886,9 @@ class ReviewSession:
                 f" {preserved} fotos que você já ajustou ou deixou de fora ficaram como estavam."
             )
         if unread == 1:
-            text += " Não consegui ler 1 foto; ela ficou como estava."
+            text += " Não foi possível ler 1 foto; ela ficou como estava."
         elif unread:
-            text += f" Não consegui ler {unread} fotos; elas ficaram como estavam."
+            text += f" Não foi possível ler {unread} fotos; elas ficaram como estavam."
         return text
 
     def _redo_plan(self, source_root, rows, work):
@@ -3115,7 +3135,15 @@ class ReviewSession:
                 if row["controls_json"]
                 else tone.neutral(),
                 "recipe_revision_id": row["current_revision_id"],
+                "stamp": self._check_stamp(source_id),
             }
+
+    def _check_stamp(self, source_id):
+        """(size, mtime_ns) saved when the content was last checked (None, None if never)."""
+        found = self._conn.execute(
+            "SELECT check_size, check_mtime_ns FROM sources WHERE id = ?", (source_id,)
+        ).fetchone()
+        return tuple(found)
 
     # ------------------------------------------------------------------ overview listing
 
@@ -4012,7 +4040,7 @@ class ReviewSession:
             "ignored": prep["ignored"] + unread,
         }
 
-    def _selection_alerts(self, plan):
+    def _selection_alerts(self, plan, work=None):
         """Outside the lock: alerts of what a copy will change; unreadable photos leave the plan."""
         sess, kept, unread = plan["sess"], [], 0
 
@@ -4024,6 +4052,9 @@ class ReviewSession:
                 sess["source_dir"], row["rel_path"], row["kind"], target["merged"], row
             )
 
+        if work is not None:
+            work.begin("editando", len(plan["targets"]))
+            evaluate = work.each(evaluate)
         for target, found in zip(
             plan["targets"], _parallel(evaluate, plan["targets"]), strict=True
         ):
@@ -4173,6 +4204,7 @@ class ReviewSession:
         include_exceptions=False,
         plan_token=None,
         _all_plan=None,
+        _work=None,
     ):
         """Copy or adapt (F21) the reference photo's adjustments to a selection: one undo step.
 
@@ -4185,7 +4217,8 @@ class ReviewSession:
         if plan_token is not None and not isinstance(plan_token, str):
             raise ReviewRefused(BAD_REQUEST_TEXT)
         adapting = not _all_plan and mode == "adaptar"
-        with self._tracked("adaptar" if adapting else None) as work:  # before the plan is spent
+        slot = nullcontext(_work) if _work else self._tracked("adaptar" if adapting else None)
+        with slot as work:  # taken before the plan is spent
             with self._lock:
                 prep = (
                     _all_plan["request"]
@@ -4331,6 +4364,32 @@ class ReviewSession:
         preset_id=None,
         intensity=1.0,
     ):
+        options = {
+            "mode": mode,
+            "reference_source_id": reference_source_id,
+            "include_exceptions": include_exceptions,
+            "include_left_out": include_left_out,
+            "preset_id": preset_id,
+            "intensity": intensity,
+        }
+        with self._tracked("todas") as work:  # F50
+            try:
+                return self._preview_all(work, controls, **options)
+            except opening.OpenCancelled:
+                return dict(STOPPED_ACTION)
+
+    def _preview_all(
+        self,
+        work,
+        controls,
+        *,
+        mode,
+        reference_source_id,
+        include_exceptions,
+        include_left_out,
+        preset_id,
+        intensity,
+    ):
         if type(include_left_out) is not bool:
             raise ReviewRefused(BAD_REQUEST_TEXT)
         allowed = set(alerts.LIGHT_KEYS) - {"wb"} | {"denoise", "sharpen", "detail"}
@@ -4380,7 +4439,7 @@ class ReviewSession:
                     [r["id"] for r in prep["rows"]],
                 )
         if model_plan is None:
-            plan = self._selection_compute(prep)
+            plan = self._selection_compute(prep, work)
         else:
             kept = prep["kept"]
             targets = [
@@ -4414,8 +4473,9 @@ class ReviewSession:
                     if key not in controls:
                         target["merged"][key] = existing[key]
                 target["changed"] = target["merged"] != existing
-        plan = self._selection_alerts(plan)
+        plan = self._selection_alerts(plan, work)
         with self._lock:
+            work.stop_if()
             if fingerprint != self._all_fingerprint():
                 raise RevisionConflict
             plan = self._selection_current(plan)
@@ -4453,6 +4513,13 @@ class ReviewSession:
     def apply_all_controls(self, plan_token):
         if not isinstance(plan_token, str):
             raise ReviewRefused(BAD_REQUEST_TEXT)
+        with self._tracked("todas") as work:  # F50: taken before the plan is spent
+            try:
+                return self._apply_all(plan_token, work)
+            except opening.OpenCancelled:
+                return dict(STOPPED_ACTION)
+
+    def _apply_all(self, plan_token, work):
         with self._lock:
             found = self.__dict__.get("_plans", {}).get(plan_token)
             if not found or "all_fingerprint" not in found[0]:
@@ -4460,7 +4527,7 @@ class ReviewSession:
             plan = self._take_plan(plan_token, found[0]["signature"])
             if plan is None or plan["all_fingerprint"] != self._all_fingerprint():
                 raise RevisionConflict
-        plan = self._selection_alerts(plan)
+        plan = self._selection_alerts(plan, work)
         with self._lock:
             if plan["all_fingerprint"] != self._all_fingerprint():
                 raise RevisionConflict
@@ -4474,6 +4541,7 @@ class ReviewSession:
                 reference_source_id=prep["ref_row"]["id"],
                 include_exceptions=prep["include"],
                 _all_plan=plan,
+                _work=work,
             )
         except sqlite3.Error:  # F33: nothing was written: "Tentar novamente" uses the same plan
             with self._lock:
@@ -4832,9 +4900,9 @@ class ReviewSession:
     @staticmethod
     def _stack_text(count, photos):
         if count == 0:
-            return "Não encontrei fotos parecidas neste ensaio."
-        noun = "grupo" if count == 1 else "grupos"
-        return f"Encontrei {count} {noun} de fotos parecidas ({photos} fotos)."
+            return "Nenhuma foto parecida neste ensaio."
+        noun, found = ("grupo", "encontrado") if count == 1 else ("grupos", "encontrados")
+        return f"{count} {noun} de fotos parecidas {found} ({photos} fotos)."
 
     def stack_outdated(self):
         """True while no search of this measure (STACK_MEASURE) was ever stored."""
@@ -6229,8 +6297,8 @@ class ReviewSession:
             rows = self._conn.execute(
                 "SELECT s.id, s.rel_path, s.sha256, s.kind, s.capture, s.readable, "
                 "s.current_revision_id, r.controls_json, "
-                "a.status AS approval_status, a.recipe_revision_id AS approval_rev_id "
-                "FROM sources s "
+                "a.status AS approval_status, a.recipe_revision_id AS approval_rev_id, "
+                "a.updated_at AS approval_at FROM sources s "
                 "LEFT JOIN recipe_revisions r ON r.id = s.current_revision_id "
                 "LEFT JOIN approvals a ON a.source_id = s.id "
                 "WHERE s.session_id = ? ORDER BY s.rel_path ASC",
@@ -6298,6 +6366,24 @@ class ReviewSession:
                 "SELECT * FROM export_jobs WHERE session_id = ? AND batch_id = ? "
                 "ORDER BY batch_pos ASC, id ASC",
                 (self.session_id, row["top"]),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def export_stopped_before(self):
+        """F50: jobs of earlier passes that stopped half way, only to be told: nothing resumes
+        or cancels them. A later job of the same folder and profile takes their place."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT j.destination, j.profile FROM export_jobs j WHERE j.session_id = ? "
+                "AND j.state IN ('pausada', 'em_andamento') "
+                "AND COALESCE(j.batch_id, 0) < (SELECT COALESCE(MAX(batch_id), 0) "
+                "FROM export_jobs WHERE session_id = j.session_id) "
+                "AND NOT EXISTS (SELECT 1 FROM export_jobs k WHERE k.session_id = j.session_id "
+                "AND k.destination = j.destination AND k.profile = j.profile "
+                "AND (COALESCE(k.batch_id, 0) > COALESCE(j.batch_id, 0) "
+                "OR (COALESCE(k.batch_id, 0) = COALESCE(j.batch_id, 0) AND k.id > j.id))) "
+                "ORDER BY j.id",
+                (self.session_id,),
             ).fetchall()
             return [dict(r) for r in rows]
 
@@ -6395,6 +6481,17 @@ class ReviewSession:
                 (from_id, to_id),
             )
             self._conn.execute("DELETE FROM export_items WHERE id = ?", (from_id,))
+
+    def export_drop_reservation(self, item_id):
+        """Forget a reservation that was taken back; the item leaves unless a temporary of it
+        is still to be removed."""
+        self.export_set_reservation(item_id, None)
+        with self._lock, self._conn:
+            self._conn.execute(
+                "DELETE FROM export_items WHERE id = ? AND temp_name IS NULL "
+                "AND output_sha256 IS NULL",
+                (item_id,),
+            )
 
     def export_check_current(self, source_id):
         """Fresh approval/revision of a source, for re-checking just before promotion."""
@@ -6583,15 +6680,12 @@ class ReviewSession:
             return self.get_state()["active_seconds"]
 
 
-STACKS_FAILED_TEXT = "Não consegui procurar fotos parecidas. Tente de novo."
-STACKS_RUNNING_TEXT = "Ainda estou procurando fotos parecidas. Aguarde terminar."
+STACKS_FAILED_TEXT = "Não foi possível procurar fotos parecidas. Tente de novo."
+STACKS_RUNNING_TEXT = "A procura de fotos parecidas ainda está em andamento. Aguarde terminar."
 STACKS_SEARCHING_TEXT = "Procurando fotos parecidas..."
-STACKS_NEVER_TEXT = "Ainda não procurei fotos parecidas."
-STACKS_FOLDER_TEXT = (
-    "Não encontrei a pasta das fotos. Ligue o disco ou devolva a pasta e tente de novo."
-)
+STACKS_NEVER_TEXT = "As fotos parecidas ainda não foram procuradas."
+STACKS_FOLDER_TEXT = "Não foi possível encontrar a pasta das fotos. Ligue o disco ou devolva a pasta e tente de novo."
 STACK_UNSURE = {"sugerida": False, "motivo": stacks.REASON_TIE}
-STACK_LOST_READS = 3  # this many photos in a row that do not open: the folder is away
 STACK_THUMB = 256  # long side of the one thumbnail read per photo
 STACK_READERS = 1  # photos read at once, by all the searches together (F49: memory)
 STACK_PAUSE_SECONDS = 0.5  # how often a search waiting for a recording looks again
@@ -6603,7 +6697,7 @@ class _StackRun:
     def __init__(self, total, auto=False):
         self.auto = auto  # started by the programme: pauses while recording
         self.state, self.done, self.total = "calculando", 0, total
-        self.misses, self.away = 0, False  # reads failed in a row; the photos are gone
+        self.away = False  # the photo folder left during the search
         self.stop = threading.Event()
         self.thread = None
 
@@ -6710,11 +6804,10 @@ class StackManager:
             return None
         return (rev.session_id, row["id"], row["sha256"], stamp)
 
-    def _heard(self, run, source_dir, ok):
-        """Keep count of the reads that fail, to tell one bad photo from a folder that left."""
-        with self._lock:
-            run.misses = 0 if ok else run.misses + 1
-            if not ok and (run.misses >= STACK_LOST_READS or not source_dir.is_dir()):
+    def _heard(self, run, source_dir):
+        """A read failed: only a folder that left stops the search, never damaged files."""
+        if not source_dir.is_dir():
+            with self._lock:
                 run.away = True
 
     def _measure(self, rev, run, row, source_dir):
@@ -6732,9 +6825,8 @@ class StackManager:
                 found = alerts.detect_faces(thumb, rev._detector)["boxes"]
                 box = max(found, key=lambda b: b["w"] * b["h"]) if found else None
                 notes = {"box": box, "large": None, "small": stacks.measure(thumb, box)}
-                self._heard(run, source_dir, True)
             except Exception:  # noqa: BLE001 - a photo that does not open is simply not stacked
-                self._heard(run, source_dir, False)
+                self._heard(run, source_dir)
                 return None
             finally:
                 self._slots.release()
@@ -6760,9 +6852,8 @@ class StackManager:
                 path = source_dir / row["rel_path"]
                 half = max((max(inventory.dimensions(path)) + 1) // 2, STACK_THUMB)
                 notes["large"] = stacks.focus(self._read(path, row["kind"], half), notes["box"])
-                self._heard(run, source_dir, True)
             except Exception:  # noqa: BLE001 - same as a photo that does not open
-                self._heard(run, source_dir, False)
+                self._heard(run, source_dir)
                 return False
             finally:
                 self._slots.release()
@@ -6849,8 +6940,8 @@ class StackManager:
             photos, failed = self._photos(rev, run, data)
             if run.stop.is_set():
                 return
-            if run.away or (failed and len(failed) == len(data["rows"])):
-                run.away = True  # a partial result is never stored: the next opening redoes it
+            if run.away or (failed and not photos):  # not one opened: nothing to compare
+                # a partial result is never stored: the next opening redoes it
                 with self._lock:
                     run.state = "falhou"
                 return
@@ -7343,8 +7434,8 @@ LATEST_SQL = (
     "ORDER BY COALESCE(l.last_used_at, s.created_at) DESC, s.created_at DESC, s.rowid DESC "
     "LIMIT 1"
 )
-SESSION_NOT_FOUND_TEXT = "Não encontrei este ensaio."
-BAD_PLACE_TEXT = "Não consegui guardar onde você parou."
+SESSION_NOT_FOUND_TEXT = "Este ensaio não foi encontrado."
+BAD_PLACE_TEXT = "Não foi possível guardar onde você parou."
 SITUATION_DEADLINE = 2.0  # seconds, for the whole list: a disk that does not answer waits no more
 _PROBES = {}  # folder -> (thread, names asked, answer): one pending question per folder
 _PROBE_LOCK = threading.Lock()

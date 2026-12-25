@@ -909,7 +909,7 @@ def test_crop_smaller_photo_modes_and_refusals(tmp_path):
     with pytest.raises(ValueError):
         cache.native_crop(*args, mode="outra")
     write_jpeg(source / "a.jpg", camera_picture(100, 70, seed=99))
-    with pytest.raises(ValueError, match="alterado"):
+    with pytest.raises(ValueError, match="mudou"):
         cache.native_crop(*args)
 
 

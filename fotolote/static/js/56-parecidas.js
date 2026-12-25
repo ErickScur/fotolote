@@ -13,6 +13,7 @@
     seq: 0,
     timer: null,
     pollErrors: 0,
+    asked: false,  /* she asked for the search on the screen */
     busy: false,
     closed: false,
     status: "",
@@ -83,6 +84,13 @@
     return photo && photo.left_out ? "Fora da gravação" : "Será gravada";
   }
 
+  function stackAllRecorded(stack) {
+    const map = photosMap();
+    return (stack.fotos || []).every(function (f) {
+      return !(map[f.id] && map[f.id].left_out);
+    });
+  }
+
   window.FotoloteStacks = { syncPan: syncPan, sharpnessWords: sharpnessWords };
 
   function stacksMode() {
@@ -130,6 +138,7 @@
   function resetStacksForSession(sessionId) {
     stopStacksPolling();
     ++stacksUi.epoch;
+    stacksUi.asked = false;
     stacksUi.sessionId = sessionId;
     stacksUi.data = null;
     stacksUi.busy = false;
@@ -285,13 +294,32 @@
   }
 
   function buildStacks() {
+    stacksUi.asked = true;
     stacksAction(stacksPath("/build"), { criterios: stacksCriteriaFromBoxes() }, null, false);
+  }
+
+  /* The button she used is gone with the redrawn list: its photo's next one, else the card. */
+  function focusStackPhoto(stackId, photoId) {
+    const nodes = [];
+    (function walk(node) {
+      Array.from(node.children || []).forEach(function (child) {
+        nodes.push(child);
+        walk(child);
+      });
+    })(byId("stacks-list"));
+    const card = nodes.find(function (n) { return n.getAttribute("data-stack") === stackId; });
+    const item = nodes.find(function (n) { return n.getAttribute("data-photo") === photoId; });
+    const button = item && Array.from(item.children).find(function (n) {
+      return n.tagName === "BUTTON";
+    });
+    const next = button || card;
+    if (next) next.focus({ preventScroll: true });
   }
 
   function chooseInStack(stackId, photoId) {
     const photo = photosMap()[photoId];
     const name = photo ? photo.filename : "a foto";
-    stacksAction(
+    return stacksAction(
       stacksPath("/" + encodeURIComponent(stackId) + "/choose"),
       { source_id: photoId },
       function () { return "Escolhida: " + name + "."; },
@@ -401,13 +429,18 @@
     if (f.sugerida && f.motivo) li.appendChild(makeEl("p", f.motivo, "stacks-reason"));
     const notes = stackNotes(stack, f);
     if (notes) li.appendChild(makeEl("p", notes, "stacks-note"));
-    li.appendChild(makeEl("p", approvalWords(photo), "stacks-state"));
+    /* With the whole burst going to the recording, the card says it once. */
+    if (!stackAllRecorded(stack)) {
+      li.appendChild(makeEl("p", approvalWords(photo), "stacks-state"));
+    }
     const words = chooseWords(f);
     if (words) {
       const btn = makeEl("button", words, "btn btn-secondary");
       btn.setAttribute("type", "button");
       btn.setAttribute("aria-label", words + " foto: " + photo.filename);
-      btn.addEventListener("click", function () { chooseInStack(stack.id, f.id); });
+      btn.addEventListener("click", function () {
+        chooseInStack(stack.id, f.id).then(function () { focusStackPhoto(stack.id, f.id); });
+      });
       li.appendChild(btn);
     }
     return li;
@@ -445,6 +478,9 @@
     head.appendChild(actions);
     card.appendChild(head);
     if (stackIsTie(stack)) card.appendChild(makeEl("p", STACKS_TIE_TEXT, "stacks-tie"));
+    if (stackAllRecorded(stack)) {
+      card.appendChild(makeEl("p", "Todas as fotos deste grupo serão gravadas.", "stacks-note"));
+    }
     const photos = makeEl("ul", undefined, "stacks-photos");
     photos.setAttribute("role", "list");
     fotos.forEach(function (f) { photos.appendChild(stackPhotoItem(stack, f, card, wanted)); });
@@ -514,6 +550,12 @@
     eyes.checked = Boolean(c.olhos) && Boolean(c.olhos_disponivel);
   }
 
+  /* Only the search the program started by itself waits; one she asked for goes on. */
+  function stacksWaitsRecording() {
+    return !stacksUi.asked && (exportPhase() === "em_andamento"
+      || queueEntries().some(function (e) { return e.estado === "gravando"; }));
+  }
+
   function renderStacks() {
     const d = stacksUi.data;
     const phase = d ? d.estado : "";
@@ -521,7 +563,7 @@
     const empty = phase === "nenhuma" || phase === "falhou";
     byId("stacks-empty").classList.toggle("hidden", !empty);
     byId("stacks-empty-text").textContent = phase === "nenhuma"
-      ? "Ainda não procurei fotos parecidas neste ensaio."
+      ? "A procura de fotos parecidas ainda não foi feita neste ensaio."
       : "Vale tentar de novo. Suas fotos e escolhas não mudaram.";
     const calculating = phase === "calculando";
     byId("stacks-progress").classList.toggle("hidden", !calculating);
@@ -530,7 +572,8 @@
       const total = Math.max(0, Number(d.total) || 0);
       const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
       byId("stacks-progress-text").textContent = "Procurando fotos parecidas… "
-        + formatCount(done) + " de " + formatCount(total);
+        + formatCount(done) + " de " + formatCount(total)
+        + (stacksWaitsRecording() ? ". A busca espera a gravação terminar." : "");
       byId("stacks-progress-fill").style.width = pct + "%";
       byId("stacks-progress-bar").setAttribute("aria-valuenow", String(pct));
     }
@@ -623,9 +666,9 @@
       applyCompareView();
       cmp.loaded[side] = key;  /* F09: its picture is on the screen */
       seenWatch();
-    }).catch(function () {
+    }).catch(function (err) {
       if (mySeq === cmp.seq[side]) {
-        cmp.err[side] = "O programa não conseguiu abrir esta foto agora.";
+        cmp.err[side] = (err && err.said) || "O programa não conseguiu abrir esta foto agora.";
         cmpEl(side, "info").textContent = cmp.err[side];
       }
     });

@@ -124,6 +124,7 @@
         proposalReady = decoded && variant === "after" && !draftDirty;
       }
       viewerBusy(false);
+      viewerMissing("");
       applyTransformToImages();
       seenWatch();  /* F09 */
       previewAheadNeighbours(photo);  /* TELA-RAPIDA */
@@ -132,7 +133,9 @@
       proposalReady = false;
       viewerBusy(false);
       clearImages();
-      showBanner("Falha ao carregar a prévia. Tente abrir a foto novamente.");
+      const words = _err.said || "Falha ao carregar a prévia. Tente abrir a foto novamente.";
+      viewerMissing(words);
+      showBanner(words);
     }
     updateDecisionButtons();
   }
@@ -412,6 +415,11 @@
     if (state.sessionId !== newState.session_id) {
       setApplyMode("adaptar");
       detailNewSession();  /* DETALHE */
+      /* What the last work said belongs to the ensaio left behind. */
+      if (state.sessionId) {
+        ovHideResult();
+        ov.keepResult = false;
+      }
     }
     state.data = newState;
     photosMemoDrop();  /* TELA-RAPIDA: the same object may come back with other photos in it */
@@ -452,6 +460,7 @@
       syncPhotoContext(photo, true);
     }
     ovAfterIngest();
+    renderAllLabel();
     renderAll();
   }
 

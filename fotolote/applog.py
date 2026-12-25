@@ -12,16 +12,25 @@ MAX_BYTES = 512 * 1024
 BACKUPS = 3
 MAX_VALUE_CHARS = 80
 
-_EXT = r"(?:nef|jpe?g|mpo|tiff?|png|dng|cr[23]|arw|xmp|sqlite)"
+_EXT = (
+    r"(?:nef|nrw|jpe?g|jfif|mpo|tiff?|png|dng|cr[23]|arw|raf|orf|rw2|heic|heif|hif|webp|avif|gif|bmp"
+    r"|psd|mov|mp4|m4v|avi|xmp|sqlite)"
+)
+# A name may have spaces, so it is hidden from the last punctuation on. `key=12 ` stays.
+_WORD = r"""(?:[^\s:;,="'<>|\[\]\\/]|(?<=\w)'(?=\w))"""
+_RUN = rf"""(?<![^\s:;,="'|\[\]>])(?!(?<==)\d+[ \t])(?:{_WORD}+[ \t]+){{0,20}}?"""
+# A slash next to a letter; "1/3", a date and the "//" of an address are not folders.
+_SEP = r"(?:(?<=[^\d\s/\\:])[\\/](?![\\/])|(?<![/\\:])[\\/](?=[^\d\s/\\?]))"
 _TOKEN = re.compile(r"(?i)token=[^\s&\"'<>]+")
 _EMAIL = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 _QUOTED = re.compile(r"""(["'])(?=[^"'\n]*[\\/])[^"'\n]*\1""")
 _WIN_EXT = re.compile(rf"(?i)(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\)[^\n\"'<>|]*?\.{_EXT}\b")
 _WIN_REST = re.compile(r"(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\)[^\n]*")
-_POSIX_HOME = re.compile(r"(?<![\w/:.<])/(?:Users|home|root|Volumes|mnt|media)/[^\n]*")
+_POSIX_HOME = re.compile(r"(?<![\w/:.<])(?:~[\\/]|/(?:Users|home|root|Volumes|mnt|media)/)[^\n]*")
 _POSIX_EXT = re.compile(rf"(?i)(?<![\w/:.<])/[^\n\"'<>|]*?\.{_EXT}\b")
-_POSIX_DEEP = re.compile(r"(?<![\w/:.<])/(?:[^\s/]+/)+[^\s]*")
-_PHOTO = re.compile(rf"(?i)[\w\-.()]+\.{_EXT}\b")
+_POSIX_DEEP = re.compile(r"(?<![\w/:.<])/(?:[^\s/]+/)+[^\n]*")
+_RELATIVE = re.compile(rf"{_RUN}{_WORD}*{_SEP}[^\n]*")
+_PHOTO = re.compile(rf"(?i){_RUN}{_WORD}*\.{_EXT}\b")
 _LONG = re.compile(r"[A-Za-z0-9_\-]{24,}")
 
 
@@ -50,6 +59,7 @@ def sanitize(text):
         _POSIX_HOME,
         _POSIX_EXT,
         _POSIX_DEEP,
+        _RELATIVE,
     ):
         out = pattern.sub("<caminho>", out)
     out = _PHOTO.sub("<arquivo>", out)

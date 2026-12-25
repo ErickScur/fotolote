@@ -15,7 +15,7 @@ import threading
 import time
 import unicodedata
 import webbrowser
-from contextlib import closing, suppress
+from contextlib import closing, contextmanager, suppress
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -125,7 +125,7 @@ EXPORT_NO_APPROVED = "Não há fotos para gravar: todas ficaram de fora ou não 
 PAUSE_TEXTS = {
     export.PAUSE_FULL: "O disco está cheio. Libere espaço e clique em Continuar.",
     export.PAUSE_GONE: (
-        "Não encontrei o destino. Reconecte o pen drive ou o disco e clique em Continuar."
+        "Não foi possível encontrar o destino. Reconecte o pen drive ou o disco e clique em Continuar."
     ),
     export.PAUSE_USER: "Gravação pausada. Clique em Continuar quando quiser.",
     export.PAUSE_LEASE: "Outra janela do programa assumiu esta gravação. Clique em Continuar para retomar.",
@@ -158,25 +158,61 @@ BUSY_RECORDING_TEXT = "Há uma gravação em andamento. Espere terminar e tente 
 BUSY_QUEUE_TEXT = (
     "Há ensaios na fila de gravação. Espere a fila terminar ou tire o ensaio dela e tente de novo."
 )
-ARCHIVE_GENERIC_TEXT = "Não consegui concluir esta operação. Confira a pasta e tente de novo."
+ARCHIVE_GENERIC_TEXT = "Não foi possível concluir esta operação. Confira a pasta e tente de novo."
 # F34-BEGIN
 COPY_FILE_TEXT = "Escolha o arquivo da cópia dos ajustes."
 COPY_BUSY_TEXT = (
-    "Não consegui ler os ajustes para a cópia. Feche outras janelas do programa e "
+    "Não foi possível ler os ajustes para a cópia. Feche outras janelas do programa e "
     "tente de novo. Nenhum arquivo foi criado."
 )
 COPY_NOT_NOTED_TEXT = (
     "A cópia dos ajustes foi criada e conferida, mas não consegui anotar isso no programa. "
     "O arquivo está na pasta que você escolheu."
 )
-CACHE_UNKNOWN_TEXT = "Não consegui medir o espaço das prévias agora."
-CACHE_CLOSED_TEXT = "Não consegui abrir a pasta das prévias. Nada foi apagado."
+CACHE_UNKNOWN_TEXT = "Não foi possível medir o espaço das prévias agora."
+CACHE_CLOSED_TEXT = "Não foi possível abrir a pasta das prévias. Nada foi apagado."
 # F34-END
 FOLDER_TEXT = "Informe o caminho completo da pasta."
 UNEXPECTED = (TypeError, AttributeError, KeyError)
 CROP_MIN_SIDE, CROP_MAX_SIDE = 64, 1600  # DETALHE: the piece shown at 100%
 CROP_REFUSED_TEXT = "Pedido de visualização a 100% inválido."
 CROP_FAILED_TEXT = "Não foi possível mostrar esta foto a 100%."
+BAD_BODY_TEXT = "Dados enviados são inválidos."
+REQUEST_DIGITS = 18  # F50: longer whole numbers only come from a malformed request
+
+
+def _request_int(text):
+    if len(text) > REQUEST_DIGITS:
+        raise ValueError(BAD_BODY_TEXT)
+    return int(text)
+
+
+def _request_float(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(BAD_BODY_TEXT)
+    return value
+
+
+PREVIEW_FAILED_TEXT = "Não foi possível montar a prévia desta foto."
+UNREACHABLE_TEXT = (
+    "Não foi possível ler esta foto na pasta. Confira se o disco continua ligado e tente de novo."
+)
+PROGRAM_FOLDER_TEXT = "Esta pasta guarda os dados do Fotolote. Escolha a pasta onde estão as fotos."
+
+
+@contextmanager
+def _saying_why(failed):
+    """F50: a picture that cannot be shown says why, never with a path or a trace."""
+    try:
+        yield
+    except (SelectionRefused, geometry.GeometryError):
+        raise
+    except OSError:
+        raise SelectionRefused(UNREACHABLE_TEXT) from None
+    except Exception:  # noqa: BLE001 - any decoder error (rawpy's are not ValueError)
+        raise SelectionRefused(failed) from None
+
 
 PROFILE_CHOICES = "Escolha Pen Drive, Banlek, Prova com marca ou Impressão."
 PASSAGE_LIMIT = f"Escolha de 1 a {export.MAX_DESTINATIONS} destinos para a gravação."
@@ -213,7 +249,7 @@ SAVE_FULL_TEXT = (
 )
 # F33-END
 THUMB_SITES = ("same-origin", "none")  # Sec-Fetch-Site values a thumbnail is served to
-THUMB_FAILED_TEXT = "Não consegui montar a miniatura desta foto."
+THUMB_FAILED_TEXT = "Não foi possível montar a miniatura desta foto."
 L05_THUMB_ROUTE = re.compile(r"/api/sessions/[A-Za-z0-9_]+/photos/[A-Za-z0-9_]+/thumb")
 
 
@@ -404,6 +440,7 @@ class ExportManager:
         self._lock = threading.Lock()
         self._runs = {}
         self._closing = False
+        self.in_queue = lambda session_id: False  # the server tells: F50
 
     # -- checks shared by estimate / start / resume
     def _estimate(self, rev, opts):
@@ -572,6 +609,13 @@ class ExportManager:
                     disk_usage=self.disk_usage,
                     **texts,
                 )
+            with suppress(Exception):  # F50: the count is only for the log
+                jobs = rev.export_batch_jobs()
+                applog.log_event(
+                    "gravacao_terminada",
+                    destinos=len(lines),
+                    concluidos=sum(job["state"] == "concluida" for job in jobs[: len(lines)]),
+                )
         except export.ExportError as exc:
             run.message = str(exc)  # includes BUSY_MESSAGE when another process holds the session
         except Exception as exc:  # noqa: BLE001 - never expose paths or tracebacks
@@ -587,7 +631,12 @@ class ExportManager:
         self._launch(rev, opts["lines"], texts)
         return self.status(rev, started=True)
 
+    def _leave_to_the_queue(self, rev):
+        if self.in_queue(rev.session_id):
+            raise ExportBusy("Esta gravação é da fila: use a fila para pausar ou cancelar.")
+
     def pause(self, rev):
+        self._leave_to_the_queue(rev)
         with self._lock:
             run = self._runs.get(rev.session_id)
             if not self._is_alive(run):
@@ -596,6 +645,7 @@ class ExportManager:
         return self.status(rev)
 
     def resume(self, rev):
+        self._leave_to_the_queue(rev)
         with self._lock:
             if self._is_alive(self._runs.get(rev.session_id)):
                 raise ExportBusy("A gravação ainda está em andamento.")
@@ -624,6 +674,7 @@ class ExportManager:
         return self.status(rev, started=True)
 
     def cancel(self, rev):
+        self._leave_to_the_queue(rev)
         with self._lock:
             run = self._runs.get(rev.session_id)
             if self._is_alive(run):
@@ -668,22 +719,23 @@ class ExportManager:
             if row["readable"] and row["approval_status"] != "review"
         }
         failures = []
-        label = _label(job["profile"])
         for item in export.list_items(rev, job["id"]):
             if item["state"] != "falha" or current.get(item["source_id"]) != item["item_key"]:
                 continue
-            reason = item["reason"] or ""
-            if reason in INTERNAL_REASONS or reason.startswith("erro inesperado"):
-                reason = FAILURE_FALLBACK
-            failures.append(
-                {
-                    "nome": item["output_name"],
-                    "motivo": (reason or FAILURE_FALLBACK)[:1].upper()
-                    + (reason or FAILURE_FALLBACK)[1:],
-                    "rotulo": label,
-                }
-            )
+            failures.append(self._failure(job, item))
         return failures
+
+    @staticmethod
+    def _failure(job, item):
+        reason = item["reason"] or ""
+        if reason in INTERNAL_REASONS or reason.startswith("erro inesperado"):
+            reason = FAILURE_FALLBACK
+        reason = reason or FAILURE_FALLBACK
+        return {
+            "nome": item["output_name"],
+            "motivo": reason[:1].upper() + reason[1:],
+            "rotulo": _label(job["profile"]),
+        }
 
     @staticmethod
     def _resume_dict(summary):
@@ -705,6 +757,11 @@ class ExportManager:
             reason = PAUSE_TEXTS.get(job["pause_reason"], PAUSE_INTERRUPTED)
         elif estado not in {"em_andamento", "concluida", "cancelada"}:
             estado = "nenhuma"
+        summary = self._resume_dict(export.summarize(rev, job["id"], behind))
+        failures = self._failures(rev, job)
+        changed = set()
+        if not alive and estado in {"concluida", "cancelada"}:
+            summary, failures, changed = self._delivered(rev, job, summary)
         return {
             "job": job["id"],
             "destino": job["destination"],
@@ -713,9 +770,61 @@ class ExportManager:
             "impressao": job["color_space"] == "adobe_rgb",
             "estado": estado,
             "motivo_pausa": reason,
-            "resumo": self._resume_dict(export.summarize(rev, job["id"], behind)),
-            "falhas": self._failures(rev, job),
+            "resumo": summary,
+            "falhas": failures,
+            "_mudaram": changed,  # taken out by `status`, which counts each photo once
         }
+
+    def _delivered(self, rev, job, summary):
+        """F50: what this finished recording did, told the same after any later adjustment.
+
+        What became old since is said apart (`na_pasta_texto`) and what is left to record, by
+        the button. A photo left out before the recording ended was not part of it.
+        """
+        latest, sent, written = {}, set(), set()
+        for item in export.list_items(rev, job["id"]):  # oldest first
+            latest[item["source_id"]] = item
+            if item["state"] == "exportada":
+                sent.add(item["source_id"])
+                written.add((item["source_id"], item["item_key"]))
+        params = (job["profile"], job["color_space"], job["copyright"], job["creator"])
+        changed = set()  # delivered, and recording again would write something else
+        _, rows = rev.export_plan_rows()
+        counts = {"exportadas": 0, "a_exportar": 0, "pendentes": 0, "falhas": 0}
+        failures = []
+        for row in rows:
+            item = latest.get(row["id"])
+            left_out_then = (
+                row["approval_status"] == "review"
+                and row["approval_at"][:25] < job["updated_at"][:25]
+            )
+            if not row["readable"]:
+                counts["falhas"] += 1
+            elif item is None or left_out_then:
+                counts["pendentes"] += 1
+            elif item["state"] == "falha":
+                counts["falhas"] += 1
+                failures.append(self._failure(job, item))
+            elif row["id"] in sent:
+                counts["exportadas"] += 1
+                if row["approval_status"] != "review":
+                    version = export.engine_version(row["kind"])
+                    key = export.item_key(
+                        row["sha256"], row["current_revision_id"], version, *params
+                    )
+                    if (row["id"], key) not in written:
+                        changed.add(row["id"])
+            else:
+                counts["a_exportar"] += 1
+        total = len(rows)
+        noun = "foto exportada" if total == 1 else "fotos exportadas"
+        out = "deixada de fora" if counts["pendentes"] == 1 else "deixadas de fora"
+        text = (
+            f"{counts['exportadas']} de {total} {noun}; {counts['a_exportar']} ainda a gravar; "
+            f"{counts['pendentes']} {out}; {counts['falhas']} com falha."
+        )
+        text = " ".join(filter(None, [text, summary["na_pasta_texto"]]))
+        return {**summary, **counts, "texto": text}, failures, changed
 
     @staticmethod
     def _placeholder_rows(run):
@@ -735,14 +844,17 @@ class ExportManager:
         ]
 
     @staticmethod
-    def _passage_text(rows, phase):
+    def _passage_text(rows, phase, unreadable=0):
         done = [r for r in rows if r["estado"] == "concluida"]
         stopped = [r for r in rows if r["estado"] == "pausada"]
-        failed = sum(len(r["falhas"]) for r in rows)
+        failed = len({f["nome"] for r in rows for f in r["falhas"]})  # each photo once
         if phase == "concluida":
             text = f"Pronto! {_plural_pt(len(done), 'entrega gravada', 'entregas gravadas')}."
             if failed:
                 text += f" {_plural_pt(failed, 'foto com falha', 'fotos com falha')}; veja abaixo."
+            if unreadable:
+                many = "fotos não puderam ser lidas"
+                text += f" {_plural_pt(unreadable, 'foto não pôde ser lida', many)}."
             return text
         if phase == "pausada" and stopped:
             text = f"{_plural_pt(len(done), 'entrega pronta', 'entregas prontas')}. "
@@ -752,12 +864,14 @@ class ExportManager:
         exported = sum(r["resumo"]["exportadas"] for r in rows)
         todo = sum(r["resumo"]["a_exportar"] for r in rows)
         places = _plural_pt(len(rows), "destino", "destinos")
-        return f"{exported} de {exported + todo} fotos gravadas em {places}."
+        photos = "foto gravada" if exported + todo == 1 else "fotos gravadas"
+        return f"{exported} de {exported + todo} {photos} em {places}."
 
     def status(self, rev, started=False):
         with self._lock:
             run = self._runs.get(rev.session_id)
             alive = self._is_alive(run)
+        queued = not alive and self.in_queue(rev.session_id)
         jobs = rev.export_batch_jobs()
         pending_start = False
         if alive and run is not None:
@@ -770,8 +884,13 @@ class ExportManager:
         if pending_start and run is not None:
             rows = self._placeholder_rows(run)
         else:
-            rows = [self._destination_row(rev, job, alive or started, behind) for job in jobs]
-        if alive or started:
+            busy = alive or started or queued
+            rows = [self._destination_row(rev, job, busy, behind) for job in jobs]
+        if queued:  # F50: the queue is writing: nothing here is paused
+            for row in rows:
+                if row["estado"] == "pausada":
+                    row.update(estado="em_andamento", motivo_pausa=None)
+        if alive or started or queued:
             phase = "em_andamento"
         elif not rows:
             phase = "nenhuma"
@@ -793,16 +912,26 @@ class ExportManager:
                 )
             )
         else:
+            # F50: a photo that does not open counts once; a failed recording, per destination
+            unreadable = max(0, min(r["resumo"]["falhas"] - len(r["falhas"]) for r in known))
             summary = {
                 "total": known[0]["resumo"]["total"],
                 "exportadas": sum(r["resumo"]["exportadas"] for r in known),
                 "a_exportar": sum(r["resumo"]["a_exportar"] for r in known),
                 "pendentes": known[0]["resumo"]["pendentes"],
-                "falhas": sum(r["resumo"]["falhas"] for r in known),
+                "falhas": unreadable + sum(len(r["falhas"]) for r in known),
                 "versoes_anteriores": known[0]["resumo"]["versoes_anteriores"],
                 "na_pasta_texto": known[0]["resumo"].get("na_pasta_texto", ""),
-                "texto": self._passage_text(known, phase),
+                "texto": self._passage_text(known, phase, unreadable),
             }
+        # F50: what stopped in an earlier pass is only told, where the screen already writes
+        stopped = [] if alive or started or queued else self._stopped_before(rev)
+        if stopped:
+            told = " ".join(filter(None, [summary.get("na_pasta_texto"), _stopped_text(stopped)]))
+            summary = {**summary, "na_pasta_texto": told}
+        changed = set().union(*(row.pop("_mudaram", set()) for row in rows))
+        if changed:
+            summary = {**summary, "mudaram": len(changed), "mudaram_texto": _changed_text(changed)}
         first = rows[0] if rows else None
         pause_reason = next(
             (r["motivo_pausa"] for r in rows if r["motivo_pausa"] and phase == "pausada"), None
@@ -810,7 +939,8 @@ class ExportManager:
         return {
             "estado": phase,
             "pausando": bool(alive and run.control.pause_requested),
-            "espera_segundos": 0 if alive else export.busy_wait_seconds(rev),
+            "espera_segundos": 0 if alive or queued else export.busy_wait_seconds(rev),
+            "na_fila": queued,
             "motivo_pausa": pause_reason,
             "mensagem": run.message if run and not alive else None,
             "job": first["job"] if first else None,
@@ -820,7 +950,31 @@ class ExportManager:
             "resumo": summary,
             "falhas": [f for r in rows for f in r["falhas"]],
             "destinos": rows,
+            "paradas_antes": stopped,
         }
+
+    @staticmethod
+    def _stopped_before(rev):
+        """Folder name (never the way to it) and profile of each one, without repeats."""
+        found = []
+        for job in rev.export_stopped_before():
+            folder = Path(job["destination"])
+            name = folder.name or folder.drive or "destino"
+            item = {"destino": name, "rotulo": _label(job["profile"])}
+            if item not in found:
+                found.append(item)
+        return found
+
+
+def _changed_text(changed):
+    count = _plural_pt(len(changed), "foto mudou", "fotos mudaram")
+    return f"{count} depois desta gravação. Grave de novo para atualizar a entrega."
+
+
+def _stopped_text(stopped):
+    told = [f"A gravação em “{s['destino']}” ({s['rotulo']}) parou antes do fim." for s in stopped]
+    again = "essa pasta" if len(stopped) == 1 else "cada pasta"
+    return " ".join([*told, f"Para terminar, escolha {again} e grave de novo."])
 
 
 # SERVIDOR-RAPIDO-BEGIN: opening a folder in the background (C4), newest draft wins (C5)
@@ -828,14 +982,14 @@ OPEN_STAGES = ("procurando", "lendo", "separando", "editando")
 CHECK_STAGE = "conferindo"  # F33: continuing a session: the photos are checked
 OPEN_WEIGHTS = {"procurando": 0.02, "lendo": 0.55, "separando": 0.08, "editando": 0.35}
 OPEN_ENDED = ("concluido", "parado", "falhou")
-OPEN_BUSY_TEXT = "Já estou abrindo uma pasta. Aguarde terminar."
+OPEN_BUSY_TEXT = "Uma pasta já está sendo aberta. Aguarde terminar."
 OPEN_CLOSING_TEXT = "O programa está sendo fechado."
 OPEN_STOPPING_TEXT = "Parando…"
 OPEN_STOPPED_TEXT = "Abertura cancelada. Nenhuma foto foi alterada."
 OPEN_FAILED_TEXT = (
-    "Não consegui abrir esta pasta. Confira se as fotos continuam lá e tente de novo."
+    "Não foi possível abrir esta pasta. Confira se as fotos continuam lá e tente de novo."
 )
-CHECK_FAILED_TEXT = "Não consegui abrir este ensaio. Tente de novo."  # F33
+CHECK_FAILED_TEXT = "Não foi possível abrir este ensaio. Tente de novo."  # F33
 OPEN_ESTIMATE_SECONDS = 15  # no time left is shown before this much time...
 OPEN_ESTIMATE_PHOTOS = 10  # ...and this many photos read
 OPEN_JOIN_SECONDS = 5.0
@@ -1036,6 +1190,7 @@ class OpenJobManager:
             with self._lock:
                 job.finish("falhou", self.clock(), error=text)
             return
+        applog.log_event("ensaio_aberto", fotos=photos)
         with self._lock:
             job.finish("concluido", self.clock(), session_id=session_id, photos=photos)
 
@@ -1083,6 +1238,7 @@ class OpenJobManager:
             photos = len(created.get_state()["photos"])
         except Exception:  # noqa: BLE001 - the count is only for the sentence
             photos = job.total
+        applog.log_event("ensaio_aberto", fotos=photos)
         with self._lock:
             job.finish("concluido", self.clock(), session_id=created.session_id, photos=photos)
 
@@ -1223,6 +1379,7 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         self.queue = fila.QueueRunner(fila.QueueStore(self.db_path), self.get_session, **options)
         with suppress(Exception):  # a damaged queue never keeps the program from opening
             self.queue.recover()
+        self.exports.in_queue = self._queue_records
         if self.db_path.is_file():  # F09
             self._learn()
 
@@ -1295,8 +1452,13 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
     def check_source(self, source_dir):
         """Quick refusals before any photo is read (ValueError/OSError, plain 400)."""
         src_path = Path(source_dir)
-        preview.validate_outside_source(self.cache.cache_dir, src_path)
-        preview.validate_outside_source(self.db_path, src_path)
+        try:
+            preview.validate_outside_source(self.cache.cache_dir, src_path)
+            preview.validate_outside_source(self.db_path, src_path)
+        except ValueError as refused:
+            if str(refused) != preview.OVERLAP_TEXT:
+                raise
+            raise SelectionRefused(PROGRAM_FOLDER_TEXT) from None
         return src_path
 
     def register_session(self, created, *, current=True):
@@ -1337,6 +1499,13 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         return created
 
     # SERVIDOR-RAPIDO-END
+
+    def _queue_records(self, session_id):
+        try:
+            entries = self.queue.store.all_entries()
+        except (sqlite3.Error, OSError):
+            return False
+        return any(e["state"] == "gravando" and e["session_id"] == session_id for e in entries)
 
     def recording(self):
         """True while photos are being recorded: the look-alike preparation waits (F49)."""
@@ -1455,7 +1624,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
 
     def _send_open_job(self, view):  # SERVIDOR-RAPIDO
         if view is None:
-            self._send_json(404, {"erro": "Não encontrei esta abertura de pasta."})
+            self._send_json(404, {"erro": "Não foi possível encontrar esta abertura de pasta."})
         else:
             self._send_json(200, view)
 
@@ -1466,7 +1635,15 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         if length == 0:
             return {}
         raw = self.rfile.read(length)
-        data = json.loads(raw.decode("utf-8"))
+        try:
+            data = json.loads(
+                raw.decode("utf-8"),
+                parse_int=_request_int,
+                parse_float=_request_float,
+                parse_constant=_request_float,
+            )
+        except RecursionError:  # F50: nested far deeper than any screen request
+            raise ValueError("Formato de dados inválido") from None
         if type(data) is not dict:
             raise ValueError("Formato de dados inválido")
         return data
@@ -1561,7 +1738,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         try:
             payload = self._read_json_body()
         except (ValueError, UnicodeDecodeError):
-            self._send_json(400, {"erro": "Dados enviados são inválidos."})
+            self._send_json(400, {"erro": BAD_BODY_TEXT})
             return
 
         self._handle_api_post(path, payload)
@@ -1664,15 +1841,17 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 # SERVIDOR-RAPIDO: every preview is decoded outside the server lock (the cache
                 # has one short lock per file and limits the decodings), like the thumbnails,
                 # so the before and after of a photo are made side by side.
-                _, jpeg_bytes = self.server.cache.read_preview(
-                    info["source_dir"],
-                    info["rel_path"],
-                    info["kind"],
-                    info["sha256"],
-                    controls=info["controls"],
-                    variant=variant,
-                    size=None if asked_size is None else preview.DETAIL_SIZE,
-                )
+                with _saying_why(PREVIEW_FAILED_TEXT):
+                    self._check_unchanged(info)
+                    _, jpeg_bytes = self.server.cache.read_preview(
+                        info["source_dir"],
+                        info["rel_path"],
+                        info["kind"],
+                        info["sha256"],
+                        controls=info["controls"],
+                        variant=variant,
+                        size=None if asked_size is None else preview.DETAIL_SIZE,
+                    )
                 self._send_bytes(
                     200,
                     "image/jpeg",
@@ -1708,6 +1887,8 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"erro": str(refused)})
         except fila.QueueNotFound as missing:
             self._send_json(404, {"erro": str(missing)})
+        except SelectionRefused as refused:  # written for her, never with a path
+            self._send_json(400, {"erro": str(refused)})
         except HANDLED_API_ERRORS:
             self._send_json(400, {"erro": "Não foi possível carregar os dados solicitados."})
 
@@ -1792,7 +1973,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/pick-archive":  # F34
                 self._handle_pick(
                     self.server.archive_picker,
-                    "Não consegui abrir a janela de escolha. "
+                    "Não foi possível abrir a janela de escolha. "
                     "Digite ou cole o caminho do arquivo no campo.",
                 )
                 return
@@ -1867,15 +2048,17 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 light = payload.get("ultimo_vale") is True  # F46: the slider draft
 
                 def draw():
-                    return self.server.cache.read_preview(
-                        info["source_dir"],
-                        info["rel_path"],
-                        info["kind"],
-                        info["sha256"],
-                        controls=info["controls"],
-                        variant="after",
-                        draft=light,
-                    )[1]
+                    with _saying_why(PREVIEW_FAILED_TEXT):
+                        self._check_unchanged(info)
+                        return self.server.cache.read_preview(
+                            info["source_dir"],
+                            info["rel_path"],
+                            info["kind"],
+                            info["sha256"],
+                            controls=info["controls"],
+                            variant="after",
+                            draft=light,
+                        )[1]
 
                 if light:
                     number, turn = self.server.drafts.take((sid, source_id))
@@ -2068,6 +2251,8 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"erro": str(refused)})
         except SelectionRefused as refused:  # written for her, never with a path
             self._send_json(400, {"erro": str(refused)})
+        except (OverflowError, RecursionError):  # F50: a value no screen would send
+            self._send_json(400, {"erro": BAD_BODY_TEXT})
         except HANDLED_API_ERRORS as failure:
             if not self._save_failure(path, failure):
                 self._send_json(400, {"erro": "Não foi possível concluir a operação solicitada."})
@@ -2264,6 +2449,11 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             raise session.ReviewRefused(session.BAD_REQUEST_TEXT)
         return value
 
+    def _check_unchanged(self, info):  # F50
+        self.server.cache.check_unchanged(
+            info["source_dir"], info["rel_path"], info["sha256"], info["stamp"]
+        )
+
     def _l05_thumb(self, rev, source_id, query):
         # An image address can be put in a page of any site: only this page may load it.
         if self.headers.get("Sec-Fetch-Site", "none").strip().lower() not in THUMB_SITES:
@@ -2280,7 +2470,8 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             else "no-store",
             "Cross-Origin-Resource-Policy": "same-origin",
         }
-        try:
+        with _saying_why(THUMB_FAILED_TEXT):
+            self._check_unchanged(info)
             tag = cache.thumbnail_tag(info["sha256"], info["controls"], kind=info["kind"])
             etag = f'"{tag}"'
             if current and self.headers.get("If-None-Match", "").strip() == etag:
@@ -2299,8 +2490,6 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 info["sha256"],
                 controls=info["controls"],
             )
-        except Exception:  # noqa: BLE001 - any decoder error (rawpy's are not ValueError)
-            raise session.ReviewRefused(THUMB_FAILED_TEXT) from None
         self._send_bytes(200, "image/jpeg", data, extra_headers={**policy, "ETag": etag})
 
     def _l05_overview(self, rev, query):
@@ -2422,7 +2611,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             self._send_json(409, {"erro": "A foto mudou. Recarregue a página."})
         except (session.PhotoNotFound, session.GroupNotFound) as missing:
             self._send_json(404, {"erro": str(missing)})
-        except session.ReviewRefused as refused:  # plain sentences written for the screen
+        except (session.ReviewRefused, SelectionRefused) as refused:  # written for the screen
             self._send_json(400, {"erro": str(refused)})
         except (ValueError, *UNEXPECTED, OSError, sqlite3.Error) as failure:
             if not self._save_failure(path, failure):  # F33
@@ -2585,7 +2774,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 self._restore_route(method, m_restore.group(1), payload)
             else:
                 self._cache_route(path)
-        except archive.RelinkRefused as refused:
+        except (archive.RelinkRefused, SelectionRefused) as refused:
             self._send_json(400, {"erro": str(refused)})
         except (ValueError, *UNEXPECTED, OSError, sqlite3.Error) as failure:
             if not self._save_failure(path, failure):  # F33
@@ -2614,7 +2803,9 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"erro": str(missing)})
                 return
             except sqlite3.Error:
-                self._send_json(503, {"erro": "Não consegui ler a última cópia. Tente de novo."})
+                self._send_json(
+                    503, {"erro": "Não foi possível ler a última cópia. Tente de novo."}
+                )
                 return
             self._send_json(200, {"copia": copy})
             return
@@ -2753,7 +2944,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
     def _handle_pick_folder(self):
         self._handle_pick(
             self.server.folder_picker,
-            "Não consegui abrir a janela de escolha. Digite ou cole o caminho da pasta no campo.",
+            "Não foi possível abrir a janela de escolha. Digite ou cole o caminho da pasta no campo.",
         )
 
     def _handle_pick(self, picker, unavailable):  # F34: one window at a time, of either kind
@@ -2797,7 +2988,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             {
                 "texto": "Pacote criado. Envie este arquivo a quem está ajudando você.",
                 "arquivo": target.name,
-                "pasta": str(target.parent),
+                "pasta": target.parent.name,  # F50: never the full way to it
             },
         )
 
@@ -2811,7 +3002,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             try:
                 rev = self.server.get_session(sid)
             except HANDLED_API_ERRORS:
-                raise fila.QueueNotFound("Não encontrei este ensaio.") from None
+                raise fila.QueueNotFound("Este ensaio não foi encontrado.") from None
             entry = runner.add(rev, opts["lines"], opts["copyright"], opts["creator"])
             self._send_json(200, {"entrada": runner.entry_view(entry["id"]), **runner.snapshot()})
         elif action == "start":

@@ -210,7 +210,7 @@ def test_preview_describes_the_union_and_changes_nothing(make_server, tmp_path, 
     assert union["escura"] is None or union["escura"] in ids
     assert union["clara"] is None or union["clara"] in ids
     assert union["cameras"] == ["NIKON D750"]
-    assert "de 3 grupos ficariam 1" in body["texto"]
+    assert "de 3 grupos ficaria 1" in body["texto"]
     after = state_of(server, sid)
     assert decisions(after) == decisions(before)
     assert after["summary"] == before["summary"]
@@ -235,7 +235,7 @@ def test_apply_is_one_undo_step_that_keeps_every_photo_decision(make_server, tmp
 
     code, body = call(server, url(sid, "/apply"), {"plano": plan})
     assert code == 200, body
-    assert body["texto"] == "Juntei os grupos: agora são 1. Use Desfazer para voltar."
+    assert body["texto"] == "Grupos juntados: agora é 1. Use Desfazer para voltar."
     after = body["state"]
     (group,) = after["groups"]
     assert group["id"] == before["groups"][0]["id"]
@@ -265,7 +265,9 @@ def test_different_light_is_not_joined(make_server, tmp_path, monkeypatch):
     body = preview(server, sid)
     found = body["previa"]
     assert found["unioes"] == [] and found["grupos_antes"] == found["grupos_depois"] == 2
-    assert body["texto"] == "Não encontrei grupos vizinhos com a mesma luz para juntar."
+    assert (
+        body["texto"] == "Não foi possível encontrar grupos vizinhos com a mesma luz para juntar."
+    )
     code, answer = call(server, url(sid, "/apply"), {"plano": found["plano"]})
     assert code == 200 and answer["texto"] == "Não havia grupos para juntar. Nada mudou."
     assert decisions(answer["state"]) == decisions(state)
@@ -326,7 +328,7 @@ def test_groups_of_a_restored_copy_can_join_again(make_server, tmp_path, monkeyp
     ready = preview(server, sid)
     (union,) = ready["previa"]["unioes"]
     assert [part["numero"] for part in union["de"]] == [1, 2, 3]
-    assert "Mantive 1 separação feita à mão." in ready["texto"]
+    assert "1 separação feita à mão foi mantida." in ready["texto"]
 
 
 def test_cancel_stops_the_comparison_itself(make_server, tmp_path, monkeypatch):
@@ -451,7 +453,7 @@ def test_without_the_photo_folder_it_does_not_start(make_server, tmp_path, monke
     sid, _, source = three_groups(server, tmp_path, monkeypatch)
     shutil.move(source, tmp_path / "outro_lugar")
     code, body = call(server, url(sid), {"cameras": False})
-    assert code == 400 and "Não encontrei a pasta" in body["erro"]
+    assert code == 400 and "Não foi possível encontrar a pasta" in body["erro"]
     assert str(tmp_path) not in body["erro"]
 
 
@@ -549,7 +551,7 @@ def test_second_request_while_calculating_and_cancel(make_server, tmp_path, monk
     assert gate.entered.wait(10)
     assert call(server, url(sid))[1]["texto"].startswith("Comparando a luz das fotos: 0 de 9")
     code, refused = call(server, url(sid), {"cameras": True})
-    assert (code, refused) == (409, {"erro": "Já estou comparando os grupos deste ensaio."})
+    assert (code, refused) == (409, {"erro": "Os grupos deste ensaio já estão sendo comparados."})
     assert call(server, url(sid, "/apply"), {"plano": "x"})[0] == 409
     code, cancelled = call(server, url(sid, "/cancel"), {})
     assert code == 200 and cancelled["estado"] == "nenhuma"
@@ -591,7 +593,7 @@ def test_a_calculation_that_fails_says_so_without_details(make_server, tmp_path,
     monkeypatch.setattr(groups, "join_similar", broken)
     body = preview(server, sid)
     assert body["estado"] == "falhou" and body["previa"] is None
-    assert body["texto"] == "Não consegui comparar os grupos. Nada mudou. Tente de novo."
+    assert body["texto"] == "Não foi possível comparar os grupos. Nada mudou. Tente de novo."
     assert call(server, url(sid, "/apply"), {"plano": "x"})[0] == 409
 
 

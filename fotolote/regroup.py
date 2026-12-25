@@ -17,10 +17,10 @@ from pathlib import Path
 from . import applog, features, groups, inventory, session
 
 NEVER_TEXT = "Ainda não comparei os grupos deste ensaio."
-FAILED_TEXT = "Não consegui comparar os grupos. Nada mudou. Tente de novo."
-RUNNING_TEXT = "Já estou comparando os grupos deste ensaio."
+FAILED_TEXT = "Não foi possível comparar os grupos. Nada mudou. Tente de novo."
+RUNNING_TEXT = "Os grupos deste ensaio já estão sendo comparados."
 STALE_TEXT = "Os grupos mudaram depois desta conferência. Confira de novo antes de juntar."
-NOTHING_TEXT = "Não encontrei grupos vizinhos com a mesma luz para juntar."
+NOTHING_TEXT = "Não foi possível encontrar grupos vizinhos com a mesma luz para juntar."
 NOTHING_DONE_TEXT = "Não havia grupos para juntar. Nada mudou."
 ALL_SPLIT_TEXT = "Estes grupos foram separados à mão: mantenho as separações."
 CLOSING_TEXT = "O programa está sendo encerrado."
@@ -185,15 +185,16 @@ def _plan(layout, measured, cameras, check=None):
 
 def _kept_text(count):
     if count == 1:
-        return "Mantive 1 separação feita à mão."
-    return f"Mantive {count} separações feitas à mão."
+        return "1 separação feita à mão foi mantida."
+    return f"{count} separações feitas à mão foram mantidas."
 
 
 def _ready_text(layout, preview, by_hand):
     before, after = preview["grupos_antes"], preview["grupos_depois"]
     if preview["unioes"]:
+        verb = "ficaria" if after == 1 else "ficariam"
         parts = [
-            f"Posso juntar os grupos parecidos: de {before} grupos ficariam {after}.",
+            f"É possível juntar os grupos parecidos: de {before} grupos {verb} {after}.",
             "Nada muda até você confirmar.",
         ]
     elif len(layout) > 1 and all(g["id"] in by_hand for g in layout[1:]):
@@ -338,7 +339,8 @@ class RegroupManager:
         if count is None:
             text = NOTHING_DONE_TEXT
         else:
-            text = f"Juntei os grupos: agora são {count}. Use Desfazer para voltar."
+            verb = "é" if count == 1 else "são"
+            text = f"Grupos juntados: agora {verb} {count}. Use Desfazer para voltar."
         return {"texto": text, "state": rev.get_state()}
 
     def shutdown(self, timeout=5.0):

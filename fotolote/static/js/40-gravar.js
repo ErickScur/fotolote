@@ -178,7 +178,9 @@
 
   function destStateWords(item) {
     if (item.estado === "em_andamento") return "gravando";
-    if (item.estado === "concluida") return "pronto";
+    if (item.estado === "concluida") {
+      return (item.falhas || []).length ? "pronto com falha" : "pronto";
+    }
     if (item.estado === "cancelada") return "cancelado";
     return item.motivo_pausa ? "parou: " + item.motivo_pausa : "pausado";
   }
@@ -191,10 +193,12 @@
     dests.forEach(function (item) {
       const sum = item.resumo || {};
       const done = sum.exportadas || 0;
-      const total = done + (sum.a_exportar || 0);
+      const failed = item.estado === "concluida" ? (item.falhas || []).length : 0;
+      const total = done + (sum.a_exportar || 0) + failed;
       const li = document.createElement("li");
-      li.textContent = (item.rotulo || PROFILE_LABELS[item.perfil] || "Pasta") + ": "
-        + destStateWords(item) + " (" + done + " de " + total + ")";
+      const folder = String(item.destino || "").split(/[\\/]/).filter(Boolean).pop();
+      li.textContent = (item.rotulo || PROFILE_LABELS[item.perfil] || "Pasta")
+        + (folder ? " em “" + folder + "”" : "") + ": " + destStateWords(item) + " (" + done + " de " + total + ")";
       const fails = item.falhas || [];
       if (fails.length) {
         const sub = document.createElement("ul");
@@ -277,12 +281,13 @@
         "fotos que você deixou de fora não foram gravadas"
       ) + ".";
     }
-    if (summary.falhas > 0) {
-      text += " " + pluralize(summary.falhas, "foto com falha", "fotos com falha") + ".";
-    }
+    /* `falhas` of the summary counts the unreadable too: each photo is said once. */
     const unreadable = (summary.falhas || 0) - failures.length;
+    if (failures.length) {
+      text += " " + pluralize(failures.length, "foto com falha", "fotos com falha") + ".";
+    }
     if (unreadable > 0) {
-      text += " " + pluralize(unreadable, "não pôde ser lida", "não puderam ser lidas")
+      text += " " + pluralize(unreadable, "foto não pôde ser lida", "fotos não puderam ser lidas")
         + " desde a abertura da pasta.";
     }
     return text;
@@ -379,6 +384,7 @@
     const phase = exportPhase();
     const running = phase === "em_andamento";
     const paused = phase === "pausada";
+    const queued = Boolean(status.na_fila); /* the queue's own buttons stop it */
     const locked = running || paused || exportUi.busy;
     const summary = status.resumo || {};
     const failures = status.falhas || [];
@@ -415,6 +421,7 @@
       ? "Andamento da gravação" : "Resultado da gravação";
     byId("export-start-hint").textContent = paused
       ? "Há uma gravação pausada: continue ou cancele antes de começar outra."
+      : queued ? "A fila está gravando este ensaio: para pausar ou cancelar, use a fila."
       : (running ? "Há uma gravação em andamento: aguarde terminar ou cancele antes de começar outra."
         : (originUnavailable() ? ORIGIN_BLOCK_HINT : ""));
     const done = summary.exportadas || 0;
@@ -446,11 +453,11 @@
 
     /* While it records, the recap makes room so the progress shows without scrolling. */
     byId("export-side").classList.toggle("recording", running || paused);
-    byId("btn-export-pause").classList.toggle("hidden", !running);
+    byId("btn-export-pause").classList.toggle("hidden", !running || queued);
     byId("btn-export-pause").disabled = Boolean(status.pausando) || exportUi.busy;
     byId("btn-export-resume").classList.toggle("hidden", !paused);
     byId("btn-export-resume").disabled = exportUi.busy || wait > 0;
-    byId("btn-export-cancel").classList.toggle("hidden", !(running || paused));
+    byId("btn-export-cancel").classList.toggle("hidden", !(running || paused) || queued);
     byId("btn-export-cancel").disabled = exportUi.busy;
     byId("export-cancel-confirm").classList.toggle(
       "hidden",
@@ -460,6 +467,9 @@
     let resultLine = resultText(phase, summary, failures);
     if (multi && resultLine && summary.texto && (phase === "concluida" || phase === "cancelada")) {
       resultLine = summary.texto;
+    }
+    if (resultLine && summary.mudaram_texto) {
+      resultLine += " " + summary.mudaram_texto;
     }
     if (resultLine && summary.na_pasta_texto) {
       resultLine += " " + summary.na_pasta_texto;

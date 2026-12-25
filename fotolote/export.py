@@ -104,8 +104,12 @@ REASON_EXISTS = (
     "já existe um arquivo com este nome no destino; nada foi sobrescrito. "
     "Apague ou renomeie esse arquivo e grave de novo."
 )
-REASON_ALTERED = "o arquivo no destino foi alterado depois da exportação; nada foi sobrescrito"
-REASON_CHANGED = "a foto original mudou depois da revisão; revise de novo antes de exportar"
+EMPTY_SENTENCE = "{} está vazio nesta pasta. Apague esse arquivo e grave de novo."
+REASON_EMPTY = "o arquivo " + EMPTY_SENTENCE
+REASON_ALTERED = "o arquivo no destino foi alterado depois da gravação; nada foi sobrescrito"
+REASON_CHANGED = (
+    "a foto mudou na pasta depois de aberta; devolva o arquivo original ou deixe a foto de fora"
+)
 REASON_MISSING = "a foto original não foi encontrada"
 REASON_UNREADABLE = "a foto original não pôde ser lida ou revelada"
 REASON_INVALID = "a foto gravada não passou na conferência e foi descartada"
@@ -380,11 +384,13 @@ def _key_for(plan_item, profile, color_space, copyright_text, creator):
 
 
 def _dimensions(path, kind):
+    """(width, height) of the upright photo, which is what the turn and the crop apply to."""
     if kind == "nef":
         with rawpy.imread(str(path)) as raw:
-            return raw.sizes.raw_width, raw.sizes.raw_height
+            size = raw.sizes.raw_width, raw.sizes.raw_height
+            return size[::-1] if raw.sizes.flip & 4 else size  # 5 and 6 lie on their side
     with Image.open(path) as image:
-        return image.size
+        return image.size[::-1] if image.getexif().get(274) in (5, 6, 7, 8) else image.size
 
 
 def _pixels(path, kind):
@@ -1103,10 +1109,11 @@ def _export_one(ctx, plan_item, row):
     if len(str(final)) > MAX_PATH_CHARS:
         raise _ItemFailure(REASON_LONG)
     on_disk = _final_size(final)
+    empty = REASON_EMPTY.format(row["output_name"])  # never removed: it may not be ours
     if row["output_sha256"] and on_disk is not None:
         if on_disk == row["bytes"] and _hash_or_pause(final) == row["output_sha256"]:
             return "exportada"
-        raise _ItemFailure(REASON_ALTERED)
+        raise _ItemFailure(empty if on_disk == 0 else REASON_ALTERED)
     recover = False
     if on_disk is not None:
         if (
@@ -1124,7 +1131,7 @@ def _export_one(ctx, plan_item, row):
             and _is_our_reservation(final, row["reservation_ident"])
         )
         if not recover:
-            raise _ItemFailure(REASON_EXISTS)
+            raise _ItemFailure(empty if on_disk == 0 else REASON_EXISTS)
     try:
         current = ctx.get("digest", digest)(ctx["source_dir"] / plan_item["rel_path"])
     except FileNotFoundError:
@@ -1210,6 +1217,9 @@ def _resolve_names(rev, job_id, dest, plan, params):
             rev.export_take_reservation(held["id"], row["id"])
             row = rev.export_ensure_item(*ensure)
         rows[item["source_id"]] = row
+    for held in reserved.values():  # no photo of this recording will fill these: take back
+        if _remove_own_reservation(dest / held["output_name"], held["reservation_ident"]):
+            rev.export_drop_reservation(held["id"])
     return rows
 
 
@@ -1751,7 +1761,10 @@ def _folder_labels(folders):
     for index, (path, name) in enumerate(zip(paths, names, strict=True)):
         twins = [p for p, other in zip(paths, names, strict=True) if _fold(other) == _fold(name)]
         label = f"“{name}”"
-        if len(twins) > 1:
+        letter = path.drive if len(path.drive) == 2 else ""  # never a network share name
+        if len(twins) > 1 and letter and sum(_fold(p.drive) == _fold(letter) for p in twins) == 1:
+            label += f" em {letter.upper()}"
+        elif len(twins) > 1:
             label += f" ({index + 1})"
             for level in range(2, len(path.parts)):
                 above = path.parts[-level]
@@ -1834,6 +1847,69 @@ def _left_behind_text(behind):
     return f"{lead} nas pastas {tail}. {listed}"
 
 
+def _empty_files(rev):
+    """[(short folder name, names)] of empty files at names of our recordings that no run will
+    fill or remove by itself: without a confirmed identity they are only told, never deleted.
+    Names a photo of today already reports as its failure are not repeated."""
+    _, rows = rev.export_plan_rows()
+    current = {r["id"]: r for r in rows if r["readable"] and _is_included(r)}
+    folders = []
+    for job in rev.export_all_jobs():
+        same = next((f for f in folders if _same_dir(f[0], job["destination"])), None)
+        if same is None:
+            folders.append((job["destination"], [job]))
+        else:
+            same[1].append(job)
+    labels = _folder_labels([folder for folder, _ in folders])
+    found = []
+    for (folder, jobs), label in zip(folders, labels, strict=True):
+        if any(job["state"] == "em_andamento" for job in jobs):
+            continue  # a name being written is empty for a moment
+        ours = _own_reservations(rev, Path(folder))  # confirmed: the next run takes care
+        names, said = set(), set()
+        for job in jobs:
+            params = (job["profile"], job["color_space"], job["copyright"], job["creator"])
+            for item in rev.export_items(job["id"]):
+                name, row = item["output_name"], current.get(item["source_id"])
+                if item["output_sha256"] or _fold(name) in ours:
+                    continue
+                with suppress(OSError):
+                    info = (Path(folder) / name).lstat()
+                    if not stat.S_ISREG(info.st_mode) or info.st_size:
+                        continue
+                    names.add(name)
+                    if (
+                        item["reason"] == REASON_EMPTY.format(name)
+                        and row
+                        and item["item_key"]
+                        == item_key(
+                            row["sha256"],
+                            row["current_revision_id"],
+                            engine_version(row["kind"]),
+                            *params,
+                        )
+                    ):
+                        said.add(name)
+        if names - said:
+            found.append((label, sorted(names - said)))
+    return found
+
+
+def _empty_text(empties):
+    texts = []
+    for label, names in empties:
+        if len(names) == 1:
+            texts.append(
+                f"{names[0]} está vazio na pasta {label}. Apague esse arquivo e grave de novo."
+            )
+        else:
+            texts.append(
+                f"Estão vazios na pasta {label}: {_shown(names)}. "
+                "Apague esses arquivos e grave de novo."
+            )
+    return " ".join(texts)
+
+
 def summarize(rev, job_id=None, behind=None):
     """Mutually exclusive counts that always add up to the number of photos.
 
@@ -1876,7 +1952,7 @@ def summarize(rev, job_id=None, behind=None):
         f"{_plural(counts['pending'], 'deixada de fora', 'deixadas de fora')}; "
         f"{_plural(counts['failed'], 'com falha', 'com falha')}."
     )
-    kept = _left_behind_text(behind)
+    kept = " ".join(t for t in (_left_behind_text(behind), _empty_text(_empty_files(rev))) if t)
     if kept:
         text += " " + kept
     return {

@@ -389,7 +389,7 @@
             <span>Tamanho</span>
             <input id="ov-size" type="range" min="110" max="260" step="10" value="160">
           </label>
-          <button type="button" id="btn-ov-redo-auto" class="btn btn-quiet" title="O programa calcula de novo a edição das fotos em que você ainda não mexeu. As outras ficam como estão.">Refazer a edição automática das fotos que eu não mexi</button>
+          <button type="button" id="btn-ov-redo-auto" class="btn btn-quiet" title="O programa calcula de novo a edição das fotos em que você ainda não mexeu. As outras ficam como estão.">Refazer a edição automática das fotos sem ajuste à mão</button>
           <span class="ov-help" title="Clique marca uma foto. Shift ou Ctrl (⌘ no Mac) com clique marca várias. Dois cliques, Enter ou a tecla E abrem a foto. As setas andam pela grade. Ctrl+A marca todas.">Clique: marcar · Shift ou Ctrl + clique: várias · Dois cliques ou Enter: abrir · Setas: andar</span>
         </div>
       </section>
@@ -458,12 +458,14 @@
                 <div id="geo-wrap" class="geo-wrap">
                   <img id="img-before" alt="Foto original sem ajustes">
                 </div>
+              <p id="missing-before" class="viewer-missing hidden"></p>
               </div>
             </figure>
             <figure id="pane-after" class="image-pane">
               <figcaption class="pane-tag pane-tag-accent">Com ajustes</figcaption>
               <div class="pan-viewport" data-pane="after">
                 <img id="img-after" alt="Foto com proposta de ajustes">
+              <p id="missing-after" class="viewer-missing hidden"></p>
               </div>
             </figure>
             <!-- DETALHE-BEGIN: a piece of the photo at its real size -->
@@ -776,6 +778,7 @@
           <div id="step3-stage" class="single-stage hidden">
             <div class="pan-viewport" data-pane="review">
               <img id="img-review" alt="">
+              <p id="missing-review" class="viewer-missing hidden"></p>
             </div>
             <span id="step3-view-tag" class="floating-tag hidden"></span>
             <div id="step3-unreadable-msg" class="unreadable-box hidden"></div>
@@ -789,7 +792,7 @@
 
         <section id="stacks-view" class="stacks-view hidden" aria-label="Fotos parecidas">
           <div id="stacks-list-area" class="stacks-list-area">
-            <h2>Fotos parecidas</h2>
+            <h2 id="stacks-title" tabindex="-1">Fotos parecidas</h2>
             <p class="helper-text">Aqui as fotos quase iguais ficam juntas para você escolher. Nenhuma foto some.</p>
             <p id="stacks-status" class="stacks-status" role="status" aria-live="polite"></p>
             <p id="stacks-text" class="helper-text"></p>

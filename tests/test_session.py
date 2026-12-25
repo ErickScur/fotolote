@@ -2365,7 +2365,7 @@ def test_replace_stacks_then_read_back(tmp_path):
     assert pick["id"] == ids[1] and pick["sugerida"] and pick["nitidez"] == 100
     assert pick["motivo"] == "A mais nítida da sequência."
     assert all(len(v) == 1 for v in chosen_ids(body).values())
-    assert body["texto"] == "Encontrei 2 grupos de fotos parecidas (5 fotos)."
+    assert body["texto"] == "2 grupos de fotos parecidas encontrados (5 fotos)."
     state = rev.get_state()
     pilhas = {p["id"]: p["pilha"] for p in state["photos"]}
     assert pilhas[ids[1]] == {"id": first["id"], "escolhida": True, "tamanho": 3}
@@ -2378,9 +2378,9 @@ def test_texts_for_none_one_and_empty_result(tmp_path):
     rev, _ = open_stack_session(tmp_path)
     result, _ids = two_fake_stacks(rev)
     rev.replace_stacks([], ALL_CRITERIA)
-    assert rev.get_stacks()["texto"] == "Não encontrei fotos parecidas neste ensaio."
+    assert rev.get_stacks()["texto"] == "Nenhuma foto parecida neste ensaio."
     rev.replace_stacks(result[:1], ALL_CRITERIA)
-    assert rev.get_stacks()["texto"] == "Encontrei 1 grupo de fotos parecidas (3 fotos)."
+    assert rev.get_stacks()["texto"] == "1 grupo de fotos parecidas encontrado (3 fotos)."
 
 
 def test_choose_swaps_the_chosen_and_keeps_exactly_one(tmp_path):
@@ -2729,7 +2729,7 @@ def test_manager_builds_two_bursts_and_leaves_loose_photos_alone(tmp_path, manag
     rev, _ = open_burst_session(tmp_path)
     mgr = manager()
     assert mgr.status(rev) == {"estado": "nenhuma", "feitas": 0, "total": 0}
-    assert mgr.body(rev)["texto"] == "Ainda não procurei fotos parecidas."
+    assert mgr.body(rev)["texto"] == "As fotos parecidas ainda não foram procuradas."
     started = mgr.build(rev, {"nitidez": True, "exposicao": True, "olhos": True})
     assert started["estado"] == "calculando" and started["total"] == 9
     done = wait_stack_state(mgr, rev, "pronta", "falhou")
@@ -2745,7 +2745,7 @@ def test_manager_builds_two_bursts_and_leaves_loose_photos_alone(tmp_path, manag
     picked = [[f["sugerida"] for f in s["fotos"]].index(True) for s in body["pilhas"]]
     assert picked == [1, 1]  # the only sharp frame of each burst
     assert {f["olhos"] for s in body["pilhas"] for f in s["fotos"]} == {"indisponivel"}
-    assert body["texto"] == "Encontrei 2 grupos de fotos parecidas (7 fotos)."
+    assert body["texto"] == "2 grupos de fotos parecidas encontrados (7 fotos)."
 
 
 def test_manager_state_after_restart_comes_from_the_database(tmp_path, manager):
@@ -2798,7 +2798,7 @@ def test_second_build_while_calculating_is_refused_and_the_state_stays_responsiv
     mgr = manager(reader=reader)
     mgr.build(rev)
     assert entered.wait(5)
-    with pytest.raises(ValueError, match="procurando"):
+    with pytest.raises(ValueError, match="andamento"):
         mgr.build(rev)
     assert mgr.status(rev)["estado"] == "calculando"
     answers = []
@@ -2845,7 +2845,7 @@ def test_failure_becomes_falhou_with_plain_text_and_never_sticks(tmp_path, manag
     failed = wait_stack_state(mgr, rev, "falhou")
     body = mgr.body(rev)
     assert body["estado"] == "falhou" and "segredo" not in json.dumps(body)
-    assert body["texto"] == "Não consegui procurar fotos parecidas. Tente de novo."
+    assert body["texto"] == "Não foi possível procurar fotos parecidas. Tente de novo."
     assert failed["estado"] == "falhou"
     monkeypatch.undo()
     mgr.build(rev)  # a failed run can be retried
@@ -3754,7 +3754,7 @@ def test_selection_adapt_refuses_a_reference_that_cannot_be_read_now(tmp_path):
     rev, source = open_l05(tmp_path)
     ref, a1 = l05_id(rev, "A_00.jpg"), l05_id(rev, "A_01.jpg")
     (source / "A_00.jpg").rename(source.parent / "sumiu.jpg")
-    with pytest.raises(session.ReviewRefused, match="Não consegui ler a foto de referência"):
+    with pytest.raises(session.ReviewRefused, match="Não foi possível ler a foto de referência"):
         rev.preview_selection_apply(
             [a1], {"exposure_ev": 0.1}, mode="adaptar", reference_source_id=ref
         )
@@ -4180,7 +4180,7 @@ def test_f22_redo_skips_a_whole_touched_group_and_unreadable_photos(tmp_path, mo
     result = rev.redo_automatic()
     assert (result["mudadas"], result["preservadas"], result["sem_leitura"]) == (1, 1, 1)
     assert "1 foto que você já ajustou ou deixou de fora ficou como estava" in result["texto"]
-    assert "Não consegui ler 1 foto" in result["texto"]
+    assert "Não foi possível ler 1 foto" in result["texto"]
     assert "refeita em 1 foto." in result["texto"]
     exposures = _exposures(rev)
     assert exposures["E_00.jpg"] == -0.5 and exposures["E_01.jpg"] == -0.5
@@ -4221,7 +4221,7 @@ def test_f22_redo_keeps_exceptions_dismissals_and_plural_unreadable(tmp_path, mo
     )
     result = rev.redo_automatic()
     assert (result["mudadas"], result["preservadas"], result["sem_leitura"]) == (0, 2, 3)
-    assert "Não consegui ler 3 fotos; elas ficaram como estavam." in result["texto"]
+    assert "Não foi possível ler 3 fotos; elas ficaram como estavam." in result["texto"]
     assert set(_exposures(rev).values()) == {-0.5}
 
 
@@ -4244,7 +4244,7 @@ def test_photo_whose_file_vanished_becomes_a_read_failure_that_blocks_approval(t
     pid = l05_id(rev, "B_00.jpg")
     (source / "B_00.jpg").rename(source.parent / "sumiu.jpg")
     # the save of one photo refuses a file it cannot read; the older route still records it
-    with pytest.raises(session.ReviewRefused, match="Não consegui ler esta foto agora"):
+    with pytest.raises(session.ReviewRefused, match="Não foi possível ler esta foto agora"):
         rev.autosave_controls(pid, {"exposure_ev": 0.2})
     rev.apply_individual_controls(pid, {"exposure_ev": 0.2})
     item = l05_items(rev)["B_00.jpg"]
@@ -4432,7 +4432,7 @@ def test_f22_repair_redo_never_uses_a_file_whose_content_changed(tmp_path, monke
     write_scene_jpeg(source / "E_01.jpg", "2026:06:15 18:01:00", _scene_pixels(1.0))
     result = rev.redo_automatic()
     assert (result["mudadas"], result["preservadas"], result["sem_leitura"]) == (2, 0, 1)
-    assert "Não consegui ler 1 foto" in result["texto"]
+    assert "Não foi possível ler 1 foto" in result["texto"]
     exposures = _exposures(rev)
     assert exposures["E_01.jpg"] == -0.5
     assert exposures["E_00.jpg"] >= 0.0 and exposures["E_02.jpg"] >= 0.0
@@ -4720,7 +4720,7 @@ def test_one_photo_that_cannot_be_read_now_refuses_the_save_and_the_fix(tmp_path
     a1, a2 = l05_id(rev, "A_01.jpg"), l05_id(rev, "A_02.jpg")
     marks = l05_marks(rev)
     (source / "A_01.jpg").rename(source.parent / "fora1.jpg")
-    with pytest.raises(session.ReviewRefused, match="Não consegui ler esta foto agora"):
+    with pytest.raises(session.ReviewRefused, match="Não foi possível ler esta foto agora"):
         rev.autosave_controls(a1, {"exposure_ev": 0.3})
     (source / "A_02.jpg").rename(source.parent / "fora2.jpg")
     with pytest.raises(session.ReviewRefused, match="Não há correção automática"):

@@ -467,3 +467,52 @@
   background: var(--stage);
 }
 /* F09-END */
+
+/* ALTO-CONTRASTE-BEGIN: with the colours of the system, focus and what is chosen still show. */
+@media (forced-colors: active) {
+  /* Outlines only, so nothing moves or grows. */
+  [aria-pressed="true"],
+  [aria-current="true"],
+  .step-btn.active,
+  .bench .ov-filter.active,
+  .filter-btn.active,
+  .group-item.active,
+  .preset-row.selected,
+  .film-thumb.selected,
+  .stacks-photo.chosen {
+    outline: 3px solid Highlight;
+    outline-offset: -3px;
+  }
+
+  .film-thumb.current,
+  .stacks-pane.active {
+    outline: 3px dashed Highlight;
+    outline-offset: -3px;
+  }
+
+  /* In the grid the thumbnail would cover the outline of its cell: it is drawn on the photo. */
+  .ov-cell.selected .ov-cell-photo {
+    outline: 4px solid Highlight;
+    outline-offset: -6px;
+  }
+
+  .ov-cell.current .ov-cell-photo {
+    outline: 4px dashed Highlight;
+    outline-offset: -6px;
+  }
+
+  /* Last, and the stronger one: focus is told apart from what is chosen. */
+  *:focus-visible:focus-visible {
+    outline: 3px dotted CanvasText;
+    outline-offset: 2px;
+  }
+
+  div.progress-bar {
+    border: 1px solid CanvasText;
+  }
+
+  div.progress-fill {
+    background: Highlight;
+  }
+}
+/* ALTO-CONTRASTE-END */

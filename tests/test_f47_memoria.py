@@ -356,9 +356,7 @@ def test_a_second_long_work_is_refused_while_redo_runs(tmp_path, shoot, monkeypa
 
     monkeypatch.setattr(opening, "read_file", reading)
     assert rev.redo_automatic()["mudadas"] == 8
-    redoing = (
-        "Estou refazendo a edição automática deste ensaio. Espere terminar ou clique em Parar."
-    )
+    redoing = "O programa está refazendo a edição automática deste ensaio. Espere terminar ou clique em Parar."
     assert said[1:] == [redoing] * 3
     assert views[0]["titulo"] == "Refazendo a edição automática"
     assert views[0]["total"] == 8, "the bar and the Stop are still the first one's"
@@ -380,7 +378,7 @@ def test_redo_is_refused_while_a_selection_is_adapted(tmp_path, shoot, monkeypat
 
     monkeypatch.setattr(rev, "_read_for_adapt", reading)
     assert "plano" in rev.preview_selection_apply(**adapting(rev))
-    assert said[1].startswith("Estou adaptando fotos deste ensaio.")
+    assert said[1].startswith("O programa está adaptando fotos deste ensaio.")
     rev.close()
 
 
