@@ -1,84 +1,123 @@
-"""Coordenação local para sessões de agentes."""
+"""Apoio local às sessões de agentes. Não inicia modelos nem concede aprovação."""
 
 import argparse
-import json
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-from .catalog import SKILLS, catalog, validate
-from .run import STEPS, advance, extend, new_run, read_run, save
+from . import gate, lots, outline
+from .catalog import DELIVERED, catalog, skill_names, sync_skills, validate
 
 ROOT = Path(__file__).resolve().parents[1]
-UI_TESTS = "tests/review_ui.test.cjs"
 
 
-def verify(root):
-    for command in (
-        ["ruff", "check", "."],
-        ["ruff", "format", "--check", "."],
-        ["pytest", "-q", "--cov", "--cov-report=term-missing"],
-    ):
-        subprocess.run([sys.executable, "-m", *command], cwd=root, check=True)
-    ui_tests = Path(root, UI_TESTS)
-    node = shutil.which("node")
-    if ui_tests.exists() and node:  # screen scenarios are part of the gate when Node is there
-        subprocess.run([node, "--test", UI_TESTS], cwd=root, check=True)
+def _git(root, *args):
+    result = subprocess.run(["git", *args], cwd=root, capture_output=True, check=False)
+    return result.stdout.decode("utf8", errors="replace").strip()
+
+
+def brief(root):
+    changes = len(_git(root, "status", "--porcelain").splitlines())
+    where = f"{_git(root, 'branch', '--show-current')} {_git(root, 'rev-parse', '--short', 'HEAD')}"
+    out = [f"git: {where} · {f'{changes} alterações' if changes else 'limpo'}"]
+    lot = lots.current(root)
+    if lot:
+        verb = "retomar" if lot["state"] == "em execução" else "próximo"
+        out.append(f"{verb}: /lote {lot['name']} · {lot['title']} · {lot['state']}")
+        if lot["state"] == "em execução":
+            out.append(lots.section(lot["text"], "Andamento"))
+    else:
+        out.append("nenhum lote planejado: a ordem está em docs/roadmap.md, use /plano-lote")
+    done = gate.stamp(root)
+    out.append(f"gate: {done['summary']}" if done else "gate: não rodado neste código")
+    return "\n".join(out)
+
+
+def preflight(root):
+    items = validate(root)
+    problems = [p for lot in lots.lots(root) for p in lots.check_lot(lot, items)]
+    if problems:
+        raise ValueError("\n".join(problems))
+    return f"preflight ok · {len(items)} fichas · {len(skill_names(root))} skills"
+
+
+def close(root, ids):
+    """Refuse to call a card done without the index and a gate on this very code."""
+    items = catalog(root)
+    preflight(root)
+    for key in ids:
+        if key not in items:
+            raise ValueError(f"ficha desconhecida: {key}")
+        if items[key]["state"] not in DELIVERED:
+            raise ValueError(f"{key} está {items[key]['state']} no índice")
+    done = gate.stamp(root)
+    if not done:
+        raise ValueError("sem gate completo neste código: rode harness gate")
+    if not done["node"]:
+        raise ValueError("o gate rodou sem Node: a tela não foi testada")
+    return f"fechadas: {' '.join(ids)} · {done['summary']} · árvore {done['tree']}"
+
+
+def verify(root, slices=None):
+    preflight(root)
+    return gate.full(root, slices)
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="harness")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("brief", help="onde o trabalho está e o que vem a seguir")
+    sub.add_parser("preflight", help="índice, links, skills, tetos e planos de lote")
+    sub.add_parser("lote", help="ondas, donos e andamento").add_argument("nome")
+    card = sub.add_parser("ficha", help="contrato de uma ficha")
+    card.add_argument("id")
+    card.add_argument("--tudo", action="store_true", help="com o histórico")
+    outline_ = sub.add_parser("mapa", help="símbolos e linhas de um arquivo")
+    outline_.add_argument("arquivo")
+    outline_.add_argument("--busca")
+    gate_ = sub.add_parser("gate", help="verificação completa em fatias")
+    gate_.add_argument("--rapido", action="store_true", help="só o que mudou; não fecha onda")
+    gate_.add_argument("--fatias", type=int)
+    sub.add_parser("verify", help="preflight e gate completo (usado no CI)")
+    sub.add_parser("fechar", help="conferir índice e gate").add_argument("ids", nargs="+")
+    skills = sub.add_parser("skills", help="copiar skills/ para .agents e .claude")
+    skills.add_argument("--apagar", action="store_true", help="retirar as que saíram de skills/")
+    return parser
 
 
 def execute(root, args):
-    items = catalog(root) if args.cmd == "status" else validate(root)
-    run = read_run(root)
-    if args.cmd == "status":
-        return {"features": items, "run": run}
     if args.cmd == "brief":
-        return {
-            "run": run,
-            "next": next((k for k, v in items.items() if v["state"] != "Aceita"), None)
-            if not run
-            else run["current"],
-        }
-    if args.cmd in ("preflight", "verify"):
-        if args.cmd == "verify":
-            verify(root)
-        return {"ok": True, "features": len(items), "skills": len(SKILLS)}
-    if args.cmd == "start":
-        if run and run["next"] != "done":
-            raise ValueError("lote aberto, consulte brief")
-        updated = new_run(args.ids, items)
-    elif args.cmd == "extend":
-        if not run:
-            raise ValueError("lote ausente, use start")
-        updated = extend(run, args.ids, items)
-    else:
-        if not run or args.feature != run["current"]:
-            raise ValueError("feature diferente da atual ou lote ausente")
-        updated = advance(run, args.event, args.note)
-        if args.event == "verify":
-            verify(root)
-        if args.event == "docs" and items[args.feature]["state"] not in ("Em validação", "Aceita"):
-            raise ValueError("atualize o índice após concluir os critérios técnicos")
-    save(root, updated, expected=run)
-    return updated
+        return brief(root)
+    if args.cmd == "preflight":
+        return preflight(root)
+    if args.cmd == "lote":
+        name, items = args.nome.upper(), catalog(root)
+        if name.startswith("F"):
+            return lots.show_single(name, items)
+        return lots.show_lot(root, name, items)
+    if args.cmd == "ficha":
+        return lots.show_card(root, args.id.upper(), catalog(root), args.tudo)
+    if args.cmd == "mapa":
+        return outline.show(root, args.arquivo, args.busca)
+    if args.cmd == "gate":
+        return gate.quick(root) if args.rapido else verify(root, args.fatias)
+    if args.cmd == "verify":
+        return verify(root)
+    if args.cmd == "fechar":
+        return close(root, args.ids)
+    return "skills copiadas: " + " ".join(sync_skills(root, args.apagar))
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    sub = parser.add_subparsers(dest="cmd", required=True)
-    for command in ("status", "brief", "preflight", "verify"):
-        sub.add_parser(command)
-    for command in ("start", "extend"):
-        sub.add_parser(command).add_argument("ids", nargs="+")
-    record = sub.add_parser("record")
-    record.add_argument("feature")
-    record.add_argument("event", choices=[*STEPS, "block", "resume", "repair", "skip"])
-    record.add_argument("note")
-    args = parser.parse_args()
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf8")
+    args = build_parser().parse_args()
     try:
-        print(json.dumps(execute(ROOT, args), indent=2))
+        print(execute(ROOT, args))
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
-        parser.error(str(exc))
+        print(f"erro: {exc}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

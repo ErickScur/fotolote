@@ -14,7 +14,7 @@ Para quem mantém o programa. Um instalador novo sai de uma etiqueta no Git; o G
 
 1. **Subir a versão** em dois lugares, com o mesmo número `X.Y.Z`: `pyproject.toml` (`version`) e `fotolote/version.py` (`__version__`). Um teste confere que são iguais.
 2. Opcional: escrever as notas para a usuária em `packaging/notas/X.Y.Z.md` (uma ou duas frases em português simples, sem formatação; aparecem no aviso de atualização). Sem esse arquivo, a Release leva um texto padrão.
-3. Rodar tudo localmente: `uv run --frozen python -m harness verify` e `node --test tests/review_ui.test.cjs`.
+3. Rodar tudo localmente: `uv run --frozen python -m harness gate`, que inclui os testes da tela.
 4. Enviar para o `main` e esperar a verificação (Windows e macOS) ficar **verde**. A publicação só acontece se a etiqueta apontar para um commit que está no `main` **e** cuja "Verificação" terminou em sucesso nas duas plataformas.
 5. **Criar a etiqueta** com a letra `v` e o mesmo número, e enviar:
 

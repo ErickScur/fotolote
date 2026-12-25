@@ -1,16 +1,24 @@
-# Operação do projeto
+# Fotolote
 
-Leia [visão](docs/VISION.md), [índice](docs/INDEX.md) e [decisões](docs/DECISIONS.md). Abra só a ficha do escopo e suas referências. Para entregas, siga o [fluxo local](skills/feature/SKILL.md) e o [protocolo de passagem](docs/agentic/sessao.md). O índice é a fonte do estado. Não deduza implementação pela existência de documentação.
+Programa local que edita ensaios de fotos em lote para uma fotógrafa. Python e JavaScript puro, Windows e macOS. Repositório público. Documentos, telas e commits em português simples.
 
-- Análise e planejamento não autorizam implementar. Apresente escopo, riscos, testes e arquivos e aguarde aprovação antes de desenvolver a feature. Não repetir uma aprovação já dada.
-- Fotos e derivados são privados. Nada de upload, telemetria, originais em Git, edição na origem ou uso como treino sem autorização específica. Usar fixtures sintéticas nos testes. Nunca registrar EXIF completo em logs.
-- Manter núcleo portátil e desacoplado da interface. Testes primeiro, cobertura mínima de 80%, integração com motor real e fluxo ponta a ponta. Respeitar regras ECC recebidas na sessão. Revisar falhas e alterações antes de encerrar.
-- Preservar trabalho paralelo. Separar autorização para commit, push e publicação. Nunca declarar aceite visual, desempenho em 2 mil fotos ou suporte Windows sem evidência correspondente.
+## Para todos
 
-## Início e retomada
+- Fotos, derivados, bancos e `local/` são privados: nunca em Git, log, relatório ou rede. Testes só com fotos sintéticas. Sem EXIF completo, nome de pessoa ou caminho privado em texto algum.
+- Originais somente leitura. Nunca sobrescrever arquivo alheio. As regras que não podem quebrar estão em `docs/produto.md` (I1 a I20).
+- Python só por `uv run --frozen python`. Sem dependência nova sem autorização.
+- Teste primeiro, visto falhar pelo motivo esperado. A forma mais simples que resolve; opção que ninguém pediu fica de fora.
+- Não abrir inteiro arquivo com mais de 800 linhas. Use `uv run --frozen python -m harness mapa ARQUIVO --busca TERMO` e leia a faixa. Quem faz o quê está em `docs/arquitetura.md`.
+- Não declarar aceite visual, Windows, NEF real nem 2 mil fotos sem a prova correspondente.
 
-Execute `uv run --frozen python -m harness preflight` e `uv run --frozen python -m harness brief`. Confira o estado Git, inclusive arquivos novos. Leia [protocolo](docs/agentic/sessao.md) e reconcilie o diário antes de alterar algo. Para lote aprovado ou retomada abra [feature-loop](skills/feature-loop/SKILL.md). O coordenador é o único escritor do diário. Respeite aprovação explícita do lote sem perguntar novamente por ficha. Na ausência de descoberta automática, use diretamente `skills/<nome>/SKILL.md`. Primeiro lote planejado em [L01](docs/agentic/lotes/L01.md).
+Se você é um subagente, pare aqui: siga o pedido recebido e `docs/agentic/regras-executor.md`.
 
-## Subagentes e publicação
+## Só a sessão principal
 
-Todo subagente recebe as [regras dos executores](docs/agentic/regras-executor.md). Lições acumuladas em [retrospectivas](docs/agentic/retro/L04-L05.md). Versões saem conforme [publicar versão](docs/publicar-versao.md): etiqueta publicada não se move e a publicação exige a verificação completa verde.
+- Comece por `uv run --frozen python -m harness brief`. Ele diz o lote aberto ou o próximo.
+- **Lote:** quando a pessoa pedir um lote (`/lote L13`, ou "faz o L13"), siga `skills/lote/SKILL.md`. Sem plano, a mesma skill leva ao planejamento.
+- **O pedido do lote autoriza**, só para as fichas dele: as decisões escritas no arquivo do lote, desenvolver, usar subagentes em paralelo e fazer commits locais no branch do lote. **Não autoriza** push, merge no `main`, etiqueta, publicação, fotos reais, serviço externo, dependência nova nem apagar dados. Cada um pede um sim próprio.
+- Perguntas, análise e planejamento não autorizam desenvolver.
+- Estado do produto: `docs/INDEX.md`. Estado do lote: seção Andamento do arquivo do lote. Memória, conversa e resumo de sessão antiga não valem como estado.
+- Demais documentos só quando precisar: `docs/agentic/sessao.md` (protocolo), `docs/roadmap.md`, `docs/DECISIONS.md`, `docs/pendencias.md`, `docs/publicar-versao.md`.
+- Uma sessão por lote. Preserve trabalho paralelo na árvore.

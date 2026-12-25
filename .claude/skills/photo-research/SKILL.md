@@ -5,7 +5,7 @@ description: Pesquisar evidências e opções técnicas para o projeto de fotos 
 
 # Pesquisa para o projeto
 
-Use para responder uma pergunta técnica ou de fluxo com evidência rastreável. Antes, leia `docs/VISION.md`, `docs/INDEX.md`, `docs/DECISIONS.md` e a ficha ou protocolo diretamente relacionado, em especial `docs/qa/protocolo.md`. Não deduza implementação aprovada pela existência de uma proposta.
+Use para responder uma pergunta técnica ou de fluxo com evidência rastreável. Antes, leia `docs/produto.md` e a ficha ou protocolo diretamente relacionado. Pesquisas anteriores estão em `docs/pesquisa/`. Não deduza implementação aprovada pela existência de uma proposta.
 
 ## Operação
 

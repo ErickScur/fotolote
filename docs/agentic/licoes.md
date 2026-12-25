@@ -1,0 +1,18 @@
+# Lições que ainda não são automáticas
+
+Só o que muda como se trabalha. O que virou regra, teste ou comando sai daqui. As [retrospectivas antigas](retro/) são arquivo e não fazem parte da leitura de sessão. Teto: 30 linhas.
+
+| Lição | Origem | Aplicar em |
+|---|---|---|
+| Mostrar cedo: dez minutos com fotos reais ao fim do lote evitaram, quando feitos, retrabalho de fichas inteiras | L04, L05 | Fechamento |
+| Seis funções construídas e revisadas foram retiradas por complicar. Perguntar qual é a forma mais simples | L04, L05 | Plano |
+| Regra automática de imagem leva número medido contra finais reais, com descoberta e conferência sorteadas antes de medir | L12 | Plano |
+| Depois de recalibrar, só vale o resultado em dados ainda não vistos | L09 | Plano |
+| Tempo de tela cai mais por consulta do que por servidor: a lista de 200 ensaios foi de 16 s para 0,17 s | L08 | Executor |
+| Combinar funções compartilhadas antes de dois executores: arquivos separados ainda quebram por dependência | L10 | Ondas |
+| Executor com muitos itens de reparo pula o teste primeiro. Até três por agente | L04, L05 | Reparo |
+| Usar o programa de verdade no navegador achou defeito que a suíte não viu em L06, L08, L09 e L11 | Várias | Tela |
+
+## Como fechar uma lição
+
+Cada lição de um lote sai com um destino: regra em `regras-executor.md` ou `regras-revisor.md`, passo em skill, teste, ficha, linha aqui, ou descartada com motivo. Lição sem destino não fecha o lote.

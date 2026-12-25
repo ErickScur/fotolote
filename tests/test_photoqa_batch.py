@@ -607,9 +607,9 @@ def test_subprocess_e2e_and_sigint_cancellation(tmp_path):
 
 
 def test_photoqa_skill_parity_and_privacy():
-    from harness.catalog import SKILLS
+    from harness.catalog import skill_names
 
-    assert "photoqa" in SKILLS
+    assert "photoqa" in skill_names(ROOT)
     canonical = ROOT / "skills/photoqa/SKILL.md"
     agents_copy = ROOT / ".agents/skills/photoqa/SKILL.md"
     claude_copy = ROOT / ".claude/skills/photoqa/SKILL.md"

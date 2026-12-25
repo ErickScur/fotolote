@@ -1,6 +1,6 @@
 ---
 name: photoqa
-description: Executar e retomar lotes locais de QA técnico sobre referências pareadas autorizadas da F38, sem abrir imagens ou manifestos privados na conversa.
+description: Medir pares antes/depois autorizados em lote (photoqa batch, style, trial), com retomada, sem abrir fotos ou manifestos.
 ---
 
 # PhotoQA retomável em lote
@@ -12,7 +12,6 @@ Use para planejar, executar, retomar e relatar comparações técnicas locais so
 - Ambiente sincronizado na raiz do projeto com Python >=3.11 e `uv run --frozen python -m photoqa` (ou `.venv/bin/python -m photoqa` quando o sandbox bloquear o cache do `uv`).
 - Destino privado da F38 já ingerido e autorizado com finalidades `inspecionar` e `medir`, fora do repositório Git.
 - Resolução local do destino privado sem expor caminhos na conversa: `--register-local` no `plan` (registra o vínculo neutro `LOTE -> destino` em `local/photoqa/batches.json`, ignorado pelo Git) ou variável de ambiente `PHOTOQA_DESTINATION`. O identificador do lote é neutro (`b001`, formato `[bl][0-9]{3,12}`).
-- No macOS com RTK, prefixar comandos com `rtk` quando apropriado.
 
 ## Comandos retomáveis
 
@@ -22,6 +21,8 @@ uv run --frozen python -m photoqa batch run b001
 uv run --frozen python -m photoqa batch resume b001
 uv run --frozen python -m photoqa batch report b001
 ```
+
+Sobre as mesmas referências, `photoqa style` mede o mapa de estilo (F40) e `photoqa trial` conduz a prova cega (F41). Sintaxe em `docs/qa/ferramentas.md`. Mudar o código do motor invalida prova aberta (I10).
 
 Opções explícitas quando necessárias: `--partition`, `--before-source auto|jpeg|nef`, `--max-pixels N`, `--max-mae X`, `--max-rmse X`, `--max-error X`, `--workers N`, `--memory-budget-mb N`, `--max-pairs N`.
 
@@ -48,7 +49,7 @@ Opções explícitas quando necessárias: `--partition`, `--before-source auto|j
 
 - Nunca copiar, editar ou enviar imagens, derivados, manifestos, EXIF, perfis ICC brutos ou caminhos absolutos para chat, logs, issues ou serviços externos.
 - Operação estritamente local e sem rede. Não inferir desempenho real de 2 mil fotos nem compatibilidade Windows a partir de medições sintéticas.
-- Os comandos `test`, `compare`, `benchmark` e `references` permanecem independentes.
+- Os comandos de `skills/foto-qa/SKILL.md` e `references` permanecem independentes.
 
 ## Formato de relatório
 

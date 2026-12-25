@@ -1,0 +1,73 @@
+# Pendências de F01 a F42
+
+Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.md); o detalhe de cada item, na ficha de origem. Destino é a ficha que cobre o item, no todo ou em parte; "sem ficha" não tem dono. Ao fechar um lote, retire o resolvido e acrescente o novo.
+
+## Aceite com fotos reais
+
+| Pendência | Origem | Destino |
+|---|---|---|
+| Marcar fronteiras de luz sem ver a proposta | [F03](features/F03.md), [F31](features/F31.md) | [F54](features/F54.md) |
+| Critério de ganho da receita de tom (D750 e D7000) | [F04](features/F04.md) | [F53](features/F53.md) |
+| Uso e cronômetro contra o Lightroom: telas, edição em massa, biblioteca | [F05](features/F05.md), [F23](features/F23.md), [F25](features/F25.md), [F26](features/F26.md), [F33](features/F33.md), [F34](features/F34.md), [F36](features/F36.md) | sem ficha |
+| Entregas NEF D7000/D750 e decisão do motor (D12) | [F06](features/F06.md) | [F71](features/F71.md) |
+| Giro e corte nos casos da ficha | [F07](features/F07.md), [F26](features/F26.md) | [F68](features/F68.md) |
+| Correções por 100 fotos no uso ([roteiro](qa/medir-correcoes.md)) | [F09](features/F09.md) | sem ficha |
+| Calibrar os modelos de fábrica | [F10](features/F10.md) | [F55](features/F55.md) |
+| Favoritas em rajadas, olhos, falsas parecidas | [F11](features/F11.md) | [F49](features/F49.md), [F59](features/F59.md) |
+| Banlek: formato e tamanho aceitos | [F06](features/F06.md), [F13](features/F13.md) | [F45](features/F45.md) |
+| Manter "adaptar" como padrão, contra as finais | [F21](features/F21.md) | sem ficha |
+| Proposta automática contra as finais | [F22](features/F22.md) | [F53](features/F53.md) |
+| Tempo e memória com 2 mil fotos, inclusive NEF | [F25](features/F25.md), [F28](features/F28.md) | [F47](features/F47.md) |
+| Preferência cega da curva de Calor | [F29](features/F29.md) | sem ficha |
+| Pele, halo e textura a 100% no Detalhe | [F30](features/F30.md) | [F70](features/F70.md) |
+| Paleta, ícone, disposição e roteiro de dez minutos | [F37](features/F37.md) | sem ficha |
+| Coleta real de pares com consentimento; NEF real no laboratório | [F38](features/F38.md), [F39](features/F39.md), [F40](features/F40.md) | [F53](features/F53.md) |
+| Rodar a prova cega com fotos reais | [F41](features/F41.md) | sem ficha |
+
+## Windows e máquina alvo
+
+| Pendência | Origem | Destino |
+|---|---|---|
+| [Lista do Windows 11](features/F27.md#lista-para-rodar-suave-no-windows-11): SmartScreen, Edge, OneDrive, caminhos longos, escala, cor, RAW, atualização | [F08](features/F08.md), [F27](features/F27.md) | sem ficha |
+| Pico de memória e suíte limpa | [F28](features/F28.md) | [F43](features/F43.md) |
+| Pen drive FAT32/exFAT real | [F06](features/F06.md), [F13](features/F13.md), [F34](features/F34.md) | [F45](features/F45.md) |
+| Suspensão e fila noturna com unidade removida | [F12](features/F12.md) | sem ficha |
+| Troca de letra de unidade e conferência de 2 mil em HD | [F20](features/F20.md) | sem ficha |
+| Janela nativa de escolher pasta e fotos | [F08](features/F08.md), [F32](features/F32.md), [F34](features/F34.md) | sem ficha |
+| Leitor de tela, alto contraste, Tab | [F37](features/F37.md) | [F50](features/F50.md) |
+| PhotoQA: trava e gravação concorrente no Windows | [F39](features/F39.md) | sem ficha |
+
+## Defeito ou limite conhecido
+
+| Pendência | Origem | Destino |
+|---|---|---|
+| Queda deixa arquivo vazio tratado como alheio | [F06](features/F06.md) | [F45](features/F45.md) |
+| Adobe RGB só com o gamut do sRGB, sem pontilhado | [F06](features/F06.md) | [F71](features/F71.md) |
+| Pedido malformado ou rota da fila sem banco derruba a conexão | [F07](features/F07.md), [F10](features/F10.md), [F12](features/F12.md) | [F50](features/F50.md) |
+| Duas instâncias, trava velha, fechar gravando, registro, cópias `.bak` | [F08](features/F08.md) | [F50](features/F50.md) |
+| Estilo pode piorar em cena não vista (D36) | [F09](features/F09.md) | sem ficha |
+| Ruído conta como nitidez | [F11](features/F11.md) | [F49](features/F49.md) |
+| Rajada partida, cenas diferentes juntas, contagem só ao recarregar | [F11](features/F11.md) | [F50](features/F50.md) |
+| Cancelar com destino pausado; estimativa que não aparece | [F13](features/F13.md) | [F45](features/F45.md) |
+| Andamento por destino e destino pausado escondido | [F12](features/F12.md), [F13](features/F13.md) | [F50](features/F50.md) |
+| "Falha ao carregar" sem explicação; prévia antiga na etapa Gravar | [F20](features/F20.md) | [F50](features/F50.md) |
+| Palco escuro, quadra acima das finais, sombras abertas | [F22](features/F22.md) | [F57](features/F57.md) |
+| "Adaptar" sem andamento; prévias grandes sob trava | [F25](features/F25.md), [F28](features/F28.md) | [F47](features/F47.md) |
+| NEF truncado sem par passa na abertura | [F28](features/F28.md) | [F48](features/F48.md) |
+| `catch_warnings` entre threads | [F28](features/F28.md) | [F43](features/F43.md) |
+| Detalhe ligado em 0,39 s por pedaço (meta 0,30 s) | [F30](features/F30.md) | sem ficha |
+| Contraluz e palco de cores puras não são juntados | [F31](features/F31.md) | [F54](features/F54.md) |
+| Linhas ocultas de restauração cancelada | [F34](features/F34.md) | [F65](features/F65.md) |
+| Arquivo `.part` que sobra se o processo morrer na cópia | [F34](features/F34.md) | sem ficha |
+| Rotas e métodos de aprovação sem uso na tela (ex.: `approve-ready`) | [F26](features/F26.md), [F35](features/F35.md) | sem ficha |
+
+## Ação do dono
+
+| Pendência | Origem | Destino |
+|---|---|---|
+| Ligar dois fatores, regra para etiquetas `v*` e Releases imutáveis | [F27](features/F27.md) | sem ficha |
+| Autorizar e acompanhar o teste no Banlek Uploader | [F13](features/F13.md) | [F45](features/F45.md) |
+| Aceitar ou reabrir as fichas "Em validação" | [F05](features/F05.md), [F26](features/F26.md), [F37](features/F37.md) | sem ficha |
+| Autorizar releitura de pares e finais para medição | [F38](features/F38.md), [F40](features/F40.md) | [F53](features/F53.md) |
+| Palco: tolerar mais estouro ou tratar canal saturado | [F22](features/F22.md) | [F57](features/F57.md) |
+| Aprovar o reconhecimento de pessoas e a licença do modelo | [F42](features/F42.md) | sem ficha |

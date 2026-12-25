@@ -1,49 +1,49 @@
-# Regras para executores e revisores
+# Regras do executor
 
-[Protocolo](sessao.md) · [Retrospectiva L04 e L05](retro/L04-L05.md)
-
-O coordenador envia este arquivo a todo subagente, junto com a ficha e a lista de arquivos. Valem para executores e, no que couber, para revisores.
+Você recebe uma frente: fichas, arquivos que são seus e contratos. Comece por `uv run --frozen python -m harness ficha Fnn`. Não leia índice, roadmap, decisões nem outras fichas. Exceção: quando a sua citar um defeito de outra ficha, `harness ficha F08 --tudo` traz o relato.
 
 ## Sempre
 
-1. Python só por `uv run --frozen python ...`. Testes: `uv run --frozen python -m pytest -q CAMINHO`. Tela sem navegador: `node --test tests/review_ui.test.cjs`.
-2. Teste primeiro. Rode e confirme que falha pelo motivo esperado, e relate o vermelho **por item**. Se o conserto veio antes do teste em algum item, diga qual.
-3. Só fotos sintéticas nos testes automáticos. Sem rede, sem telemetria, sem envio de imagem. Originais somente leitura.
-4. Sem dependência nova, salvo autorização escrita no pedido.
-5. Sem subagentes. Não edite `docs/` nem `local/harness/` e não registre etapas no diário, salvo o que o pedido listar.
-6. Git é do coordenador: nada de commit, envio, guardar ou descartar alterações, trocar de ramo ou voltar o histórico. Nada de apagar pastas em bloco. Para descartar algo, use pasta nova.
-7. Arquivos temporários só na pasta de rascunho indicada no pedido. Nunca na pasta temporária do sistema nem na árvore do projeto. Ferramenta que só grava dentro do projeto: use uma pasta em `local/` e mova depois.
-8. Texto de tela em português simples, sem jargão. Erro nunca mostra caminho absoluto nem rastro. Nada de EXIF completo, nome de pessoa ou caminho privado em registro.
-9. Linhas até 100 colunas. `ruff check` e `ruff format --check` limpos. Cobertura de ramos acima de 80%.
+1. **Teste primeiro.** Rode, veja falhar pelo motivo esperado e relate o vermelho de cada item. Se o conserto veio antes em algum, diga qual.
+2. **Prove o teste.** Antes de entregar, quebre o código de propósito e confirme que o teste cai. Volte o código.
+3. Mexa só nos seus arquivos ou regiões. Precisou de outro? Pare esse item e relate.
+4. Git é do coordenador: nada de commit, stash, descartar, trocar de ramo. Não edite `docs/`. Não use subagentes.
+5. Temporários só na pasta de rascunho do pedido. Nada de apagar pasta em bloco. Script de edição confere origem diferente de destino.
+6. Texto de tela em português simples. Erro nunca mostra caminho nem rastro.
+7. Linhas até 100 colunas. Ao terminar: `uv run --frozen python -m harness gate --rapido`. Não rode a suíte inteira.
 
-## Com outros executores na mesma árvore
+## Ler gastando pouco
 
-1. Mexa só nos arquivos e regiões do pedido. Em arquivo compartilhado: edição pontual, relendo o trecho imediatamente antes; nunca reescrever o arquivo; nunca reformatar. `ruff format` só nos seus arquivos e, em arquivo compartilhado, uma vez, no fim. Nunca no repositório inteiro.
-2. Código novo em bloco marcado `NOME-BEGIN/END`, inclusive CSS e testes.
-3. Teste alheio que falha por trabalho em andamento: liste no relatório, não conserte.
-4. Migração de banco só por quem o pedido nomear.
-5. Durante o trabalho rode só os seus testes. A suíte inteira, uma vez, no fim.
-6. A pessoa responsável pode estar com o programa aberto. Encerre só o processo que você iniciou, em porta própria.
+- `harness mapa ARQUIVO --busca TERMO`, depois só a faixa. Nunca inteiros: `session.py`, `app.js`, `web.py`, `export.py`, `styles.css` e testes gigantes.
+- Junte leituras independentes numa só resposta. Não releia o que acabou de editar.
+- Passou de umas 80 chamadas? Entregue o que está verde e diga o que falta.
 
-## Testes que valem no Windows e no macOS
+## Com outras frentes na mesma árvore
 
-1. Não simular pasta protegida mudando permissão POSIX. Não depender de `HOME` sem `USERPROFILE`, de `/tmp/x` como caminho completo nem de caractere que o Windows recusa em nome de pasta (`: ? * " < > |`).
-2. Nenhum teste abre janela do sistema, navegador ou seletor de pasta de verdade. A variável `FOTOLOTE_SEM_JANELA` já é ligada em `tests/conftest.py`.
-3. Teste que depende do sistema usa `sys.platform` com motivo escrito.
-4. `pathlib` e `os.sep`, nunca barra fixa em caminho montado à mão.
+- Edição pontual, relendo o trecho antes. Nunca reescrever nem reformatar arquivo compartilhado; `ruff format` só nos seus.
+- Bloco novo na tela marcado `NOME-BEGIN/END`, com nome do assunto, não da ficha.
+- Teste alheio vermelho: relate, não conserte.
+- Teste novo em arquivo próprio: `tests/test_fNN_assunto.py`.
+
+## Código
+
+- Trabalho longo que cria algo nasce oculto ou temporário e só aparece pronto. Valide de novo o que foi lido do disco.
+- Limite precisa valer no fim do caminho inteiro, não só na função.
+- Meça listas com volume antes de entregar. Meça imagem no espaço de cor certo, pelo codificador real.
+- Rota GET com corpo: ler o corpo antes de recusar.
+
+## Testes no Windows e no macOS
+
+- Ler e escrever texto com `encoding="utf8"`. `pathlib`, nunca barra fixa. Sem caractere que o Windows recusa (`: ? * " < > |`).
+- Não simular pasta protegida por permissão POSIX. Não depender de `HOME` sem `USERPROFILE`.
+- Nenhum teste abre janela, navegador ou seletor real.
+- Um eixo por teste. Cubra toda variante, inclusive a rara.
+- Teste com sorteio, tempo ou concorrência: rode o arquivo cinco vezes.
 
 ## Foto sintética que o programa lê
 
-JPEG precisa de perfil de cor embutido ou da marca sRGB no EXIF (`ColorSpace = 1`), além de fabricante e ISO. Sem isso entra como "Falha de leitura". Para grupos distintos, espaçar o horário de captura no EXIF. Um arquivo truncado serve para a falha de leitura de propósito.
+JPEG com perfil embutido ou sRGB no EXIF (`ColorSpace = 1`), fabricante e ISO. Sem isso vira "Falha de leitura". Para grupos distintos, espace o horário de captura. Arquivo truncado serve para a falha de propósito.
 
-## Verificação no navegador
+## Relatório, até 300 palavras
 
-Servidor próprio em porta livre, banco e cache novos na pasta de rascunho. Medir, não opinar: `document.documentElement.scrollHeight <= window.innerHeight`, retângulo do botão principal dentro da janela, console sem erros, pedidos de rede com falha. Conferir em 1280×720 e 1920×1080. Dizer o tamanho real que a janela alcançou.
-
-## Relatório
-
-Curto, em português: vermelho observado; o que mudou, por arquivo, com contratos públicos; números dos testes e do ruff; limites, dúvidas e o que não foi feito; o que foi provado e o que só outra máquina prova. Não declarar aceite visual, suporte a Windows nem desempenho em 2 mil fotos.
-
-## Revisor
-
-Somente leitura. Adversarial, com reprodução de cada achado em uma linha. Gravidade por achado. Quando apontar um limite de qualidade, localizar o trecho e, se der, trazer protótipo e números. Listar também o que foi conferido sem defeito e o que não foi testado. Sem elogios.
+Vermelho observado; o que mudou por arquivo e contratos públicos; números do `gate --rapido`; o que não foi feito, dúvidas e o que só outra máquina prova.

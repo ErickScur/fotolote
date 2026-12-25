@@ -1,6 +1,6 @@
 # Fila de entregas
 
-Diagnóstico concluído em 19/12/2026. L01 autorizado em 19/12/2026. Este índice controla o estado. As fichas controlam escopo, testes e evidências. [Visão](VISION.md) · [Análise](analise/README.md) · [Arquitetura](arquitetura.md) · [Decisões](DECISIONS.md) · [QA](qa/protocolo.md).
+Diagnóstico concluído em 19/12/2026. L01 autorizado em 19/12/2026. Este índice controla o estado. As fichas controlam escopo, testes e evidências. [Visão](VISION.md) · [Análise](analise/README.md) · [Arquitetura](arquitetura.md) · [Produto](produto.md) · [Decisões](DECISIONS.md) · [Pendências](pendencias.md) · [QA](qa/protocolo.md).
 
 | ID | Entrega | Depende de | Estado |
 |---|---|---|---|
@@ -63,7 +63,7 @@ O responsável confirmou que o MVP está aprovado e em uso pela fotógrafa. O re
 
 ## Roadmap de 24/12/2026
 
-Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). Próximo lote: [L13](agentic/lotes/L13.md), com F43 a F50, à espera de aprovação para desenvolver. As demais seguem a [ordem do roadmap](roadmap.md). Nada foi implementado.
+Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). Próximo lote: [L13](agentic/lotes/L13.md), com F43 a F50 e F75, à espera de aprovação para desenvolver. As demais seguem a [ordem do roadmap](roadmap.md). Nada foi implementado.
 
 | ID | Entrega | Depende de | Estado |
 |---|---|---|---|
@@ -99,5 +99,6 @@ Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). Próxi
 | [F72](features/F72.md) | Distribuir dentro da lei | F27 | Proposta |
 | [F73](features/F73.md) | Outras câmeras | F48, F72 | Proposta |
 | [F74](features/F74.md) | Outras plataformas e fluxos | F13, F72 | Proposta |
+| [F75](features/F75.md) | Tela em partes para trabalho em paralelo | — | Proposta |
 
 **Marcos anteriores (histórico; a ordem atual está no [roadmap](roadmap.md))** — F02 decide o motor base. **MVP rápido no Windows 11**: `F05 → F06 → F08` (UI simples em 4 passos, exportação Pen Drive/Banlek e ícone por duplo clique, sem esperar F07). **Onda 2**: `F10`, `F13`, `F12` e `F20`. **Sob demanda**: `F07`, `F11`, `F14`, `F16`. **Congeladas (`Hipótese`)**: `F15`, `F17`, `F18`, `F19`. A aprovação de cada marco depende da [avaliação](qa/protocolo.md). [L03](agentic/lotes/L03.md) entregou F05 e F06, ambas em validação. [L04](agentic/lotes/L04.md) entregou em 20/12/2026 F08, F10, F13, F12, F20, F07, F21 e F11, todas em validação, sem ficha pulada. O aceite humano é feito ao final com fotos reais e pode reabrir qualquer ficha. [L05](agentic/lotes/L05.md) respondeu em 20/12/2026 a dois testes reais com F22 a F26, todas em validação, e preparou a F27.
