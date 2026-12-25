@@ -144,3 +144,10 @@ Decisões tomadas durante a execução autônoma, para a pessoa responsável rev
 |---|---|---|---|
 | D41 | Aceita com limite | O contraluz deixa de ter alvo mais claro e sombra extra ([L12](agentic/lotes/L12.md)). A escolha se repetiu deixando cada um dos 11 ensaios de fora, mas a primeira versão reprovou na conferência e não sobrou conjunto intocado | Com ensaios novos de contraluz ou se ela achar o assunto escuro |
 | D42 | Aprovada com o lote | Calor, Pretos e sombras gerais não mudam no automático: o que ela faz varia entre ensaios. Fica para o aprendizado da [F09](features/F09.md), com a prova dele | Com mais ensaios do mesmo tipo |
+
+## Organização do roadmap · 24/12/2026
+
+| ID | Estado | Decisão e motivo | Quando rever |
+|---|---|---|---|
+| D43 | Aprovada | Decisão da pessoa responsável em 24/12/2026: o próximo lote, [L13](agentic/lotes/L13.md), reúne as melhorias, o desempenho e as correções da [pesquisa](pesquisa/oportunidades-2026-12.md), e os lotes seguintes são ordenados pelo resultado, não pela facilidade. O reconhecimento de pessoas (F42) passa para o L23. Não autoriza desenvolver | Ao fim de cada lote |
+| D44 | Proposta | [Ordem de L14 a L24](roadmap.md), por ganho estimado. As estimativas não foram medidas; as condições que mudam a ordem estão escritas no roadmap | Quando um ensaio dela for cronometrado por etapa |

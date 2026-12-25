@@ -61,4 +61,43 @@ O responsável confirmou que o MVP está aprovado e em uso pela fotógrafa. O re
 | [F41](features/F41.md) | Prova cega de receitas por contexto | F10, F22, F40 | Em validação |
 | [F42](features/F42.md) | Reconhecer a mesma pessoa | F09 | Proposta |
 
-**Marcos anteriores** — F02 decide o motor base. **MVP rápido no Windows 11**: `F05 → F06 → F08` (UI simples em 4 passos, exportação Pen Drive/Banlek e ícone por duplo clique, sem esperar F07). **Onda 2**: `F10`, `F13`, `F12` e `F20`. **Sob demanda**: `F07`, `F11`, `F14`, `F16`. **Congeladas (`Hipótese`)**: `F15`, `F17`, `F18`, `F19`. A aprovação de cada marco depende da [avaliação](qa/protocolo.md). [L03](agentic/lotes/L03.md) entregou F05 e F06, ambas em validação. [L04](agentic/lotes/L04.md) entregou em 20/12/2026 F08, F10, F13, F12, F20, F07, F21 e F11, todas em validação, sem ficha pulada. O aceite humano é feito ao final com fotos reais e pode reabrir qualquer ficha. [L05](agentic/lotes/L05.md) respondeu em 20/12/2026 a dois testes reais com F22 a F26, todas em validação, e preparou a F27.
+## Roadmap de 24/12/2026
+
+Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). Próximo lote: [L13](agentic/lotes/L13.md), com F43 a F50, à espera de aprovação para desenvolver. As demais seguem a [ordem do roadmap](roadmap.md). Nada foi implementado.
+
+| ID | Entrega | Depende de | Estado |
+|---|---|---|---|
+| [F43](features/F43.md) | Base de medida e testes confiáveis | — | Proposta |
+| [F44](features/F44.md) | Gravação mais rápida com os mesmos pixels | F43 | Proposta |
+| [F45](features/F45.md) | Entrega sem arquivo vazio nem sobra escondida | F43, F44 | Proposta |
+| [F46](features/F46.md) | Bancada que responde na hora | F43 | Proposta |
+| [F47](features/F47.md) | Ensaio de 2 mil fotos sem susto | F43, F46 | Proposta |
+| [F48](features/F48.md) | Entrada que avisa e não perde foto | F43, F44, F46 | Proposta |
+| [F49](features/F49.md) | Parecidas com sugestão confiável | F11, F47, F48 | Proposta |
+| [F50](features/F50.md) | Defeitos antigos anotados nas fichas | F45, F47, F48, F49 | Proposta |
+| [F51](features/F51.md) | Escolher fotos só com o teclado | F11, F46, F49 | Proposta |
+| [F52](features/F52.md) | Ajustar com menos gestos | F36, F46 | Proposta |
+| [F53](features/F53.md) | Medir onde o automático erra | F39, F40, F43 | Proposta |
+| [F54](features/F54.md) | Igualar a sequência foto a foto | F31, F53 | Proposta |
+| [F55](features/F55.md) | Acertar poucas fotos e o resto acompanhar | F09, F53 | Proposta |
+| [F56](features/F56.md) | Contraste, matiz e vibração | F10, F53 | Proposta |
+| [F57](features/F57.md) | Estouro, pretos e sombras no automático | F22, F53 | Proposta |
+| [F58](features/F58.md) | Luz certa pelo rosto | F22, F53 | Proposta |
+| [F59](features/F59.md) | Conferir rostos sem dar zoom | F49, F58 | Proposta |
+| [F60](features/F60.md) | Aprender com entregas antigas | F09, F38 | Proposta |
+| [F61](features/F61.md) | À venda na mesma noite | F13, F45 | Proposta |
+| [F62](features/F62.md) | Pedidos, nomes e ficha do evento | F06, F13 | Proposta |
+| [F63](features/F63.md) | Ida e volta ao Photoshop | F13, F45 | Proposta |
+| [F64](features/F64.md) | Trazer do cartão com duas cópias | F32 | Proposta |
+| [F65](features/F65.md) | Espaço, cópias e lista de ensaios | F20, F34 | Proposta |
+| [F66](features/F66.md) | Relógio e conferência da câmera | F03, F48 | Proposta |
+| [F67](features/F67.md) | Resolução cheia quando o JPG é pequeno | F48 | Proposta |
+| [F68](features/F68.md) | Cortar e endireitar rápido | F07, F26, F53 | Proposta |
+| [F69](features/F69.md) | Cortar sem decepar e corrigir a lente | F07, F58 | Proposta |
+| [F70](features/F70.md) | ISO alto mais limpo | F30, F44 | Proposta |
+| [F71](features/F71.md) | Cor fiel no NEF e na impressão | F06, F48 | Proposta |
+| [F72](features/F72.md) | Distribuir dentro da lei | F27 | Proposta |
+| [F73](features/F73.md) | Outras câmeras | F48, F72 | Proposta |
+| [F74](features/F74.md) | Outras plataformas e fluxos | F13, F72 | Proposta |
+
+**Marcos anteriores (histórico; a ordem atual está no [roadmap](roadmap.md))** — F02 decide o motor base. **MVP rápido no Windows 11**: `F05 → F06 → F08` (UI simples em 4 passos, exportação Pen Drive/Banlek e ícone por duplo clique, sem esperar F07). **Onda 2**: `F10`, `F13`, `F12` e `F20`. **Sob demanda**: `F07`, `F11`, `F14`, `F16`. **Congeladas (`Hipótese`)**: `F15`, `F17`, `F18`, `F19`. A aprovação de cada marco depende da [avaliação](qa/protocolo.md). [L03](agentic/lotes/L03.md) entregou F05 e F06, ambas em validação. [L04](agentic/lotes/L04.md) entregou em 20/12/2026 F08, F10, F13, F12, F20, F07, F21 e F11, todas em validação, sem ficha pulada. O aceite humano é feito ao final com fotos reais e pode reabrir qualquer ficha. [L05](agentic/lotes/L05.md) respondeu em 20/12/2026 a dois testes reais com F22 a F26, todas em validação, e preparou a F27.

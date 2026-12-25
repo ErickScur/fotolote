@@ -4,9 +4,74 @@
 
 A métrica principal é o tempo ativo entre inserir o cartão e terminar uma entrega conferida. Separar tempo de trabalho, espera que impede seguir e processamento que pode continuar enquanto ela descansa. Um recurso que economiza dez segundos em 600 fotos evita 100 minutos de trabalho se não criar retrabalho equivalente. É uma simulação, não uma previsão.
 
-## Próximas entregas propostas · 20/12/2026
+## Ordem dos lotes · 24/12/2026
 
-O MVP foi aprovado e já está em uso. A prioridade agora é reduzir o trabalho repetido e preservar o que a fotógrafa já editou. As fichas numeram o escopo. A tabela sugere a ordem de execução. [Plano dos lotes e coleta](agentic/lotes/L06.md).
+Esta é a ordem atual. Ela cobre a [pesquisa de dezembro](pesquisa/oportunidades-2026-12.md) e tudo que ainda não tinha sido feito. Vem primeiro **o que traz mais resultado**, não o mais fácil. Só o L13 tem plano técnico completo. Nenhum lote está aprovado para desenvolver; o estado fica no [índice](INDEX.md).
+
+| Lote | Fichas | O que ela ganha | Ganho estimado por ensaio |
+|---|---|---|---|
+| **[L13](agentic/lotes/L13.md) · Mais rápido, sem defeito e sem susto** | [F43](features/F43.md) a [F50](features/F50.md) | Grava mais rápido, a tela acompanha o controle, avisos certos e defeitos antigos fechados | Espera na gravação: perto de 55 min a menos em 800 fotos, ou 2 h em 2 mil |
+| **L14 · Escolher e ajustar sem mouse** | [F51](features/F51.md) escolher pelo teclado · [F52](features/F52.md) menos gestos · [F53](features/F53.md) medir o automático | Decide e corrige com poucas teclas. No fim do lote sabemos onde o automático erra | 60 a 70 min |
+| **L15 · Automático mais perto do gosto dela** | [F54](features/F54.md) igualar a sequência · [F55](features/F55.md) acertar poucas fotos · [F56](features/F56.md) contraste e matiz · [F57](features/F57.md) estouro e sombras | Menos fotos para corrigir | 50 min, o mais incerto |
+| **L16 · Vender e atender** | [F61](features/F61.md) à venda na mesma noite · [F62](features/F62.md) pedidos e nomes · [F63](features/F63.md) Photoshop | Fotos no Banlek com o evento quente e pedido atendido sem procurar | 35 min, mais venda |
+| **L17 · Rostos e histórico** | [F58](features/F58.md) luz pelo rosto · [F59](features/F59.md) conferir rostos · [F60](features/F60.md) aprender com entregas antigas | Criança bem iluminada em palco e contraluz; olhos e foco sem dar zoom | 30 min, mais qualidade |
+| **L18 · Do cartão ao arquivo** | [F64](features/F64.md) duas cópias · [F65](features/F65.md) espaço e ensaios · [F66](features/F66.md) relógio · [F67](features/F67.md) resolução cheia | Fotos protegidas desde o cartão e festa na ordem certa | 20 min, mais segurança |
+| **L19 · Corte e geometria** | [F68](features/F68.md) cortar e endireitar rápido · [F69](features/F69.md) pessoas e lente | Confere o giro do ensaio de uma vez | 15 a 20 min |
+| **L20 · Luz local e pele** | [F14](features/F14.md) máscaras · [F15](features/F15.md) retoque | Clareia só a criança ou acalma a pele corada | 15 a 20 min |
+| **L21 · ISO alto, NEF e impressão** | [F70](features/F70.md) ruído · [F71](features/F71.md) cor fiel | Foto mais limpa sem ela mexer | Qualidade, não tempo |
+| **L22 · Cor criativa e lembranças** | [F16](features/F16.md) curvas e estilos · [F18](features/F18.md) só molduras | Estilo próprio e 10×15 para vender na festa | Venda extra, se ela quiser |
+| **L23 · Reconhecer pessoas** | [F42](features/F42.md) | Confere se nenhuma criança ficou de fora | 15 min, com dado sensível |
+| **L24 · Outros fotógrafos** | [F72](features/F72.md) distribuir · [F73](features/F73.md) câmeras · [F74](features/F74.md) plataformas | Nada para ela; abre o produto | — |
+
+**Como ler o ganho.** São contas nossas, não medidas: 2 mil fotos tiradas, 800 entregues e segundos poupados por foto. Os números se sobrepõem, **não devem ser somados**, e a diferença entre lotes vizinhos é menor que a incerteza. No L13 a conta usa medida sintética, cerca de 4 s a menos por foto.
+
+### Por que nesta ordem
+
+1. **L13** melhora o que ela já usa todo dia e dá números confiáveis para os próximos.
+2. **L14** vem logo depois porque toca todas as fotos e não depende de medida, licença ou autorização de imagem. Só a F53 pede os pares.
+3. **L15** pode render mais que o L14 em qualidade, mas é o investimento mais fácil de errar. Por isso começa com o resultado da F53 na mão.
+4. **L16** mexe direto em venda, encontra a entrega já consertada pelo L13 e não depende de licença.
+5. **L17** aproveita os controles do L15 e precisa antes resolver a licença do detector.
+6. **L18** protege contra a única perda sem volta. Fica aqui supondo que ela já faz duas cópias.
+7. **L19 a L21** rendem menos tempo ou dependem do que sobrar dos anteriores. O Lightroom que ela talvez pague já cobre boa parte do L20.
+8. **L22 a L24** esperam pedido dela, advogado ou outros fotógrafos.
+
+### O que muda a ordem
+
+| Se descobrirmos que | Então |
+|---|---|
+| A D7000 ainda grava JPG pequeno | [F67](features/F67.md) sobe para logo depois do L13 |
+| Ela não tem segunda cópia do cartão, ou já perdeu fotos | L18 sobe para logo depois do L13 |
+| Um ensaio real de 2 mil trava mesmo após o L13 | Resolver isso antes de qualquer lote |
+| O tempo dela está em enviar e atender | L16 passa à frente do L14 |
+| Ela escolhe as fotos no Lightroom e quer continuar assim | F52 e F53 ficam no L14; F51 e F59 saem da fila |
+| A F53 aponta previsão ruim | L15 começa por F54 e F55 |
+| A F53 aponta controle que falta | L15 começa por F56 |
+| A F53 aponta erro por região | [F14](features/F14.md) sobe para o L15 e F56 encolhe |
+
+A pergunta mais valiosa continua sendo **onde vão as horas dela**. Cronometrar um ensaio por etapa, durante o L13, confirma ou muda tudo a partir do L14.
+
+### Fora dos lotes
+
+| Item | Motivo |
+|---|---|
+| [F17](features/F17.md) fundo de estúdio | Sem demanda de estúdio |
+| [F19](features/F19.md) regras e módulos | A parte útil já está na F10 |
+| [F18](features/F18.md) céu, bokeh e overlays | Terreno da Paleta do Bruxo, foto a foto |
+| Filtros compilados, placa de vídeo, várias fotos ao mesmo tempo | Só com as condições escritas no [L13](agentic/lotes/L13.md) |
+| Avisos estéticos e conferência das fotos que destoam | A F35 retirou a pedido dela. Só voltam se ela pedir |
+| Folha de contato em PDF, galeria na nuvem, busca por selfie | O Banlek já faz |
+| Outros itens recusados | [Lista com motivos](pesquisa/oportunidades-2026-12.md#9-o-que-não-fazer) |
+
+### Regras da fila
+
+- Um lote por vez. Ao fechar, dez minutos dela com fotos reais antes de abrir o seguinte.
+- Cada lote ganha plano técnico e aprovação próprios. Esta tabela não autoriza desenvolver.
+- Reconferir a ordem ao fim de cada lote, com o que foi medido.
+
+## Lotes entregues · 20 a 22/12/2026
+
+Concluídos tecnicamente. Os aceites pendentes estão nas fichas e no [índice](INDEX.md).
 
 | Lote | Ordem e resultado utilizável | Como decidir se funcionou |
 |---|---|---|
@@ -18,9 +83,8 @@ O MVP foi aprovado e já está em uso. A prioridade agora é reduzir o trabalho 
 | [L10](agentic/lotes/L10.md) · Estilo | [F40](features/F40.md) mapear decisões → [F41](features/F41.md) comparar receitas às cegas | Iniciar após L07B e autorização dos dados. Só propor novo padrão com ganho em ensaios inéditos do contexto correspondente. |
 | L11 · Aprender com ela | Somente [F09](features/F09.md): aprender o estilo com os ajustes dela | Em ensaios que o programa não viu, menos correções que no automático atual, sem piorar cenas raras; sem histórico, resultado idêntico ao de hoje. |
 | [L12](agentic/lotes/L12.md) · Pares reais | Ajuste da [F22](features/F22.md) no contraluz | Erro menor contra as finais dela, sem piorar nenhum ensaio além do limite. Falta o aceite visual. |
-| L13 · Reconhecer pessoas | Somente [F42](features/F42.md) | Definir antes o uso, o cuidado com os dados de rosto e o modelo. Não confundir pessoas. |
 
-F35 substitui a experiência de F24 quando entregue. Falhas operacionais continuam visíveis. F30 cobre o painel global de Detalhe. Máscaras e retoque localizado continuam nas trilhas F14 e F15. O aprendizado (F09) está no lote L11. F38–F41 preparam evidência para decidir se vale treinar. L06 e L07A foram concluídos tecnicamente; estados e limites estão nas fichas e no índice. Em 21/12/2026, a pessoa responsável dividiu L07 em L07A (F38) e L07B (F39), uma feature por vez, preservando a numeração L08–L10. L07A entregou recepção privada validada com sintéticos; não houve coleta real. L07B e [L08](agentic/lotes/L08.md) também foram concluídos tecnicamente. O [L09](agentic/lotes/L09.md) foi concluído tecnicamente em 22/12/2026, com F30 antes de F31 a pedido da pessoa responsável; grupos mais amplos entraram como opção, não como padrão. As ferramentas do [L10](agentic/lotes/L10.md) (F40 e F41) estão prontas só com dados sintéticos e já integradas ao L09. Falta separar pares reais, medir e fazer a prova cega; nenhuma receita foi promovida. Em 22/12/2026 o L11 ficou só com o estilo e o reconhecimento de pessoas passou para outro lote, hoje o L13 (D34). O L11 foi concluído tecnicamente em 22/12/2026 e aguarda o uso real; o L13 permanece proposto.
+F35 substitui a experiência de F24. F30 cobre o painel global de Detalhe. As ferramentas do [L10](agentic/lotes/L10.md) (F40 e F41) estão prontas. O [L12](agentic/lotes/L12.md) mediu os primeiros pares reais; falta a prova cega com ensaios novos, e nenhuma receita foi promovida. O reconhecimento de pessoas saiu do L11 (D34), chegou a ser o L13 e agora é o L23 (D43).
 
 ## Histórico da priorização do MVP em 19/12/2026
 
