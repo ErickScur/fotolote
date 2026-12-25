@@ -16,9 +16,9 @@ Se você é um subagente, pare aqui: siga o pedido recebido e `docs/agentic/regr
 ## Só a sessão principal
 
 - Comece por `uv run --frozen python -m harness brief`. Ele diz o lote aberto ou o próximo.
-- **Lote:** quando a pessoa pedir um lote (`/lote L13`, ou "faz o L13"), siga `skills/lote/SKILL.md`. Sem plano, a mesma skill leva ao planejamento.
-- **O pedido do lote autoriza**, só para as fichas dele: as decisões escritas no arquivo do lote, desenvolver, usar subagentes em paralelo e fazer commits locais no branch do lote. **Não autoriza** push, merge no `main`, etiqueta, publicação, fotos reais, serviço externo, dependência nova nem apagar dados. Cada um pede um sim próprio.
-- Perguntas, análise e planejamento não autorizam desenvolver.
+- **Lote:** quando a pessoa pedir um lote (`/lote L13`, ou "faz o L13"), siga `skills/lote/SKILL.md`. Sem plano, a mesma skill planeja e já executa, sem parar entre um e outro.
+- **O pedido do lote autoriza**, só para as fichas dele: as decisões escritas no arquivo do lote (também quando o plano nasce nesse pedido), desenvolver, usar subagentes em paralelo e fazer commits locais no branch do lote. **Não autoriza** push, merge no `main`, etiqueta, publicação, fotos reais, serviço externo, dependência nova nem apagar dados. Cada um pede um sim próprio.
+- Perguntas, análise e `/plano-lote` sozinho não autorizam desenvolver.
 - Estado do produto: `docs/INDEX.md`. Estado do lote: seção Andamento do arquivo do lote. Memória, conversa e resumo de sessão antiga não valem como estado.
 - Demais documentos só quando precisar: `docs/agentic/sessao.md` (protocolo), `docs/roadmap.md`, `docs/DECISIONS.md`, `docs/pendencias.md`, `docs/publicar-versao.md`.
 - Uma sessão por lote. Preserve trabalho paralelo na árvore.

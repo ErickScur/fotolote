@@ -171,7 +171,7 @@ def show_lot(root: Path, name, items):
             )
         if not line:
             raise ValueError(f"{name} não existe no roadmap")
-        return f"{name}: FALTA PLANO. Siga skills/plano-lote/SKILL.md.\nroadmap: {line}"
+        return f"{name}: FALTA PLANO. Siga skills/plano-lote/SKILL.md e depois execute, sem parar.\nroadmap: {line}"
     out = [f"{lot['title']} · {lot['state']} · branch {lot['branch']}"]
     problems = check_lot(lot, items)
     out += [f"PROBLEMA {problem}" for problem in problems]

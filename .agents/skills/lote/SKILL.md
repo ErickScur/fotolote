@@ -14,10 +14,10 @@ Você coordena. Quem escreve código são os agentes. O pedido da pessoa autoriz
 ## 1. Abrir
 
 1. Rode `uv run --frozen python -m harness brief` e `uv run --frozen python -m harness lote Lnn`.
-2. `FALTA PLANO`: siga `skills/plano-lote/SKILL.md`, entregue o plano e pare. Plano novo precisa ser visto antes de virar código.
+2. `FALTA PLANO`: siga `skills/plano-lote/SKILL.md`, mostre o resumo dele, faça o commit do plano no branch do lote e **continue nesta mesma sessão**, sem esperar resposta.
 3. `PROBLEMA`: corrija o plano antes de despachar.
 4. Leia o arquivo do lote inteiro e `docs/agentic/sessao.md`. Não leia as fichas: cada agente lê a sua.
-5. "Pendentes do dono" sem padrão escrito: pergunte tudo de uma vez, agora. Com padrão, use o padrão e siga.
+5. "Pendentes do dono": use o padrão escrito e siga. Sem padrão seguro, deixe de fora só a ficha que depende da resposta (e as que dependem dela), anote no Andamento e faça o resto. Pergunte, tudo de uma vez, só se nada sobrar para fazer.
 6. Árvore com mudança que não é do lote: pergunte. Depois crie ou retome o branch do lote, marque `estado: em execução`, as fichas da onda como **Em execução** no índice, e diga à pessoa as ondas e o que espera entregar.
 
 **Retomada:** confie no Andamento e no Git, nessa ordem. Não refaça frente concluída. Frente despachada e sem resultado: as mudanças nos arquivos dela são do lote; mande um executor novo ler esse diff e continuar dali, sem descartar nada. Em outra máquina só existe o que foi enviado ao GitHub: se o Andamento parecer atrasado, pergunte.
