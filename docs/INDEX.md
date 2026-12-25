@@ -63,7 +63,7 @@ O responsável confirmou que o MVP está aprovado e em uso pela fotógrafa. O re
 
 ## Roadmap de 24/12/2026
 
-Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13](agentic/lotes/L13.md) fechou em 25/12/2026: F43 a F46, F48 a F50 e F75 em validação; a F47 segue em execução, à espera da decisão sobre memória. O [L14](agentic/lotes/L14.md) fechou no mesmo dia: F51 e F52 em validação; a F53 segue em execução, com a leitura dos pares autorizada, à espera de saber onde eles estão. As demais seguem a [ordem do roadmap](roadmap.md).
+Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13](agentic/lotes/L13.md) fechou em 25/12/2026: F43 a F46, F48 a F50 e F75 em validação; a F47 segue em execução, à espera da decisão sobre memória. O [L14](agentic/lotes/L14.md) fechou no mesmo dia: F51 e F52 em validação; a F53 segue em execução, com a leitura dos pares autorizada, à espera de rodar no computador Windows, onde eles estão. As demais seguem a [ordem do roadmap](roadmap.md).
 
 | ID | Entrega | Depende de | Estado |
 |---|---|---|---|
