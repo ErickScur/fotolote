@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from fotolote import export, tone, web
 from photoqa.core import inspect as qa_inspect
@@ -3050,7 +3050,7 @@ def test_group_apply_routes_refuse_bad_mode_or_reference_with_plain_text(running
 # ------------------------------------------------------------------ F11: stacks of look-alikes
 
 
-def make_burst_photo(path, capture, seed, shift=0, camera="NIKON D750"):
+def make_burst_photo(path, capture, seed, shift=0, camera="NIKON D750", soft=False):
     rng = np.random.default_rng(seed)
     pixels = np.kron(rng.uniform(95, 150, size=(8, 8)), np.ones((12, 16)))
     pixels = np.roll(pixels, shift, axis=1)
@@ -3061,18 +3061,21 @@ def make_burst_photo(path, capture, seed, shift=0, camera="NIKON D750"):
     exif.get_ifd(34665).update(
         {36867: capture, 34855: 400, 33434: 0.01, 33437: 4.0, 37385: 0, 40961: 1, 42033: "SN-1"}
     )
-    Image.fromarray(pixels.astype(np.uint8), "RGB").save(
-        path, "JPEG", exif=exif, quality=95, subsampling=0
-    )
+    image = Image.fromarray(pixels.astype(np.uint8), "RGB")
+    if soft:  # F49: equivalent frames get no suggestion
+        image = image.filter(ImageFilter.GaussianBlur(1.5))
+    image.save(path, "JPEG", exif=exif, quality=95, subsampling=0)
 
 
 def open_burst_folder(server, tmp_path):
     source = tmp_path / "rajadas_web"
     source.mkdir()
     for i in range(4):
-        make_burst_photo(source / f"R1_{i}.jpg", f"2026:06:15 10:00:0{i}", seed=1, shift=i % 3)
+        path, when = source / f"R1_{i}.jpg", f"2026:06:15 10:00:0{i}"
+        make_burst_photo(path, when, seed=1, shift=i % 3, soft=i != 1)
     for i in range(3):
-        make_burst_photo(source / f"R2_{i}.jpg", f"2026:06:15 10:05:0{i}", seed=3, shift=i)
+        path, when = source / f"R2_{i}.jpg", f"2026:06:15 10:05:0{i}"
+        make_burst_photo(path, when, seed=3, shift=i, soft=i != 1)
     make_burst_photo(source / "SOLO.jpg", "2026:06:15 10:10:00", seed=4)
     code, state = call(
         server, "/api/sessions", "POST", {"source_dir": str(source), "esperar": True}
@@ -4368,8 +4371,9 @@ def test_f26_routes_left_out_and_follow_group_with_undo(make_server, tmp_path):
     base = f"/api/sessions/{sid}/photos/{photo['id']}"
     code, body = call(server, f"{base}/left-out", "POST", {"fora": True})
     assert code == 200 and body["mudou"] is True
-    left = next(p for p in body["state"]["photos"] if p["id"] == photo["id"])
-    assert left["left_out"] is True
+    assert sorted(body) == ["fotos", "groups", "mudou", "summary"]
+    (left,) = body["fotos"]
+    assert left["id"] == photo["id"] and left["left_out"] is True
     code, over = call(server, f"/api/sessions/{sid}/overview?filtro=fora")
     assert [i["id"] for i in over["itens"]] == [photo["id"]]
     assert over["resumo"]["fora_da_gravacao"] == 1

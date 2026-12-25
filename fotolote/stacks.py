@@ -22,6 +22,13 @@ EXPOSURE_PENALTY = 0.15  # score discount for "clara" or "escura"
 EYES_BONUS = 0.2  # open eyes
 EYES_PENALTY = 0.5  # closed eyes
 TIE_EPSILON = 1e-9
+FOCUS_BLOCKS = 8  # the frame (or face box) is measured on FOCUS_BLOCKS x FOCUS_BLOCKS blocks
+FOCUS_TOP = 0.25  # the note is the mean of this strongest share of the blocks
+FLOOR_PERCENTILE = 10  # detail energy of the plainest blocks: the noise floor of the frame
+NOISE_GUARD = 0.25  # a block this little above the floor is grain, not detail
+TIE_RATIO = 1.25  # sharper only when the note is this many times the other one
+REGION_SHARE = 0.25  # blocks this strong, next to the strongest one, enter the region check
+REGION_LIMIT = 0.1  # share of those blocks the other frame must win: focus somewhere else
 EYES_UNAVAILABLE = "indisponivel"
 EYES_OPEN = "abertos"
 EYES_CLOSED = "fechados"
@@ -32,6 +39,7 @@ REASON_LIGHT_ONLY = "Esta tem a luz mais equilibrada da sequência."
 REASON_EYES = "Esta tem os olhos abertos."
 REASON_FIRST = "A primeira da sequência; as notas são iguais."
 REASON_BEST = "Melhor nota combinada da sequência."
+REASON_TIE = "Não dá para dizer qual está mais nítida. Compare."
 
 
 def _luminance(linear_thumb):
@@ -72,14 +80,37 @@ def _region(lum, box):
     return part if part.shape[0] >= 3 and part.shape[1] >= 3 else lum
 
 
-def sharpness(linear_thumb, box=None):
-    """Laplacian variance of luminance over the squared mean level (brightness-neutral)."""
-    lum = _region(_luminance(linear_thumb), box).astype(np.float64)
+def focus(linear_thumb, box=None):
+    """{"sharpness", "blocks"}: detail per block, net of the noise floor and brightness-neutral.
+
+    The Laplacian runs on the square root of luminance, where sensor grain weighs about the same
+    in shadows and lights. The plainest blocks of the frame hold that grain (and no detail), so
+    their energy is taken away from every block. "sharpness" is the mean of the strongest blocks.
+    """
+    lum = _region(_luminance(linear_thumb), box)
     if lum.shape[0] < 3 or lum.shape[1] < 3:
-        return 0.0
-    lap = lum[:-2, 1:-1] + lum[2:, 1:-1] + lum[1:-1, :-2] + lum[1:-1, 2:] - 4 * lum[1:-1, 1:-1]
-    level = max(float(lum.mean()), LOG_FLOOR)
-    return float(lap.var() / (level * level))
+        return {"sharpness": 0.0, "blocks": np.zeros((1, 1), np.float32)}
+    root = np.sqrt(np.clip(lum, 0, None))
+    lap = root[1:-1, 1:-1] * -4
+    lap += root[:-2, 1:-1]
+    lap += root[2:, 1:-1]
+    lap += root[1:-1, :-2]
+    lap += root[1:-1, 2:]
+    lap *= lap
+    rows, cols = (min(FOCUS_BLOCKS, n) for n in lap.shape)
+    bh, bw = lap.shape[0] // rows, lap.shape[1] // cols
+    energy = lap[: rows * bh, : cols * bw].reshape(rows, bh, cols, bw)
+    energy = energy.mean(axis=(1, 3), dtype=np.float64)
+    floor = float(np.percentile(energy, FLOOR_PERCENTILE))
+    net = energy - floor
+    net[net <= NOISE_GUARD * floor] = 0.0
+    net /= max(float(root.mean(dtype=np.float64)) ** 2, LOG_FLOOR)
+    strongest = np.sort(net, axis=None)[-max(round(net.size * FOCUS_TOP), 1) :]
+    return {"sharpness": float(strongest.mean()), "blocks": net.astype(np.float32)}
+
+
+def sharpness(linear_thumb, box=None):
+    return focus(linear_thumb, box)["sharpness"]
 
 
 def level_of(linear_thumb):
@@ -91,10 +122,13 @@ def clipped_of(linear_thumb):
 
 
 def measure(linear_thumb, box=None):
-    """Everything `build` needs from one thumbnail."""
+    """Everything `build` needs from one thumbnail.
+
+    `focus` of a larger reading of the same photo may replace "sharpness" and "blocks".
+    """
     return {
         "signature": signature(linear_thumb),
-        "sharpness": sharpness(linear_thumb, box),
+        **focus(linear_thumb, box),
         "level": level_of(linear_thumb),
         "clipped": clipped_of(linear_thumb),
     }
@@ -167,6 +201,36 @@ def _score(rows, criteria):
     return scores
 
 
+def _elsewhere(pick, other):
+    """True when `other` is clearly sharper than `pick` in enough blocks of the frame."""
+    a, b = pick.get("blocks"), other.get("blocks")
+    if a is None or b is None or a.shape != b.shape:
+        return False
+    used = np.maximum(a, b)
+    used = used > REGION_SHARE * used.max()
+    won = int((used & (b > TIE_RATIO * a)).sum())
+    return won >= max(2, REGION_LIMIT * int(used.sum()))
+
+
+def _clearly_sharper(a, b):
+    return a["_ratio"] > 0 and a["_ratio"] >= TIE_RATIO * b["_ratio"]
+
+
+def _unsure(run, rows, scores, pick, criteria):
+    """True when nothing real puts `pick` ahead of some other frame, or focus is elsewhere."""
+    extras = _score(rows, {**criteria, "nitidez": False})
+    for i, row in enumerate(rows):
+        if i == pick:
+            continue
+        if scores[i] >= scores[pick] - TIE_EPSILON:
+            return True
+        if _elsewhere(run[pick], run[i]):
+            return True
+        if extras[pick] <= extras[i] + TIE_EPSILON and not _clearly_sharper(rows[pick], row):
+            return True
+    return False
+
+
 def _reason(rows, scores, pick, criteria):
     best = scores[pick]
     tied = [i for i, s in enumerate(scores) if abs(s - best) <= TIE_EPSILON]
@@ -176,8 +240,7 @@ def _reason(rows, scores, pick, criteria):
         return REASON_BEST
     row = rows[pick]
     if criteria.get("nitidez"):
-        top = max(r["_ratio"] for r in rows)
-        if row["_ratio"] >= top - TIE_EPSILON:
+        if all(_clearly_sharper(row, other) for other in rows if other is not row):
             return REASON_SHARPEST
         if criteria.get("exposicao") and row["exposicao"] == "boa":
             return REASON_LIGHT
@@ -211,19 +274,30 @@ def _stack(run, criteria):
     if any(criteria.get(k) for k in ("nitidez", "exposicao", "olhos")):
         scores = _score(rows, criteria)
         best = max(scores)
-        pick = next(i for i, s in enumerate(scores) if s >= best - TIE_EPSILON)  # first wins ties
-        rows[pick]["sugerida"] = True
-        rows[pick]["motivo"] = _reason(rows, scores, pick, criteria)
+        pick = next(i for i, s in enumerate(scores) if s >= best - TIE_EPSILON)
+        if criteria.get("nitidez") and _unsure(run, rows, scores, pick, criteria):
+            for row in rows:  # no suggestion: the reason says so, and is stored with each photo
+                row["motivo"] = REASON_TIE
+        else:
+            rows[pick]["sugerida"] = True
+            rows[pick]["motivo"] = _reason(rows, scores, pick, criteria)
     for row in rows:
         del row["_ratio"]
     return {"group_id": run[0]["group_id"], "members": rows}
+
+
+def sequences(photos):
+    """Ids of the frames of each stack `build` would make: the ones worth reading larger."""
+    return [[p["id"] for p in run] for run in _runs(list(photos))]
 
 
 def build(photos, criteria):
     """Stack ordered readable photos; `photos` must be sorted by camera, then capture time.
 
     Each photo: {id, group_id, camera, capture_epoch | None, signature, sharpness, level,
-    clipped, eyes}. Returns [{group_id, members: [{id, nitidez, exposicao, olhos, sugerida,
-    motivo}]}] with 2 to MAX_STACK members each, in capture order.
+    clipped, eyes, blocks (optional)}. Returns [{group_id, members: [{id, nitidez, exposicao,
+    olhos, sugerida, motivo}]}] with 2 to MAX_STACK members each, in capture order. With
+    "nitidez" on, a stack with no clear winner has no member "sugerida" and every "motivo" is
+    REASON_TIE.
     """
     return [_stack(run, criteria or {}) for run in _runs(list(photos))]

@@ -74,7 +74,7 @@ def test_burst_with_small_shifts_and_noise_stacks():
     assert ids(result) == [["p0", "p1", "p2", "p3"]]
     assert result[0]["group_id"] == "g1"
     members = result[0]["members"]
-    assert sum(m["sugerida"] for m in members) == 1
+    assert not any(m["sugerida"] for m in members)  # equivalent frames
     assert all(0 <= m["nitidez"] <= 100 for m in members)
     assert max(m["nitidez"] for m in members) == 100
     assert all(m["olhos"] == "indisponivel" for m in members)
@@ -230,7 +230,7 @@ def test_criteria_change_the_suggestion_and_all_off_means_no_suggestion():
     (both,) = stacks.build([a, b], ALL)
     assert [m["id"] for m in both["members"] if m["sugerida"]] == ["b"]
     (sharp_only,) = stacks.build([a, b], {"nitidez": True, "exposicao": False, "olhos": False})
-    assert [m["id"] for m in sharp_only["members"] if m["sugerida"]] == ["a"]
+    assert not any(m["sugerida"] for m in sharp_only["members"])  # 4% apart is a tie
     (expo_only,) = stacks.build([a, b], {"nitidez": False, "exposicao": True, "olhos": False})
     picked = [m for m in expo_only["members"] if m["sugerida"]]
     assert [m["id"] for m in picked] == ["b"]
@@ -241,25 +241,25 @@ def test_criteria_change_the_suggestion_and_all_off_means_no_suggestion():
     assert len(off["members"]) == 2  # the stack itself stays
 
 
-def test_tie_goes_to_the_first_in_capture_order():
+def test_equal_notes_give_no_suggestion():
     base = scene(1)
     a, b, c = (photo(n, jitter(base, i), 1000 + i) for i, n in enumerate("abc"))
     for p in (a, b, c):
         p["sharpness"], p["level"], p["clipped"] = 50.0, 0.3, 0.0
     (stack,) = stacks.build([a, b, c], ALL)
-    assert [m["id"] for m in stack["members"] if m["sugerida"]] == ["a"]
-    assert stack["members"][0]["motivo"] == "A primeira da sequência; as notas são iguais."
+    assert not any(m["sugerida"] for m in stack["members"])
+    assert {m["motivo"] for m in stack["members"]} == {stacks.REASON_TIE}
     assert all(m["nitidez"] == 100 for m in stack["members"])
 
 
-def test_partial_tie_at_the_top_picks_the_first_of_them():
+def test_partial_tie_at_the_top_gives_no_suggestion():
     base = scene(1)
     a, b, c = (photo(n, jitter(base, i), 1000 + i) for i, n in enumerate("abc"))
     for p in (a, b, c):
         p["level"], p["clipped"] = 0.3, 0.0
     a["sharpness"], b["sharpness"], c["sharpness"] = 40.0, 80.0, 80.0
     (stack,) = stacks.build([a, b, c], ALL)
-    assert [m["id"] for m in stack["members"] if m["sugerida"]] == ["b"]
+    assert not any(m["sugerida"] for m in stack["members"])
 
 
 def test_zero_sharpness_everywhere_does_not_divide_by_zero():
@@ -279,7 +279,7 @@ def test_eyes_only_count_when_available_and_enabled():
     (with_eyes,) = stacks.build([a, b], on)
     assert [m["id"] for m in with_eyes["members"] if m["sugerida"]] == ["b"]
     (without,) = stacks.build([a, b], ALL)
-    assert [m["id"] for m in without["members"] if m["sugerida"]] == ["a"]
+    assert not any(m["sugerida"] for m in without["members"])
     (eyes_only,) = stacks.build([a, b], {"nitidez": False, "exposicao": False, "olhos": True})
     assert next(m for m in eyes_only["members"] if m["sugerida"])["motivo"] == (
         "Esta tem os olhos abertos."

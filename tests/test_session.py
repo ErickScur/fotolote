@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from fotolote import alerts, presets, session, tone
 
@@ -2652,7 +2652,7 @@ def test_session_lock_is_not_held_by_stack_reads(tmp_path):
 import time
 
 
-def write_burst_jpeg(path, capture, seed, shift=0, camera="NIKON D750"):
+def write_burst_jpeg(path, capture, seed, shift=0, camera="NIKON D750", soft=False):
     rng = np.random.default_rng(seed)
     field = rng.uniform(95, 150, size=(8, 8))
     pixels = np.kron(field, np.ones((12, 16)))
@@ -2665,19 +2665,22 @@ def write_burst_jpeg(path, capture, seed, shift=0, camera="NIKON D750"):
     sub.update(
         {36867: capture, 34855: 400, 33434: 0.01, 33437: 4.0, 37385: 0, 40961: 1, 42033: "BODY-1"}
     )
-    Image.fromarray(pixels.astype(np.uint8), "RGB").save(
-        path, "JPEG", exif=exif, quality=95, subsampling=0
-    )
+    image = Image.fromarray(pixels.astype(np.uint8), "RGB")
+    if soft:  # F49: equivalent frames get no suggestion
+        image = image.filter(ImageFilter.GaussianBlur(1.5))
+    image.save(path, "JPEG", exif=exif, quality=95, subsampling=0)
 
 
 def open_burst_session(tmp_path, name="rajadas"):
     source = tmp_path / name
     source.mkdir()
     for i in range(4):
-        write_burst_jpeg(source / f"R1_{i}.jpg", f"2026:06:15 10:00:0{i}", seed=1, shift=i % 3)
+        path, when = source / f"R1_{i}.jpg", f"2026:06:15 10:00:0{i}"
+        write_burst_jpeg(path, when, seed=1, shift=i % 3, soft=i != 1)
     write_burst_jpeg(source / "R1_X.jpg", "2026:06:15 10:00:05", seed=2)  # other scene, soon after
     for i in range(3):
-        write_burst_jpeg(source / f"R2_{i}.jpg", f"2026:06:15 10:05:0{i}", seed=3, shift=i)
+        path, when = source / f"R2_{i}.jpg", f"2026:06:15 10:05:0{i}"
+        write_burst_jpeg(path, when, seed=3, shift=i, soft=i != 1)
     write_burst_jpeg(source / "SOLO.jpg", "2026:06:15 10:10:00", seed=4)
     rev = session.create_session(
         tmp_path / "estado" / f"{name}.sqlite", source, detector=FakeFaceDetector()
@@ -2739,6 +2742,8 @@ def test_manager_builds_two_bursts_and_leaves_loose_photos_alone(tmp_path, manag
     ]
     assert body["criterios"]["olhos"] is False and body["criterios"]["olhos_disponivel"] is False
     assert all(sum(f["escolhida"] for f in s["fotos"]) == 1 for s in body["pilhas"])
+    picked = [[f["sugerida"] for f in s["fotos"]].index(True) for s in body["pilhas"]]
+    assert picked == [1, 1]  # the only sharp frame of each burst
     assert {f["olhos"] for s in body["pilhas"] for f in s["fotos"]} == {"indisponivel"}
     assert body["texto"] == "Encontrei 2 grupos de fotos parecidas (7 fotos)."
 
