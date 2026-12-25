@@ -72,8 +72,8 @@ Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). Lote a
 | [F45](features/F45.md) | Entrega sem arquivo vazio nem sobra escondida | F43, F44 | Em validação |
 | [F46](features/F46.md) | Bancada que responde na hora | F43 | Em validação |
 | [F47](features/F47.md) | Ensaio de 2 mil fotos sem susto | F43, F46 | Em execução |
-| [F48](features/F48.md) | Entrada que avisa e não perde foto | F43, F44, F46 | Em execução |
-| [F49](features/F49.md) | Parecidas com sugestão confiável | F11, F47, F48 | Em execução |
+| [F48](features/F48.md) | Entrada que avisa e não perde foto | F43, F44, F46 | Em validação |
+| [F49](features/F49.md) | Parecidas com sugestão confiável | F11, F47, F48 | Em validação |
 | [F50](features/F50.md) | Defeitos antigos anotados nas fichas | F45, F47, F48, F49 | Em execução |
 | [F51](features/F51.md) | Escolher fotos só com o teclado | F11, F46, F49 | Proposta |
 | [F52](features/F52.md) | Ajustar com menos gestos | F36, F46 | Proposta |
