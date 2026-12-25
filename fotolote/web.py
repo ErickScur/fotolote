@@ -19,6 +19,7 @@ from contextlib import closing, contextmanager, suppress
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import (
@@ -1295,6 +1296,12 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
     # The overview asks for dozens of thumbnails at once: the default backlog of 5 pending
     # connections would refuse some of them while the others are being answered.
     request_queue_size = 128
+
+    def server_bind(self):
+        # HTTPServer asks the network for this computer's name, which nobody uses and may take
+        # many seconds: the program would seem stuck while opening.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def __init__(
         self,

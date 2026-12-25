@@ -69,7 +69,7 @@ def _check_skills(root: Path):
         if path.is_file() and path.name != ".DS_Store"
     }
     for name in skill_names(root):
-        source = files[f"{name}/SKILL.md"].decode("utf8")
+        source = files[f"{name}/SKILL.md"].decode("utf8").replace("\r\n", "\n")
         if not source.startswith(f"---\nname: {name}\ndescription: ") or "\n---\n" not in source:
             raise ValueError(f"cabeçalho inválido em {name}")
         if len(source.encode("utf8")) > SKILL_BUDGET:

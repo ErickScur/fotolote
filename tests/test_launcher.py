@@ -467,3 +467,14 @@ def test_after_an_edge_handoff_the_program_ends_when_the_page_goes_quiet(tmp_pat
 
 
 # JANELA-ENTREGUE-END
+
+
+def test_server_opens_without_asking_the_network_for_a_name(monkeypatch, tmp_path):
+    """The standard server looks its own name up; a slow lookup would hold the opening."""
+    asked = []
+    monkeypatch.setattr(socket, "getfqdn", lambda *a: asked.append(a) or "x")
+    server = launcher.web.FotoloteHTTPServer(
+        ("127.0.0.1", 0), None, db_path=tmp_path / "a.db", cache_dir=tmp_path, token="t"
+    )
+    server.server_close()
+    assert asked == [] and server.server_port > 0

@@ -503,3 +503,10 @@ def test_outline_finds_routes_and_constants_by_text(tmp_path):
     (tmp_path / "a.py").write_text("LIMITE = 3\nX = {'/api/fila': 1}\n", encoding="utf8")
     assert "1: LIMITE = 3" in outline.show(tmp_path, "a.py", "limite")
     assert "/api/fila" in outline.show(tmp_path, "a.py", "API/fila")
+
+
+def test_a_skill_saved_with_windows_line_endings_is_valid(project):
+    for folder in ("skills", ".agents/skills", ".claude/skills"):
+        path = project / folder / "lote/SKILL.md"
+        path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    validate(project)
