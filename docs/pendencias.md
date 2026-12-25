@@ -78,7 +78,7 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 | Ligar dois fatores, regra para etiquetas `v*` e Releases imutáveis | [F27](features/F27.md) | sem ficha |
 | Autorizar e acompanhar o teste no Banlek Uploader | [F13](features/F13.md), [F45](features/F45.md) | sem ficha |
 | Aceitar ou reabrir as fichas "Em validação" | [F05](features/F05.md), [F26](features/F26.md), [F37](features/F37.md) | sem ficha |
-| **Decide o L15:** dizer onde estão os 130 pares e finais; a releitura já foi autorizada em 25/12/2026 | [F38](features/F38.md), [F40](features/F40.md), [F53](features/F53.md) | [F53](features/F53.md) |
+| **Decide o L15:** achar os 130 pares e finais dos 11 ensaios (leitura já autorizada); a medida com 22 pares não decide | [F38](features/F38.md), [F40](features/F40.md), [F53](features/F53.md) | [F53](features/F53.md) |
 | Dizer a memória do notebook dela e escolher a saída da F47 | [F47](features/F47.md) | [F47](features/F47.md) |
 | Sim para enviar o branch e conferir no Windows | L13 | sem ficha |
 | Palco: tolerar mais estouro ou tratar canal saturado | [F22](features/F22.md) | [F57](features/F57.md) |
