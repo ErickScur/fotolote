@@ -127,6 +127,7 @@
     byId("btn-sel-leave").textContent = allOut ? "Voltar a gravar" : "Não gravar";
     byId("btn-sel-group").disabled = ov.busy || !source || !source.group_id;
     byId("sel-apply-mode").value = sel.mode;
+    byId("btn-even").disabled = ov.busy || longWork.on;  /* IGUALAR */
   }
 
   function ovRepaintSelection() {
@@ -378,6 +379,137 @@
       ovSetBusy(false);
     }
   }
+
+  /* IGUALAR-BEGIN: the marked photos of a burst that flickered go to the same light (F54). She
+     sees what changes first; nothing is written without her yes, and only with that plan. */
+  const EVEN_TITLE = "Igualar luz e cor";
+  const EVEN_TEACH = "Use quando a luz piscou numa rajada, em ginásio ou com LED.";
+  const EVEN_UNKNOWN = "Ainda não dá para saber se Igualar entrou. Confira se o programa "
+    + "continua aberto antes de igualar de novo.";
+  const even = { unsure: null };
+
+  function evenPath(sid, action) {
+    return "/api/sessions/" + encodeURIComponent(sid) + "/" + action;
+  }
+
+  /* An apply that got no answer: the ensaio is read again before anything may be repeated. */
+  async function evenCheck() {
+    const check = even.unsure;
+    if (check.sid !== state.sessionId) {
+      even.unsure = null;
+      return;
+    }
+    try {
+      const view = await requestServer(evenPath(check.sid, "progress"), "GET");
+      if (view && view.estado) {
+        workResume();
+        showBanner("O programa ainda está trabalhando. Espere terminar antes de igualar de novo.");
+        return;
+      }
+      await saveReload(check.sid);
+    } catch (_e) {
+      showBanner(EVEN_UNKNOWN);
+      return;
+    }
+    even.unsure = null;
+    if (check.sid !== state.sessionId) return;
+    /* Known now: the lost request is not one more thing to save. */
+    saveUi.failed = saveUi.failed.filter(function (job) { return job.path !== check.path; });
+    saveRender();
+    const map = photosMap();
+    const moved = check.before.filter(function (photo) {
+      return !map[photo.id] || map[photo.id].recipe_revision_id !== photo.revision;
+    }).length;
+    showBanner(!moved
+      ? "Igualar não entrou: nada mudou. Se quiser, faça de novo."
+      : moved === check.before.length
+        ? "Igualar entrou: as fotos já estão ajustadas. Ctrl+Z desfaz."
+        : "Não dá para saber se Igualar entrou. Confira as fotos antes de igualar de novo.");
+  }
+
+  async function evenApply(sid, body, targets) {
+    if (ov.busy || sid !== state.sessionId) return;
+    const path = evenPath(sid, "selection/apply");
+    const map = photosMap();
+    const before = targets.filter(function (id) { return map[id]; }).map(function (id) {
+      return { id: id, revision: map[id].recipe_revision_id };
+    });
+    ovSetBusy(true);
+    const work = workStart("Igualando as fotos selecionadas");
+    try {
+      const res = await requestServer(path, "POST", body);
+      if (sid !== state.sessionId) return;
+      ovShowResult(ovMovedText(res, res.texto || "Fotos ajustadas."),
+        Boolean(res.parado) || !res.alteradas);
+      if (res.state) ingestSessionState(res.state);
+    } catch (err) {
+      if (sid !== state.sessionId) return;
+      showBanner(err.message);
+      workEnd(work);
+      if (!err.saved && !(err.status >= 400 && err.status < 500)) {
+        even.unsure = { sid: sid, path: path, before: before };
+        await evenCheck();
+      } else {
+        workResume();  /* refused because another is running: its bar comes back */
+      }
+    } finally {
+      workEnd(work);
+      ovSetBusy(false);
+    }
+  }
+
+  async function evenPreview() {
+    if (ov.busy || longWork.on || !state.sessionId || !sel.ids.size) return;
+    const sid = state.sessionId;
+    const picked = Array.from(sel.ids);
+    sumCancel();  /* one question at a time over the marked ones */
+    ovSetBusy(true);
+    let work = null;
+    try {
+      if (even.unsure) {
+        await evenCheck();
+        return;
+      }
+      autosaveFlush();
+      await autosaveIdle();
+      if (sid !== state.sessionId) return;
+      if (picked.some(autosaveHoldMessage)) {
+        showBanner("O último ajuste de uma foto marcada ainda não foi guardado, então nada foi "
+          + "igualado. Mexa de novo em um controle dela para o programa tentar outra vez.");
+        return;
+      }
+      const body = { source_ids: picked, modo: "igualar" };
+      work = workStart("Conferindo o que vai mudar");
+      const reach = await requestServer(evenPath(sid, "selection/preview-apply"), "POST", body);
+      workEnd(work);
+      if (sid !== state.sessionId) return;
+      if (reach.parado || !reach.vao_mudar) {
+        ovShowResult(reach.texto, true);
+        return;
+      }
+      const planned = Object.assign({ plano: reach.plano }, body);
+      ovOpenModal(
+        EVEN_TITLE,
+        [reach.texto, EVEN_TEACH, "Só mudam Exposição e Temperatura. Se não gostar do resultado, "
+          + "use Desfazer (Ctrl+Z) para voltar."].join("\n\n"),
+        "",
+        function () { return evenApply(sid, planned, reach.alvo_ids || []); },
+        "Igualar as fotos"
+      );
+    } catch (err) {
+      if (sid !== state.sessionId) return;
+      showBanner(err.message);
+      if (work !== null) workEnd(work);
+      workResume();
+    } finally {
+      if (work !== null) workEnd(work);
+      ovSetBusy(false);
+      focusAfter(byId("btn-even"));  /* does nothing while the question is open */
+    }
+  }
+
+  byId("btn-even").addEventListener("click", evenPreview);
+  /* IGUALAR-END */
 
   const OV_BUSY_WAIT = "Aguarde o programa terminar a outra ação e use o X de novo.";
 

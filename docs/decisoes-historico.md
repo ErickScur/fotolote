@@ -189,3 +189,11 @@ Decisões tomadas durante a execução autônoma, para a pessoa responsável rev
 | D52 | Aprovada com o lote | X tira e avança; dois X seguidos tiram duas fotos, e Ctrl+Z volta à foto. Um estado "ainda não decidi" pediria migração e outra tela, sem mudar o que é gravado (I5) | Se ela tirar foto sem querer |
 | D53 | Aprovada com o lote | Somar inclui "Só esta foto", sem mudar a marca: quase toda foto ajustada à mão tem essa marca, e deixá-las de fora pularia justo as que ela mexeu. Somar mantém o ajuste próprio | Se ela estranhar |
 | D54 | Aprovada com o lote | Limites da F53 escritos antes da medida e arbitrários. O "remendo" entrou na execução, ainda sem dado real, porque R não enxergava retoque pequeno | Depois da medida real |
+
+### Execução do L15 · 25/12/2026
+
+| ID | Estado | Decisão e motivo | Quando rever |
+|---|---|---|---|
+| D55 | Aprovada com o lote | Os 130 pares estão só no computador Windows. Sem a medida, mudar o automático seria palpite: em sintéticas, levar a correção mediana às outras fotos ajudou só com hábito único. O lote saiu com ações pedidas por ela | Depois da medida da F53 |
+| D56 | Aprovada com o lote | Pôr os três controles no aprendizado pede formato novo e descarta o perfil dela. Junta com a F57, em um treino só | No próximo treino |
+| D57 | Aprovada com o lote | Realces negativo no motor clareia os claros: os dois modelos faziam o contrário das finais dela e apagavam a proteção de estouro | Ao calibrar com fotos dela |

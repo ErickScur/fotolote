@@ -63,7 +63,7 @@ O responsável confirmou que o MVP está aprovado e em uso pela fotógrafa. O re
 
 ## Roadmap de 24/12/2026
 
-Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13](agentic/lotes/L13.md) fechou em 25/12/2026: F43 a F46, F48 a F50 e F75 em validação; a F47 segue em execução, à espera da decisão sobre memória. O [L14](agentic/lotes/L14.md) fechou no mesmo dia: F51 e F52 em validação; a F53 segue em execução, com a leitura dos pares autorizada, à espera de rodar no computador Windows, onde eles estão. As demais seguem a [ordem do roadmap](roadmap.md).
+Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13](agentic/lotes/L13.md) fechou em 25/12/2026: F43 a F46, F48 a F50 e F75 em validação; a F47 segue em execução, à espera da decisão sobre memória. O [L14](agentic/lotes/L14.md) fechou no mesmo dia: F51 e F52 em validação; a F53 segue em execução, com a leitura dos pares autorizada, à espera de rodar no computador Windows, onde eles estão. O [L15](agentic/lotes/L15.md) fechou em 25/12/2026 só com ações pedidas por ela: F54, F56 e F76 em validação; F55 e F57 esperam a medida da F53. As demais seguem a [ordem do roadmap](roadmap.md).
 
 | ID | Entrega | Depende de | Estado |
 |---|---|---|---|
@@ -78,9 +78,9 @@ Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13
 | [F51](features/F51.md) | Escolher fotos só com o teclado | F11, F46, F49 | Em validação |
 | [F52](features/F52.md) | Ajustar com menos gestos | F36, F46 | Em validação |
 | [F53](features/F53.md) | Medir onde o automático erra | F39, F40, F43 | Em execução |
-| [F54](features/F54.md) | Igualar a sequência foto a foto | F31, F53 | Proposta |
+| [F54](features/F54.md) | Igualar a sequência foto a foto | F31 | Em validação |
 | [F55](features/F55.md) | Acertar poucas fotos e o resto acompanhar | F09, F53 | Proposta |
-| [F56](features/F56.md) | Contraste, matiz e vibração | F10, F53 | Proposta |
+| [F56](features/F56.md) | Contraste, matiz e vibração | F10 | Em validação |
 | [F57](features/F57.md) | Estouro, pretos e sombras no automático | F22, F53 | Proposta |
 | [F58](features/F58.md) | Luz certa pelo rosto | F22, F53 | Proposta |
 | [F59](features/F59.md) | Conferir rostos sem dar zoom | F49, F58 | Proposta |
@@ -100,5 +100,6 @@ Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13
 | [F73](features/F73.md) | Outras câmeras | F48, F72 | Proposta |
 | [F74](features/F74.md) | Outras plataformas e fluxos | F13, F72 | Proposta |
 | [F75](features/F75.md) | Tela em partes para trabalho em paralelo | — | Em validação |
+| [F76](features/F76.md) | Modelos dela | F10, F09 | Em validação |
 
 **Marcos anteriores (histórico; a ordem atual está no [roadmap](roadmap.md))** — F02 decide o motor base. **MVP rápido no Windows 11**: `F05 → F06 → F08` (UI simples em 4 passos, exportação Pen Drive/Banlek e ícone por duplo clique, sem esperar F07). **Onda 2**: `F10`, `F13`, `F12` e `F20`. **Sob demanda**: `F07`, `F11`, `F14`, `F16`. **Congeladas (`Hipótese`)**: `F15`, `F17`, `F18`, `F19`. A aprovação de cada marco depende da [avaliação](qa/protocolo.md). [L03](agentic/lotes/L03.md) entregou F05 e F06, ambas em validação. [L04](agentic/lotes/L04.md) entregou em 20/12/2026 F08, F10, F13, F12, F20, F07, F21 e F11, todas em validação, sem ficha pulada. O aceite humano é feito ao final com fotos reais e pode reabrir qualquer ficha. [L05](agentic/lotes/L05.md) respondeu em 20/12/2026 a dois testes reais com F22 a F26, todas em validação, e preparou a F27.

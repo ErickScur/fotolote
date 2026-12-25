@@ -18,6 +18,9 @@
     "ctrl-whites": "whites",
     "ctrl-blacks": "blacks",
     "ctrl-temperature": "temperature",
+    "ctrl-contrast": "contrast",
+    "ctrl-tint": "tint",
+    "ctrl-vibrance": "vibrance",
   };
   const AUTOSAVE_ALL = "zerar";
   const AUTOSAVE_SEVERAL = "varios";
@@ -25,6 +28,7 @@
   const auto = {
     tail: Promise.resolve(), pending: 0, touched: null, epoch: 0, phase: "idle",
     failed: new Map(), why: "", waiting: [], flying: null, banner: "", dropped: 0,
+    kept: 0,  /* automatic saves the program took */
     refused: new Set(),  /* refused for the photo itself: trying again changes nothing */
   };
   let draftLoading = 0;
@@ -161,6 +165,7 @@
 
   /* She is moving a control of this photo and has not let go of it yet. */
   function autosaveTouch(key) {
+    whiteDrop();  /* CONTA-GOTAS */
     const photo = currentPhoto();
     if (!photo || !photo.readable) return;
     if (!auto.touched || auto.touched.photoId !== photo.id) {
@@ -291,6 +296,7 @@
         },
         { keepalive: true }
       );
+      auto.kept += 1;
       if (epoch !== auto.epoch || sid !== state.sessionId) return false;
       detailSettle(photoId);  /* DETALHE: what is stored is what counts now */
       autosaveAdopt(photoId, res);

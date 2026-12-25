@@ -381,6 +381,7 @@ class RelinkManager:
 SCHEMA_NAME = "fotolote-arquivo"
 SCHEMA_VERSION = 2
 DETAIL_SCHEMA_VERSION = 3  # DETALHE: only when some photo has manual detail
+COLOR_SCHEMA_VERSION = 4  # F56: only when some photo has Contraste, Matiz or Vibração
 MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
 MAX_PHOTOS = 200_000
 MAX_GROUPS = 100_000
@@ -416,6 +417,9 @@ CONTROL_KEYS = {
     "denoise",
     "sharpen",
     "detail",
+    "contrast",
+    "tint",
+    "vibrance",
 }
 HEX64 = frozenset("0123456789abcdef")
 
@@ -597,9 +601,7 @@ def _build(rev):
     document = {
         "escopo": scope,
         "esquema": SCHEMA_NAME,
-        "versao": DETAIL_SCHEMA_VERSION
-        if any("detail" in photo["controles"] for photo in photos)
-        else SCHEMA_VERSION,
+        "versao": _document_version(photos),
         "criado_em": datetime.now().astimezone().isoformat(timespec="seconds"),
         "motor": {
             "nome": "fotolote-export",
@@ -614,6 +616,16 @@ def _build(rev):
         ],
     }
     return document, changes
+
+
+def _document_version(photos):
+    """The oldest version that can hold what these photos have."""
+    from . import tone
+
+    keys = {key for photo in photos for key in photo["controles"]}
+    if keys & set(tone.OPTIONAL):
+        return COLOR_SCHEMA_VERSION
+    return DETAIL_SCHEMA_VERSION if "detail" in keys else SCHEMA_VERSION
 
 
 def export_archive(rev, folder):
@@ -676,6 +688,7 @@ def _strict_controls(raw):
         "whites": (-1.0, 1.0),
         "blacks": (-1.0, 1.0),
         "temperature": (-1.0, 1.0),
+        **dict.fromkeys(tone.OPTIONAL, (-1.0, 1.0)),
         "denoise": (0.0, tone.DENOISE_MAX),
         "sharpen": (0.0, 1.0),
     }
@@ -703,6 +716,10 @@ def _strict_controls(raw):
 
 
 def _versioned_controls(raw, version):
+    from . import tone
+
+    if version < COLOR_SCHEMA_VERSION and type(raw) is dict and set(raw) & set(tone.OPTIONAL):
+        raise ValueError(NOT_AN_ARCHIVE_TEXT)  # F56: older versions never carried them
     if version < DETAIL_SCHEMA_VERSION and type(raw) is dict and "detail" in raw:
         raise ValueError(NOT_AN_ARCHIVE_TEXT)  # DETALHE: older versions never carried it
     return _strict_controls(raw)
@@ -743,7 +760,7 @@ def validate_document(document):
     version = document.get("versao")
     if type(version) is not int:
         raise ValueError(NOT_AN_ARCHIVE_TEXT)
-    if version not in (1, SCHEMA_VERSION, DETAIL_SCHEMA_VERSION):
+    if version not in (1, SCHEMA_VERSION, DETAIL_SCHEMA_VERSION, COLOR_SCHEMA_VERSION):
         raise ValueError(OTHER_VERSION_TEXT)
     motor = document.get("motor")
     if type(motor) is not dict:

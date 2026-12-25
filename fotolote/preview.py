@@ -577,6 +577,28 @@ class ProxyCache:
 
     # E1-IMAGEM-END
 
+    # CONTA-GOTAS-BEGIN: colour of one point, before any adjustment
+    def point_colour(self, source_dir, rel_path, kind, expected_sha256, geo, x, y):
+        """Median linear RGB around (x, y), 0..1 on the photo already cropped and turned."""
+        validate_outside_source(self.cache_dir, source_dir)
+        rel = Path(rel_path)
+        if rel.is_absolute() or ".." in rel.parts:
+            raise ValueError("Caminho relativo inválido")
+        src_file = Path(source_dir) / rel
+        self._check_source(src_file, expected_sha256)
+        linear = self._linear_base(src_file, kind, expected_sha256, None)
+        linear = geometry.apply(linear, geo)
+        height, width = linear.shape[:2]
+        half = tone.WHITE_POINT_SIDE // 2
+        column = min(int(x * width), width - 1)
+        row = min(int(y * height), height - 1)
+        patch = linear[
+            max(row - half, 0) : row + half + 1, max(column - half, 0) : column + half + 1
+        ]
+        return np.median(patch.reshape(-1, 3), axis=0)
+
+    # CONTA-GOTAS-END
+
     # DETALHE-BEGIN: the 100% view, at the size and with the calculation of the recording
 
     def native_crop(

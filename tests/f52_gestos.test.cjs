@@ -148,10 +148,10 @@ test("Realces: more on the screen is the same as the control, and steps are 5 an
     assert.deepEqual(applies(srv)[0].body.controls, { highlights: -0.25, shadows: -0.2 });
   });
 
-test("the control before the first is Temperatura, and the difference stops at the range",
+test("before the first the controls go round, and the difference stops at the range",
   async () => {
     const { h } = await grid(["p2", "p3"]);
-    await tap(h, ",");
+    for (let i = 0; i < 3; i++) await tap(h, ",");  /* Vibração, Matiz, Temperatura */
     for (let i = 0; i < 7; i++) await tap(h, "=", { shiftKey: true });
     assert.equal(h.el("sum-text").textContent, "Somar às 2 marcadas: Temperatura +100");
     assert.equal(h.el("lbl-temperature").classList.contains("ctrl-active"), true);
@@ -357,7 +357,8 @@ test("V repeats the light and the B&W of the photo before, never its crop", asyn
   assert.equal(saves(srv).length, 1);
   assert.equal(saves(srv)[0].route, "photos/p6/autosave");
   assert.deepEqual(saves(srv)[0].body.controls, { exposure_ev: 0.7, highlights: -0.2,
-    shadows: 0.1, whites: 0.05, blacks: -0.05, temperature: 0.3, bw: true });
+    shadows: 0.1, whites: 0.05, blacks: -0.05, temperature: 0.3, bw: true,
+    contrast: 0, tint: 0, vibrance: 0 });
   assert.equal(h.el("ctrl-highlights").value, "20");
 });
 

@@ -508,6 +508,11 @@
   background: linear-gradient(90deg, #4389d4 0%, #b9c5c8 50%, #e7c52a 100%);
   border-radius: var(--radius);
 }
+/* Matiz: green on the left, magenta on the right */
+.slider-field input.temperature-track.tint-track {
+  accent-color: #8a8f8c;
+  background: linear-gradient(90deg, #4aa564 0%, #c3c6c4 50%, #c65aa8 100%);
+}
 /* COR-DE-FOTO-END */
 
 .temperature-scale {
@@ -871,6 +876,49 @@
 }
 /* F37-END */
 
+
+/* PAINEL-BAIXO-BEGIN: on a 768 px window Calor shows without scrolling the panel. Only air
+   and the keys hint go (each name says the keys in its title); letters and targets stay. */
+@media (max-height: 800px) {
+  .bench #sec-light .section-body {
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+
+  .bench #sec-color .section-body {
+    gap: 4px;
+    padding-top: 0;
+  }
+
+  #sec-light .keys-hint {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  #sec-color .slider-field:has(.temperature-track) {
+    padding-top: 0;
+  }
+
+  #sec-color .temperature-scale {
+    line-height: 1.1;
+  }
+}
+/* PAINEL-BAIXO-END */
+
+/* CONTA-GOTAS-BEGIN: while the next click picks a white point */
+.bench .viewer-column .pan-viewport.picking-white {
+  cursor: crosshair;
+}
+
+#btn-white-point[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+/* CONTA-GOTAS-END */
 
 /* AJUSTE-TECLA-BEGIN: the control the keys move, and the bar of what is added to the marked */
 .bench label.ctrl-active {

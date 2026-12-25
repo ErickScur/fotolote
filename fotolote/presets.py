@@ -21,6 +21,9 @@ CONTROLS = (
     "whites",
     "blacks",
     "temperature",
+    "contrast",
+    "tint",
+    "vibrance",
     "bw",
     "denoise",
     "sharpen",
@@ -35,6 +38,9 @@ LABELS = {
     "whites": "Brancos",
     "blacks": "Pretos",
     "temperature": "Temperatura",
+    "contrast": "Contraste",
+    "tint": "Matiz",
+    "vibrance": "Vibração",
     "bw": "Preto e Branco",
     "denoise": "Redução de ruído",
     "sharpen": "Nitidez",
@@ -45,6 +51,7 @@ LABELS = {
 # DETALHE: model control -> family of the recipe's `detail` block (manter, definir, adaptar)
 DETAIL = {f"detail_{family}": family for family in tone.DETAIL_DEFAULTS}
 DETAIL_VERSION = 2  # of a model file that mentions any of them; the others stay VERSION
+COLOR_VERSION = 3  # F56: of a model file that mentions Contraste, Matiz or Vibração
 # Allowed value range of "definir" per control, the same ones tone.normalize_controls clamps to.
 SET_RANGE = {
     "exposure_ev": (-tone.MANUAL_EV_LIMIT, tone.MANUAL_EV_LIMIT),
@@ -53,6 +60,7 @@ SET_RANGE = {
     "whites": (-1.0, 1.0),
     "blacks": (-1.0, 1.0),
     "temperature": (-1.0, 1.0),
+    **dict.fromkeys(tone.OPTIONAL, (-1.0, 1.0)),
     "denoise": (0.0, tone.DENOISE_MAX),
     "sharpen": (0.0, 1.0),
 }
@@ -63,6 +71,8 @@ ADD_RANGE = {
     "sharpen": (-1.0, 1.0),
 }
 ADAPTIVE = ("denoise", "sharpen")
+# half a step of the screen's control: a smaller difference is only its rounding
+HALF_STEP = {"exposure_ev": 0.025}  # the others: 0.005
 MODEL_KEYS = {"id", "nome", "cena", "favorito", "de_fabrica", "revisao", "controles", "sugestao"}
 IMPORT_KEYS = {"nome", "cena", "controles", "sugestao"}
 SUGGESTION_KEYS = {"camera", "iso_min", "iso_max"}
@@ -243,7 +253,7 @@ def check_intensity(intensity):
 def resolve(base_controls, model, intensity, iso):
     """Controls of one photo after the model; always computed from the given base."""
     strength = check_intensity(intensity)
-    base = tone.normalize_controls(base_controls)
+    base = {**dict.fromkeys(tone.OPTIONAL, 0.0), **tone.normalize_controls(base_controls)}
     spec = model.get("controles", {})
     out = dict(base)
     # Exposure first: the adaptive noise controls depend on the final gain.
@@ -293,10 +303,60 @@ def from_controls(nome, cena, controles):
         elif name == "bw":
             if values["bw"]:
                 spec["bw"] = {"op": "definir", "valor": True}
-        elif name in present:
+        elif name in present and name in values:  # F56: a neutral optional one is absent
             spec[name] = {"op": "definir", "valor": values[name]}
         elif name in ADAPTIVE:
             spec[name] = {"op": "adaptar", "valor": 0.0}
+    return validate({"nome": nome, "cena": cena, "controles": spec})
+
+
+def from_changes(nome, cena, automatic, current, iso=None):
+    """F76: a model with only what differs from the photo's automatic edit. Exposure is kept as
+    the difference, so that it adds to the automatic of each photo; crop and turn never.
+    Noise and sharpening the program redid from `iso` and the exposure are not hers: with an
+    exposure difference they stay adapting to each photo."""
+    if type(current) is not dict:
+        raise PresetError("Os ajustes do modelo são inválidos.")
+    present = {k: v for k, v in current.items() if k in CONTROLS or k == "detail"}
+    try:
+        values = tone.normalize_controls(present)
+    except ValueError:
+        raise PresetError("Algum ajuste atual tem um valor inválido.") from None
+    before = tone.normalize_controls(automatic)
+
+    def same(name, one, other):
+        return abs(one - other) <= HALF_STEP.get(name, 0.005) + 1e-9
+
+    redone = {}
+    if iso is not None and iso > 0:
+        ev = values["exposure_ev"] if "exposure_ev" in present else before["exposure_ev"]
+        redone = dict(zip(ADAPTIVE, tone.noise(iso, ev), strict=True))
+    spec = {}
+    for name in CONTROLS:
+        if name in DETAIL:
+            family = DETAIL[name]
+            manual = (values.get("detail") or {}).get(family)
+            if manual is not None and manual != (before.get("detail") or {}).get(family):
+                spec[name] = {"op": "definir", "valor": manual}
+        elif name not in present:
+            continue
+        elif name == "bw":
+            if values["bw"] and not before["bw"]:
+                spec[name] = {"op": "definir", "valor": True}
+        elif not same(name, values.get(name, 0.0), before.get(name, 0.0)):
+            if name in redone and same(name, values[name], redone[name]):
+                continue
+            if name == "exposure_ev":
+                delta = round(values[name] - before[name], 4)
+                low, high = ADD_RANGE[name]
+                spec[name] = {"op": "somar", "valor": min(high, max(low, delta))}
+            else:
+                spec[name] = {"op": "definir", "valor": values.get(name, 0.0)}
+    if not spec:
+        raise PresetError("Você ainda não mudou nada nesta foto. Ajuste algo antes de salvar.")
+    if "exposure_ev" in spec:
+        for name in ADAPTIVE:
+            spec.setdefault(name, {"op": "adaptar", "valor": 0.0})
     return validate({"nome": nome, "cena": cena, "controles": spec})
 
 
@@ -384,7 +444,7 @@ def export_document(model):
     clean = validate(model)
     return {
         "esquema": SCHEMA,
-        "versao": DETAIL_VERSION if set(clean["controles"]) & set(DETAIL) else VERSION,
+        "versao": _document_version(clean["controles"]),
         "modelo": {key: clean[key] for key in ("nome", "cena", "controles", "sugestao")},
     }
 
@@ -401,6 +461,12 @@ def _strings(value):
             yield from _strings(inner)
 
 
+def _document_version(controls):
+    if set(controls) & set(tone.OPTIONAL):
+        return COLOR_VERSION
+    return DETAIL_VERSION if set(controls) & set(DETAIL) else VERSION
+
+
 def import_document(doc):
     """Validate a model file coming from outside; returns a model without id or flags."""
     try:
@@ -413,13 +479,16 @@ def import_document(doc):
         version = doc["versao"]
         if type(version) is not int:
             raise PresetError(UNREADABLE)
-        if version not in (VERSION, DETAIL_VERSION):
+        if version not in (VERSION, DETAIL_VERSION, COLOR_VERSION):
             raise PresetError(OTHER_VERSION)
         raw = doc["modelo"]
         if type(raw) is not dict or set(raw) - IMPORT_KEYS:
             raise PresetError(UNREADABLE)
         controls = raw.get("controles")
         if version == VERSION and type(controls) is dict and set(controls) & set(DETAIL):
+            raise PresetError(UNREADABLE)
+        older = version < COLOR_VERSION and type(controls) is dict
+        if older and set(controls) & set(tone.OPTIONAL):
             raise PresetError(UNREADABLE)
         for text in _strings(raw):
             if "/" in text or "\\" in text or "://" in text:
@@ -433,7 +502,7 @@ def import_document(doc):
         raise PresetError(UNREADABLE) from None
 
 
-def _factory(ident, nome, cena, controles, sugestao):
+def _factory(ident, nome, cena, controles, sugestao, revisao=1):
     model = validate(
         {
             "id": ident,
@@ -442,6 +511,7 @@ def _factory(ident, nome, cena, controles, sugestao):
             "controles": controles,
             "sugestao": sugestao,
             "de_fabrica": True,
+            "revisao": revisao,
         }
     )
     return model
@@ -457,10 +527,10 @@ BUILTIN = (
         {
             "exposure_ev": {"op": "somar", "valor": 0.3},
             "shadows": {"op": "definir", "valor": 0.25},
-            "highlights": {"op": "definir", "valor": -0.3},
             "denoise": {"op": "adaptar", "valor": 0.0},
         },
         {"camera": None, "iso_min": 1600, "iso_max": None},
+        revisao=2,  # F76: stopped touching the highlights
     ),
     _factory(
         "quadra",
@@ -480,8 +550,8 @@ BUILTIN = (
         {
             "exposure_ev": {"op": "somar", "valor": 0.4},
             "shadows": {"op": "definir", "valor": 0.5},
-            "highlights": {"op": "definir", "valor": -0.5},
         },
         None,
+        revisao=2,
     ),
 )

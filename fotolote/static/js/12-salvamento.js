@@ -7,7 +7,7 @@
     + "regroup/apply|"  /* F31 */
     + "stacks/[^/]+/(?:choose|keep-all)|"
     + "learning/offer/apply|"  /* F09 */
-    + "presets(?:/(?:import|retirar)|/[^/]+/(?:duplicate|favorite|remove|apply|photo))?)$");
+    + "presets(?:/(?:import|retirar)|/[^/]+/(?:duplicate|favorite|remove|apply|photo|update))?)$");
   const LOST_TEXT = "Não foi possível falar com o programa. Confira se ele continua aberto.";
   const saveUi = {
     sid: null, pending: 0, waiters: [], failed: [], at: null, known: false, done: 0,

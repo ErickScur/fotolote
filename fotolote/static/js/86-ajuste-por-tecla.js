@@ -9,7 +9,10 @@
     { key: "shadows", id: "shadows", name: "Sombras", small: 5, big: 20, max: 100 },
     { key: "whites", id: "whites", name: "Brancos", small: 5, big: 20, max: 100 },
     { key: "blacks", id: "blacks", name: "Pretos", small: 5, big: 20, max: 100 },
+    { key: "contrast", id: "contrast", name: "Contraste", small: 5, big: 20, max: 100 },
     { key: "temperature", id: "temperature", name: "Temperatura", small: 5, big: 20, max: 100 },
+    { key: "tint", id: "tint", name: "Matiz", small: 5, big: 20, max: 100 },
+    { key: "vibrance", id: "vibrance", name: "Vibração", small: 5, big: 20, max: 100 },
   ];
   const NUDGE_STEPS = { "-": -1, _: -1, "=": 1, "+": 1 };
   const NUDGE_QUIET_MS = 300;
@@ -51,15 +54,21 @@
     });
   }
 
+  /* The control the keys move stays in sight, name and slider, however the panel was scrolled. */
+  function nudgeShow() {
+    if (ovGridActive()) return;
+    ["lbl-", "ctrl-"].forEach(function (lead) {
+      const el = byId(lead + NUDGE[nudge.at].id);
+      if (typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "nearest" });
+    });
+  }
+
   function nudgePick(way) {
     nudge.at = (nudge.at + way + NUDGE.length) % NUDGE.length;
     nudgeMark();
-    const section = byId(NUDGE[nudge.at].id === "temperature" ? "sec-color" : "sec-light");
-    section.open = true;
-    const input = byId("ctrl-" + NUDGE[nudge.at].id);
-    if (typeof input.scrollIntoView === "function" && !ovGridActive()) {
-      input.scrollIntoView({ block: "nearest" });
-    }
+    const colour = ["temperature", "tint", "vibrance"].indexOf(NUDGE[nudge.at].id) >= 0;
+    byId(colour ? "sec-color" : "sec-light").open = true;
+    nudgeShow();
     if (sel.ids.size > 1 && sumReady()) {
       sumStart();
       sumRender();
@@ -94,6 +103,7 @@
   }
 
   function nudgeBy(way, big) {
+    nudgeShow();
     if (sel.ids.size > 1) {
       sumAdd(way, big);
     } else if (!ovGridActive()) {
@@ -513,6 +523,8 @@
       return true;
     }
     if (!sum.on || (ev.key !== "Enter" && ev.key !== "Escape")) return false;
+    /* IGUALAR: its Enter opens its own question, which drops the sum. */
+    if (ev.key === "Enter" && ev.target === byId("btn-even")) return false;
     if (ev.ctrlKey || ev.metaKey || ev.altKey || !nudgeAllowed() || isTextEntry(ev.target)) {
       return false;
     }

@@ -62,7 +62,10 @@ Uma linha por decisão. Motivo, evidência e condição de revisão estão no [h
 | D51 | Parecidas são preparadas com uma leitura por vez | Tomada na execução |
 | D52 | X tira e avança; sem X, a foto vai; não existe "ainda não decidi" | Aprovada com o lote |
 | D53 | Somar inclui "Só esta foto"; copiar e adaptar preservam | Aprovada com o lote |
-| D54 | O L15 é decidido pelas regras da [F53](features/F53.md), escritas antes de medir | Aprovada com o lote |
+| D54 | O L15 é decidido pelas regras da [F53](features/F53.md), escritas antes de medir | Aprovada com o lote; a D55 limita ao automático |
+| D55 | O L15 abre sem a medida e só com ações pedidas por ela; o automático (F55 e F57) segue esperando a F53 | Aprovada com o lote |
+| D56 | Contraste, Matiz e Vibração são manuais e ficam fora do aprendizado até o próximo treino | Aprovada com o lote |
+| D57 | Palco e Festa em contraluz não mexem em Realces | Aprovada com o lote |
 
 ## Perguntas abertas
 

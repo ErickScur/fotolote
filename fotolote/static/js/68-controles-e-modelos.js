@@ -15,6 +15,9 @@
     ["ctrl-whites", "out-whites", false],
     ["ctrl-blacks", "out-blacks", false],
     ["ctrl-temperature", "out-temperature", false],
+    ["ctrl-contrast", "out-contrast", false],
+    ["ctrl-tint", "out-tint", false],
+    ["ctrl-vibrance", "out-vibrance", false],
   ].forEach(function (row) {
     const input = byId(row[0]);
     const out = byId(row[1]);
@@ -46,6 +49,7 @@
     /* Double click on the name brings only this control back to zero. */
     byId(row[0].replace("ctrl-", "lbl-")).addEventListener("dblclick", function (ev) {
       ev.preventDefault();
+      if (input.disabled) return;
       input.value = "0";
       changed();
       draftRelease();
@@ -58,6 +62,7 @@
     const btn = byId("btn-bw-toggle");
     btn.setAttribute("aria-pressed", state.bw ? "true" : "false");
     btn.textContent = state.bw ? "Preto e Branco: Ligado" : "Preto e Branco: Desligado";
+    vibranceSync();
     scheduleDraftPreview();
     draftRelease();
     autosaveCommit("bw");
@@ -71,6 +76,9 @@
       whites: 0,
       blacks: 0,
       temperature: 0,
+      contrast: 0,
+      tint: 0,
+      vibrance: 0,
       bw: false,
     });
     scheduleDraftPreview();
@@ -78,7 +86,164 @@
     autosaveCommit(AUTOSAVE_ALL);
   });
 
+  /* CONTA-GOTAS-BEGIN: the next click on the photo proposes Temperatura and Matiz. The server
+     only reads; what it answers goes the ordinary way of an adjustment, one Undo step. The
+     listeners come before the ones of the zoom: a click taken here does not zoom, a drag still
+     moves the photo. */
+  const WHITE_ASK = "Clique em algo branco na foto. Esc cancela.";
+  const WHITE_ADJUSTED = "Com corte ou giro, clique na foto com os ajustes. Esc cancela.";
+  const WHITE_LIMITED = "Esse branco pede mais do que os controles alcançam: Temperatura e "
+    + "Matiz ficaram no limite.";
+  const white = { on: false, busy: false, seq: 0, photoId: null, said: "" };
+
+  function whiteSay(words) {
+    white.said = words;
+    showBanner(words, "white");
+  }
+
+  function whiteShow() {
+    byId("btn-white-point").setAttribute("aria-pressed", white.on || white.busy ? "true" : "false");
+    document.querySelectorAll(".pan-viewport").forEach(function (vp) {
+      vp.classList.toggle("picking-white", white.on);
+    });
+  }
+
+  /* Gives up: the click not made yet, or the answer not come yet. */
+  function whiteCancel() {
+    if (!white.on && !white.busy) return;
+    white.on = false;
+    white.busy = false;
+    white.seq += 1;
+    if (byId("status-banner").textContent === white.said) showBanner("");
+    whiteShow();
+  }
+
+  function whiteToggle() {
+    if (white.on || white.busy) {
+      whiteCancel();
+      return;
+    }
+    const photo = currentPhoto();
+    if (!photo || !photo.readable || !nudgeAllowed() || ovGridActive()) return;
+    if (sum.on) {
+      showBanner("Aplique ou cancele a soma antes de acertar pelo branco.");
+      return;
+    }
+    white.on = true;
+    white.photoId = photo.id;
+    whiteShow();
+    whiteSay(WHITE_ASK);
+  }
+
+  /* A click on one side: where it fell on the photo as it shows, whatever the zoom. */
+  function whiteClick(pane, clientX, clientY) {
+    const photo = currentPhoto();
+    if (!photo || photo.id !== white.photoId || state.currentStep !== 2) {
+      whiteCancel();
+      return;
+    }
+    if (pane === "before" && photo.geometria) {
+      whiteSay(WHITE_ADJUSTED);
+      return;
+    }
+    const rect = viewerImageRect(pane);
+    if (!rect || slotPhoto[pane] !== photo.id) return;  /* her photo is not there yet */
+    const box = viewerPort(pane).getBoundingClientRect();
+    const x = (clientX - box.left - rect.left) / rect.width;
+    const y = (clientY - box.top - rect.top) / rect.height;
+    if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return;
+    whiteAsk(photo.id, x, y);
+  }
+
+  async function whiteAsk(photoId, x, y) {
+    const sid = state.sessionId;
+    const seq = ++white.seq;
+    white.on = false;
+    white.busy = true;
+    whiteShow();
+    if (byId("status-banner").textContent === white.said) showBanner("");
+    const writes = whiteWrites();
+    let revision = null;  /* of the photo as the server is asked about it */
+    const late = function () {
+      const photo = photosMap()[photoId];
+      return seq !== white.seq || sid !== state.sessionId || photoId !== state.selectedPhotoId
+        || crop.open || whiteWrites() !== writes || (saveUi.pending > 0 && !auto.flying)
+        || !photo || (revision !== null && photo.recipe_revision_id !== revision);
+    };
+    try {
+      /* The server reads the photo as it is saved. */
+      autosaveFlush();
+      await autosaveIdle();
+      if (late()) return;
+      const hold = autosaveHoldMessage(photoId);
+      if (hold) {
+        showBanner(hold);
+        return;
+      }
+      revision = photosMap()[photoId].recipe_revision_id;
+      const res = await requestServer(
+        "/api/sessions/" + encodeURIComponent(sid)
+        + "/photos/" + encodeURIComponent(photoId) + "/white-point",
+        "POST",
+        { x: x, y: y }
+      );
+      if (late()) return;
+      white.busy = false;  /* what follows is its own adjustment */
+      populateSliders(Object.assign(readSliders(), {
+        temperature: res.temperature, tint: res.tint,
+      }));
+      scheduleDraftPreview();
+      draftRelease();
+      autosaveEnqueue(photoId, autosaveMerge(
+        autosaveTakeFailed(photoId), autosaveScreen(["temperature", "tint"])
+      ), "conta-gotas");
+      if (res.limitado) showBanner(WHITE_LIMITED);
+    } catch (err) {
+      if (!late()) showBanner(err.message);
+    } finally {
+      if (seq === white.seq) {
+        white.busy = false;
+        whiteShow();
+      }
+    }
+  }
+
+  /* She adjusted the photo while it was asking: what she did wins. */
+  function whiteDrop() {
+    if (white.busy) whiteCancel();
+  }
+
+  /* Saves of the program other than the automatic ones: Undo, a model, turn or crop. */
+  function whiteWrites() {
+    return saveUi.done - auto.kept;
+  }
+
+  /* Esc gives up. True when dealt with here. */
+  function whiteKey(ev) {
+    if (ev.key !== "Escape" || (!white.on && !white.busy)) return false;
+    ev.preventDefault();
+    whiteCancel();
+    return true;
+  }
+
+  byId("btn-white-point").addEventListener("click", whiteToggle);
+  ["btn-crop-open", "btn-crop-open-bar", "btn-detail-view", "btn-bench-grid"].forEach(
+    function (id) { byId(id).addEventListener("click", whiteCancel); }
+  );
+  document.querySelectorAll(".pan-viewport").forEach(function (vp) {
+    const pane = vp.getAttribute("data-pane");
+    if (pane === "review") return;
+    vp.addEventListener("pointerup", function (ev) {
+      const d = viewer.drag;
+      if (!white.on || !d || d.moved || d.pane !== pane) return;
+      d.moved = true;  /* taken: the zoom does not see a click */
+      whiteClick(pane, ev.clientX, ev.clientY);
+    }, true);
+  });
+  /* CONTA-GOTAS-END */
+
   byId("btn-apply-single").addEventListener("click", async function () {
+    whiteDrop();  /* CONTA-GOTAS: it may write nothing, and still is a newer wish */
     /* The photo she clicked on, whatever she opens while its saves finish. */
     const askedId = state.selectedPhotoId;
     const sid = state.sessionId;
@@ -134,10 +299,12 @@
     }
     const names = { exposure_ev: "Exposição", shadows: "Sombras", highlights: "Realces",
       whites: "Brancos", blacks: "Pretos", temperature: "Calor", bw: "Preto e branco",
+      contrast: "Contraste", tint: "Matiz", vibrance: "Vibração",
       denoise: "Redução de ruído (automática)", sharpen: "Nitidez (automática)" };
     /* The number and the sign the control shows (Realces runs the other way). */
     const ALL_AS_CONTROL = {
       highlights: -100, shadows: 100, whites: 100, blacks: 100, temperature: 100,
+      contrast: 100, tint: 100, vibrance: 100,
     };
     const fields = byId("all-fields");
     fields.textContent = "";
@@ -145,7 +312,9 @@
       const label = document.createElement("label");
       const input = document.createElement("input");
       input.type = "checkbox"; input.dataset.field = key;
-      input.checked = Boolean(values[key]); input.dataset.value = JSON.stringify(values[key]);
+      /* F56: these three go even at zero, or the other photos would keep their own. */
+      input.checked = Boolean(values[key]) || ["contrast", "tint", "vibrance"].includes(key);
+      input.dataset.value = JSON.stringify(values[key]);
       const formatted = key === "bw" ? (values[key] ? "Ligado" : "Desligado")
         : key === "exposure_ev" ? formatExposure(values[key])
         : ALL_AS_CONTROL[key] ? String(Math.round(Number(values[key]) * ALL_AS_CONTROL[key]))
@@ -540,6 +709,7 @@
     presets.last = photo ? { id: photo.id, modelo: chosen } : null;
     setPresetsStatus(name ? "Modelo desta foto: " + name + "."
       : dropped ? "Você ajustou esta foto depois do modelo; os ajustes ficaram." : "");
+    myModelRender();  /* F76: her own models follow the list (70) */
   }
 
   async function choosePreset(id) {

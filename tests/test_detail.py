@@ -689,7 +689,7 @@ def test_model_file_takes_the_next_version_only_with_detail():
     with pytest.raises(presets.PresetError):
         presets.import_document({**document, "versao": 1})
     with pytest.raises(presets.PresetError):
-        presets.import_document({**document, "versao": 3})
+        presets.import_document({**document, "versao": 4})
     old = presets.export_document(presets.from_controls("Sem", "", {"exposure_ev": 0.2}))
     assert old["versao"] == 1
     assert presets.import_document(old) and presets.import_document({**old, "versao": 2})
@@ -705,7 +705,7 @@ def test_copy_of_the_adjustments_takes_the_next_version_only_with_detail(opened)
     checked = archive.validate_document(json.loads(json.dumps(document)))
     stored = [p["controles"].get("detail") for p in checked["fotos"]]
     assert stored.count({"v": 1, **FAMILIES}) == 1
-    for version in (1, 2, 4):
+    for version in (1, 2, 5):
         with pytest.raises(ValueError):
             archive.validate_document({**document, "versao": version})
 

@@ -179,7 +179,10 @@
     if (!photo) {
       return;
     }
-    if (state.selectedPhotoId !== photo.id) draftDirty = false;
+    if (state.selectedPhotoId !== photo.id) {
+      draftDirty = false;
+      whiteCancel();  /* CONTA-GOTAS */
+    }
     state.selectedPhotoId = photo.id;
     if (photo.group_id) {
       state.selectedGroupId = photo.group_id;
@@ -226,7 +229,10 @@
       shadows: (parseInt(byId("ctrl-shadows").value, 10) || 0) / 100,
       whites: (parseInt(byId("ctrl-whites").value, 10) || 0) / 100,
       blacks: (parseInt(byId("ctrl-blacks").value, 10) || 0) / 100,
+      contrast: (parseInt(byId("ctrl-contrast").value, 10) || 0) / 100,
       temperature: (parseInt(byId("ctrl-temperature").value, 10) || 0) / 100,
+      tint: (parseInt(byId("ctrl-tint").value, 10) || 0) / 100,
+      vibrance: (parseInt(byId("ctrl-vibrance").value, 10) || 0) / 100,
       bw: Boolean(state.bw),
     };
   }
@@ -254,13 +260,25 @@
     byId("out-blacks").textContent = String(bl);
     byId("ctrl-temperature").value = String(tp);
     byId("out-temperature").textContent = String(tp) + " relativo";
+    ["contrast", "tint", "vibrance"].forEach(function (name) {
+      const shown = String(Math.round(Number(c[name] || 0) * 100));
+      byId("ctrl-" + name).value = shown;
+      byId("out-" + name).textContent = shown;
+    });
 
     const bwBtn = byId("btn-bw-toggle");
     bwBtn.setAttribute("aria-pressed", state.bw ? "true" : "false");
     bwBtn.textContent = state.bw ? "Preto e Branco: Ligado" : "Preto e Branco: Desligado";
+    vibranceSync();
+  }
+
+  /* Without colour there is nothing for Vibração to do: it keeps its value, out of reach. */
+  function vibranceSync() {
+    byId("ctrl-vibrance").disabled = state.bw;
   }
 
   function scheduleDraftPreview() {
+    whiteDrop();  /* CONTA-GOTAS */
     /* F25: the light controls save themselves; only a turn not yet saved holds A and R. */
     draftDirty = false;
     proposalReady = false;
@@ -416,6 +434,7 @@
   function setStep(stepNum) {
     if (stepNum !== state.currentStep && navLocked()) return;
     autosaveFlush();
+    whiteCancel();  /* CONTA-GOTAS */
     cropClose(false);
     loupeClose(false);  /* DETALHE */
     if (draftDebounceTimer) clearTimeout(draftDebounceTimer);

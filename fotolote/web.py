@@ -40,6 +40,7 @@ from . import (
     regroup,
     # F31-END
     session,
+    tone,
     update,
 )
 from . import queue as fila
@@ -70,6 +71,7 @@ SCREEN_PARTS = {
             "60-meus-ensaios.js",
             "64-abrir-pasta.js",
             "68-controles-e-modelos.js",
+            "70-meus-modelos.js",
             "72-cortar.js",
             "76-juntar-grupos.js",
             "80-zoom.js",
@@ -237,7 +239,7 @@ SAVE_ROUTE = re.compile(
     r"regroup/apply|"
     # F31-END
     r"stacks/[A-Za-z0-9_]+/(?:choose|keep-all)|"
-    r"presets(?:/(?:import|retirar)|/[A-Za-z0-9_]+/(?:duplicate|favorite|remove|apply|photo))?"
+    r"presets(?:/(?:import|retirar)|/[A-Za-z0-9_]+/(?:duplicate|favorite|remove|apply|photo|update))?"
     r")|/api/library/[A-Za-z0-9_]+/(?:hide|place)"
 )
 LIBRARY_ROUTE = re.compile(r"/api/library/([A-Za-z0-9_]+)/(open|hide|place)")
@@ -2032,6 +2034,13 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 self._handle_diagnostics()
                 return
 
+            m_white = re.fullmatch(  # CONTA-GOTAS
+                r"/api/sessions/([A-Za-z0-9_]+)/photos/([A-Za-z0-9_]+)/white-point", path
+            )
+            if m_white:
+                self._handle_white_point(m_white.group(1), m_white.group(2), payload)
+                return
+
             m_crop = re.fullmatch(
                 r"/api/sessions/([A-Za-z0-9_]+)/photos/([A-Za-z0-9_]+)/recorte", path
             )
@@ -2197,7 +2206,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
 
             m_preset = re.fullmatch(
                 r"/api/sessions/([A-Za-z0-9_]+)/presets(?:/(import|retirar)|/([A-Za-z0-9_]+)/"
-                r"(duplicate|favorite|remove|preview|apply|photo))?",
+                r"(duplicate|favorite|remove|preview|apply|photo|update))?",
                 path,
             )
             if m_preset:
@@ -2666,6 +2675,32 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
 
     # F09-END
 
+    # CONTA-GOTAS-BEGIN: proposes Temperatura and Matiz from a white point; saves nothing
+    def _handle_white_point(self, session_id, source_id, payload):
+        point = [payload.get("x"), payload.get("y")]
+        if any(type(v) not in (int, float) or not 0 <= v <= 1 for v in point):  # NaN too
+            self._send_json(400, {"erro": tone.WHITE_POINT_BAD})
+            return
+        try:
+            rev = self.server.get_session(session_id)
+            info = rev.get_source_for_preview(source_id)
+            with _saying_why(PREVIEW_FAILED_TEXT):
+                self._check_unchanged(info)
+                rgb = self.server.cache.point_colour(
+                    info["source_dir"],
+                    info["rel_path"],
+                    info["kind"],
+                    info["sha256"],
+                    info["controls"].get("geometry"),
+                    *point,
+                )
+            gains = tone.normalize_controls(info["controls"])["wb"]["gains"]
+            self._send_json(200, tone.white_point(rgb, gains))
+        except ValueError as refused:  # plain sentences written for the screen
+            self._send_json(400, {"erro": str(refused)})
+
+    # CONTA-GOTAS-END
+
     # DETALHE-BEGIN: a piece of the photo at 100%, never under the server lock
     def _handle_crop(self, session_id, source_id, payload):
         try:
@@ -2921,7 +2956,21 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             controls = payload.get("controles")
             if type(controls) is not dict:
                 raise presets.PresetError("Os ajustes do modelo são inválidos.")
-            model = rev.save_preset(payload.get("nome"), payload.get("cena") or "", controls)
+            model = rev.save_preset(
+                payload.get("nome"),
+                payload.get("cena") or "",
+                controls,
+                payload.get("source_id"),  # F76: keeps only what she changed on this photo
+            )
+            self._send_json(200, {"modelo": model, "modelos": rev.list_presets()["modelos"]})
+        elif action == "update":
+            model = rev.update_preset(
+                preset_id,
+                payload.get("nome"),
+                payload.get("cena"),
+                payload.get("controles"),
+                payload.get("source_id"),
+            )
             self._send_json(200, {"modelo": model, "modelos": rev.list_presets()["modelos"]})
         elif action == "photo":  # PRESETS-SIMPLE: one click on a model, on the open photo
             self._send_json(200, rev.apply_preset_to_photo(preset_id, payload.get("source_id")))

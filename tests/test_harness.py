@@ -190,7 +190,7 @@ def test_regions_of_one_file_only_clash_when_equal(project):
         ("fichas: F01 F02", "fichas: F01 F02 F03", "F03 não tem frente"),
         ("fichas: F01 F02", "fichas: F01", "F02 tem frente"),
         ("F02", "F18", "Hipótese"),
-        ("F02", "F54", "depende de F53"),
+        ("F02", "F59", "depende de F58"),
         ("F02", "F99", "índice"),
     ],
 )
@@ -222,7 +222,7 @@ def test_lot_command(project, monkeypatch, capsys):
     out = invoke(monkeypatch, capsys, "lote", "l90")
     assert "onda 1" in out and "onda 2" in out and "PROBLEMA" not in out
     assert "fotolote/export.py fotolote/web.py" in out
-    assert "FALTA PLANO" in invoke(monkeypatch, capsys, "lote", "L15")
+    assert "FALTA PLANO" in invoke(monkeypatch, capsys, "lote", "L24")
     assert "já foi entregue" in invoke(monkeypatch, capsys, "lote", "L04")
     for bad in ("L99", "../x"):
         with pytest.raises(SystemExit):

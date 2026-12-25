@@ -522,6 +522,39 @@
                 <p class="helper-text">Clique para aplicar nesta foto.</p>
                 <div id="presets-list" class="presets-list" role="radiogroup" aria-label="Modelos disponíveis"></div>
                 <p id="presets-status" class="helper-text presets-status" role="status" aria-live="polite"></p>
+                <!-- MEUS-MODELOS-BEGIN -->
+                <div class="model-tools">
+                  <button type="button" id="btn-model-save" class="btn btn-secondary">
+                    Salvar como modelo
+                  </button>
+                  <details id="my-models" class="hidden">
+                    <summary>Meus modelos</summary>
+                    <div class="model-tools">
+                      <label class="model-pick">Modelo <select id="my-model"></select></label>
+                      <button type="button" id="btn-model-rename" class="btn btn-secondary">
+                        Mudar nome
+                      </button>
+                      <button type="button" id="btn-model-update" class="btn btn-secondary">
+                        Atualizar com esta foto
+                      </button>
+                      <button type="button" id="btn-model-remove" class="btn btn-warn">
+                        Apagar
+                      </button>
+                    </div>
+                  </details>
+                </div>
+                <form id="model-form" class="model-tools hidden" novalidate>
+                  <label for="model-name">Nome do modelo</label>
+                  <input type="text" id="model-name" autocomplete="off"
+                    aria-describedby="model-error">
+                  <button type="submit" id="btn-model-ok" class="btn btn-primary">Salvar</button>
+                  <button type="button" id="btn-model-cancel" class="btn btn-quiet">
+                    Cancelar
+                  </button>
+                  <p id="model-error" class="helper-text" role="alert"></p>
+                </form>
+                <p id="model-message" class="helper-text" role="status" aria-live="polite"></p>
+                <!-- MEUS-MODELOS-END -->
               </div>
             </details>
             <!-- MODELOS-FIM -->
@@ -556,6 +589,11 @@
                     <input id="ctrl-blacks" type="range" min="-100" max="100" step="1" value="0">
                     <output id="out-blacks" for="ctrl-blacks">0</output>
                   </div>
+                  <div class="slider-field">
+                    <label for="ctrl-contrast" id="lbl-contrast" title="Teclas: , . escolhem o controle; - = mudam. Duplo clique no nome volta ao zero">Contraste</label>
+                    <input id="ctrl-contrast" type="range" min="-100" max="100" step="1" value="0">
+                    <output id="out-contrast" for="ctrl-contrast">0</output>
+                  </div>
                 </div>
               </div>
             </details>
@@ -571,7 +609,21 @@
                     <span id="temperature-scale" class="temperature-scale" aria-hidden="true"><span>Frio · azul</span><span>Quente · amarelo</span></span>
                     <button type="button" id="btn-temperature-zero" class="temperature-zero" aria-label="Voltar Temperatura ao zero">Voltar ao zero</button>
                   </div>
+                  <div class="slider-field">
+                    <label for="ctrl-tint" id="lbl-tint" title="Teclas: , . escolhem o controle; - = mudam. Duplo clique no nome volta ao zero">Matiz</label>
+                    <input id="ctrl-tint" class="temperature-track tint-track" type="range" min="-100" max="100" step="1" value="0" aria-describedby="tint-scale">
+                    <output id="out-tint" for="ctrl-tint">0</output>
+                    <span id="tint-scale" class="temperature-scale" aria-hidden="true"><span>Verde</span><span>Magenta</span></span>
+                  </div>
+                  <div class="slider-field">
+                    <label for="ctrl-vibrance" id="lbl-vibrance" title="Teclas: , . escolhem o controle; - = mudam. Duplo clique no nome volta ao zero">Vibração</label>
+                    <input id="ctrl-vibrance" type="range" min="-100" max="100" step="1" value="0">
+                    <output id="out-vibrance" for="ctrl-vibrance">0</output>
+                  </div>
                 </div>
+                <!-- CONTA-GOTAS-BEGIN -->
+                <button type="button" id="btn-white-point" class="btn btn-secondary btn-block" aria-pressed="false" title="Clique e depois clique em algo branco na foto: o programa acerta Temperatura e Matiz. Esc cancela.">Acertar pelo branco</button>
+                <!-- CONTA-GOTAS-END -->
                 <div class="light-row">
                   <button type="button" id="btn-bw-toggle" class="btn btn-secondary" aria-pressed="false">
                     Preto e Branco: Desligado
@@ -1169,6 +1221,9 @@
           <option value="copiar">copiando igual</option>
         </select>
       </span>
+      <!-- IGUALAR-BEGIN -->
+      <button type="button" id="btn-even" class="btn btn-secondary" aria-haspopup="dialog" title="Para rajada que piscou, em ginásio ou LED: leva as fotos marcadas à mesma luz e ao mesmo calor. Antes de valer, o programa mostra quantas mudam.">Igualar luz e cor</button>
+      <!-- IGUALAR-END -->
       <button type="button" id="btn-sel-leave" class="btn btn-secondary" title="Deixa as fotos marcadas fora da gravação. Elas continuam aqui e você pode voltar atrás.">Não gravar</button>
       <button type="button" id="btn-sel-clear" class="btn btn-quiet" title="Desmarca todas as fotos (tecla Esc)">Limpar (Esc)</button>
     </section>

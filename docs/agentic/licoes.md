@@ -18,6 +18,9 @@ Só o que muda como se trabalha. O que virou regra, teste ou comando sai daqui. 
 | Ficha dizia que a operação "já existe" e ela não existia: conferir no código, antes do plano, cada frase desse tipo | L14 | Plano |
 | Medida que vai decidir algo precisa de revisor atacando o método com casos fabricados: a F53 não enxergava retoque pequeno | L14 | Revisão |
 | Tecla que grava precisa de teste com servidor lento, outra tecla no meio e janela fechando: cinco falhas do lote eram de ordem | L14 | Executor |
+| Regra de imagem conferida em medida pronta passou e falhou no ensaio criado de verdade, porque o automático muda a foto antes. Provar com `create_session` | L15 | Executor |
+| Revisor com cenas fabricadas derrubou duas vezes a medida da F54 (pessoa cruzando, zoom). Pedir no plano as cenas em que nada deve mudar | L15 | Plano |
+| Teste que usa um lote, ficha ou versão "que ainda não existe" quebra quando ela nasce: usar número distante | L15 | Executor |
 
 ## Como fechar uma lição
 
