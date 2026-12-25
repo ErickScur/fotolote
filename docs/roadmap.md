@@ -6,12 +6,12 @@ A métrica principal é o tempo ativo entre inserir o cartão e terminar uma ent
 
 ## Ordem dos lotes · 24/12/2026
 
-Esta é a ordem atual. Ela cobre a [pesquisa de dezembro](pesquisa/oportunidades-2026-12.md) e tudo que ainda não tinha sido feito. Vem primeiro **o que traz mais resultado**, não o mais fácil. Só o L13 tem plano técnico completo. Nenhum lote está aprovado para desenvolver; o estado fica no [índice](INDEX.md).
+Esta é a ordem atual. Ela cobre a [pesquisa de dezembro](pesquisa/oportunidades-2026-12.md) e tudo que ainda não tinha sido feito. Vem primeiro **o que traz mais resultado**, não o mais fácil. Só o L13, já fechado, e o L14 têm plano técnico completo. Nenhum lote está aprovado para desenvolver; o estado fica no [índice](INDEX.md).
 
 | Lote | Fichas | O que ela ganha | Ganho estimado por ensaio |
 |---|---|---|---|
 | **[L13](agentic/lotes/L13.md) · Mais rápido, sem defeito e sem susto** | [F43](features/F43.md) a [F50](features/F50.md) e [F75](features/F75.md) | Grava mais rápido, a tela acompanha o controle, avisos certos e defeitos antigos fechados | Espera na gravação: perto de 55 min a menos em 800 fotos, ou 2 h em 2 mil |
-| **L14 · Escolher e ajustar sem mouse** | [F51](features/F51.md) escolher pelo teclado · [F52](features/F52.md) menos gestos · [F53](features/F53.md) medir o automático | Decide e corrige com poucas teclas. No fim do lote sabemos onde o automático erra | 60 a 70 min |
+| **[L14](agentic/lotes/L14.md) · Escolher e ajustar sem mouse** | [F51](features/F51.md) escolher pelo teclado · [F52](features/F52.md) menos gestos · [F53](features/F53.md) medir o automático | Decide e corrige com poucas teclas. No fim do lote sabemos onde o automático erra | 60 a 70 min |
 | **L15 · Automático mais perto do gosto dela** | [F54](features/F54.md) igualar a sequência · [F55](features/F55.md) acertar poucas fotos · [F56](features/F56.md) contraste e matiz · [F57](features/F57.md) estouro e sombras | Menos fotos para corrigir | 50 min, o mais incerto |
 | **L16 · Vender e atender** | [F61](features/F61.md) à venda na mesma noite · [F62](features/F62.md) pedidos e nomes · [F63](features/F63.md) Photoshop | Fotos no Banlek com o evento quente e pedido atendido sem procurar | 35 min, mais venda |
 | **L17 · Rostos e histórico** | [F58](features/F58.md) luz pelo rosto · [F59](features/F59.md) conferir rostos · [F60](features/F60.md) aprender com entregas antigas | Criança bem iluminada em palco e contraluz; olhos e foco sem dar zoom | 30 min, mais qualidade |

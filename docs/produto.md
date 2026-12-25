@@ -2,7 +2,7 @@
 
 Leitura de entrada para executores (25/12/2026). Fichas e [decisões](DECISIONS.md) só por ID, quando precisar; estados no [índice](INDEX.md); código no [mapa](arquitetura.md).
 
-**Objetivo:** reduzir os minutos ativos de uma fotógrafa até um ensaio entregue. Usuária sem perfil técnico, habituada a Lightroom; Windows 11; Nikon NEF + JPG/MPO de pasta já copiada do cartão. O ganho de tempo ainda não foi medido. Próximo lote: [L13](agentic/lotes/L13.md), sem autorização para desenvolver.
+**Objetivo:** reduzir os minutos ativos de uma fotógrafa até um ensaio entregue. Usuária sem perfil técnico, habituada a Lightroom; Windows 11; Nikon NEF + JPG/MPO de pasta já copiada do cartão. O ganho de tempo ainda não foi medido. Próximo lote: [L14](agentic/lotes/L14.md), planejado, sem autorização para desenvolver.
 
 ## O que o programa faz hoje
 
