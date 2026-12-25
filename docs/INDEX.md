@@ -63,18 +63,18 @@ O responsável confirmou que o MVP está aprovado e em uso pela fotógrafa. O re
 
 ## Roadmap de 24/12/2026
 
-Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). Próximo lote: [L13](agentic/lotes/L13.md), com F43 a F50 e F75, à espera de aprovação para desenvolver. As demais seguem a [ordem do roadmap](roadmap.md). Nada foi implementado.
+Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). Lote aberto: [L13](agentic/lotes/L13.md), com F43 a F50 e F75, em execução desde 25/12/2026. As demais seguem a [ordem do roadmap](roadmap.md).
 
 | ID | Entrega | Depende de | Estado |
 |---|---|---|---|
-| [F43](features/F43.md) | Base de medida e testes confiáveis | — | Proposta |
+| [F43](features/F43.md) | Base de medida e testes confiáveis | — | Em execução |
 | [F44](features/F44.md) | Gravação mais rápida com os mesmos pixels | F43 | Proposta |
 | [F45](features/F45.md) | Entrega sem arquivo vazio nem sobra escondida | F43, F44 | Proposta |
 | [F46](features/F46.md) | Bancada que responde na hora | F43 | Proposta |
 | [F47](features/F47.md) | Ensaio de 2 mil fotos sem susto | F43, F46 | Proposta |
 | [F48](features/F48.md) | Entrada que avisa e não perde foto | F43, F44, F46 | Proposta |
 | [F49](features/F49.md) | Parecidas com sugestão confiável | F11, F47, F48 | Proposta |
-| [F50](features/F50.md) | Defeitos antigos anotados nas fichas | F45, F47, F48, F49 | Proposta |
+| [F50](features/F50.md) | Defeitos antigos anotados nas fichas | F45, F47, F48, F49 | Em execução |
 | [F51](features/F51.md) | Escolher fotos só com o teclado | F11, F46, F49 | Proposta |
 | [F52](features/F52.md) | Ajustar com menos gestos | F36, F46 | Proposta |
 | [F53](features/F53.md) | Medir onde o automático erra | F39, F40, F43 | Proposta |
@@ -99,6 +99,6 @@ Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). Próxi
 | [F72](features/F72.md) | Distribuir dentro da lei | F27 | Proposta |
 | [F73](features/F73.md) | Outras câmeras | F48, F72 | Proposta |
 | [F74](features/F74.md) | Outras plataformas e fluxos | F13, F72 | Proposta |
-| [F75](features/F75.md) | Tela em partes para trabalho em paralelo | — | Proposta |
+| [F75](features/F75.md) | Tela em partes para trabalho em paralelo | — | Em validação |
 
 **Marcos anteriores (histórico; a ordem atual está no [roadmap](roadmap.md))** — F02 decide o motor base. **MVP rápido no Windows 11**: `F05 → F06 → F08` (UI simples em 4 passos, exportação Pen Drive/Banlek e ícone por duplo clique, sem esperar F07). **Onda 2**: `F10`, `F13`, `F12` e `F20`. **Sob demanda**: `F07`, `F11`, `F14`, `F16`. **Congeladas (`Hipótese`)**: `F15`, `F17`, `F18`, `F19`. A aprovação de cada marco depende da [avaliação](qa/protocolo.md). [L03](agentic/lotes/L03.md) entregou F05 e F06, ambas em validação. [L04](agentic/lotes/L04.md) entregou em 20/12/2026 F08, F10, F13, F12, F20, F07, F21 e F11, todas em validação, sem ficha pulada. O aceite humano é feito ao final com fotos reais e pode reabrir qualquer ficha. [L05](agentic/lotes/L05.md) respondeu em 20/12/2026 a dois testes reais com F22 a F26, todas em validação, e preparou a F27.
