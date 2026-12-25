@@ -9,7 +9,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from test_export import CountingRender, NoFaces, build, listing
+from test_export import (
+    CountingRender,
+    NoFaces,
+    _close_sessions,  # noqa: F401  (autouse: closes what build opens)
+    build,
+    listing,
+)
 
 from fotolote import export, session
 

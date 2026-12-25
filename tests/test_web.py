@@ -11,6 +11,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -1153,7 +1154,7 @@ def test_export_survives_server_restart_and_resumes_without_rewriting(make_serve
     server.server_close()
 
     # the database says the job was running when the process died
-    with sqlite3.connect(tmp_path / "local_db" / "revisao.sqlite") as conn:
+    with closing(sqlite3.connect(tmp_path / "local_db" / "revisao.sqlite")) as conn, conn:
         conn.execute("UPDATE export_jobs SET state = 'em_andamento', pause_reason = NULL")
 
     second = make_server()

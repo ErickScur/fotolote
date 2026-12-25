@@ -237,6 +237,7 @@ def test_retry_refuses_parent_symlink(tmp_path):
 
 def test_v9_migration_freezes_only_registered_sources(tmp_path):
     import sqlite3
+    from contextlib import closing
 
     from test_web import make_photo
 
@@ -248,7 +249,7 @@ def test_v9_migration_freezes_only_registered_sources(tmp_path):
     db = tmp_path / "db.sqlite"
     rev = session.create_session(db, root)
     rev.close()
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("DROP TABLE session_members")
         conn.execute("ALTER TABLE sessions DROP COLUMN source_mode")
         conn.execute("PRAGMA user_version = 9")

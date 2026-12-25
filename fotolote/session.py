@@ -10,6 +10,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
+import weakref
 from collections import OrderedDict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
@@ -774,7 +775,9 @@ def _watch_decisions(conn):
     """Temporary triggers of this connection only: nothing is added to the file."""
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'library'").fetchone():
         return
-    conn.create_function("f33_decided", 0, lambda: setattr(conn, "decided", True))
+    # F43: a weak reference, or the connection holds itself in a cycle the collector cannot see
+    mine = weakref.ref(conn)
+    conn.create_function("f33_decided", 0, lambda: setattr(mine(), "decided", True))
     events = ("UPDATE OF changes, hidden, step ON library", "INSERT ON presets",
               "UPDATE ON presets", "DELETE ON presets")  # fmt: skip
     for number, event in enumerate(events):

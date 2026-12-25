@@ -5,6 +5,7 @@ import functools
 import hashlib
 import io
 import json
+import locale
 import subprocess
 import sys
 from pathlib import Path
@@ -1379,7 +1380,6 @@ sys.exit(main(sys.argv[1:]))
 
 def test_end_to_end_by_subprocess_with_a_killed_open(world, capsys, monkeypatch):
     monkeypatch.setenv("FOTOLOTE_HOME", str(world.tmp_path / "home"))
-    monkeypatch.setenv("PYTHONUTF8", "1")
     root = str(Path(__file__).resolve().parents[1])
     transcript = []
 
@@ -1391,7 +1391,7 @@ def test_end_to_end_by_subprocess_with_a_killed_open(world, capsys, monkeypatch)
             check=False,
             capture_output=True,
             text=True,
-            encoding="utf-8",
+            encoding=locale.getpreferredencoding(False),  # what the child writes with
             timeout=120,
         )
         assert done.returncode == expect, (done.stdout, done.stderr)

@@ -22,6 +22,12 @@ package = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 faulthandler_timeout = 180
+# F43: an open SQLite connection fails the suite. Its warning comes from the garbage collector,
+# so pytest sees it as unraisable, maybe in a later test: -X tracemalloc=25 finds who opened it.
+filterwarnings = [
+    "error:unclosed database:ResourceWarning",
+    "error::pytest.PytestUnraisableExceptionWarning",
+]
 
 [tool.coverage.run]
 branch = true
