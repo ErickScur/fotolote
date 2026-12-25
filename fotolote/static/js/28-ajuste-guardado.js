@@ -111,8 +111,8 @@
   }
 
   /* An adjustment of the open photo that the program refused to keep: A and R wait for it. */
-  function autosaveHoldMessage() {
-    return auto.failed.has(state.selectedPhotoId) ? AUTOSAVE_HOLD : "";
+  function autosaveHoldMessage(photoId) {
+    return auto.failed.has(photoId || state.selectedPhotoId) ? AUTOSAVE_HOLD : "";
   }
 
   /* What could not be saved is kept aside, photo by photo, to go again with the next save. */
@@ -139,6 +139,19 @@
 
   function autosaveIdle() {
     return auto.pending ? auto.tail : Promise.resolve();
+  }
+
+  /* A mark that changes photos takes its turn among the saves: an adjustment let go meanwhile
+     is sent after it, with the revision the program answered with. */
+  function autosaveAfter(work) {
+    auto.pending += 1;
+    const run = auto.tail.then(work);
+    const done = function () {
+      auto.pending -= 1;
+      saveRender();  /* F33 */
+    };
+    auto.tail = run.then(done, done);
+    return run;
   }
 
   /* She is moving a control of this photo and has not let go of it yet. */
@@ -204,6 +217,45 @@
       renderAll();
     }
   }
+
+  /* MARCA-CURTA-BEGIN: "Não gravar" answers only what changed (the photos, the counts, the
+     groups). The screen ends as with the whole ensaio, and the controls stay as she left them. */
+  function leftOutAdopt(sid, res) {
+    if (sid !== state.sessionId || !res || !Array.isArray(res.fotos) || !state.data) return;
+    const changed = new Map(res.fotos.map(function (p) { return [p.id, p]; }));
+    state.data.photos.forEach(function (p, at) {
+      if (changed.has(p.id)) state.data.photos[at] = changed.get(p.id);
+    });
+    photosMemoDrop();
+    state.data.summary = res.summary;
+    state.data.groups = res.groups;
+    const touched = auto.touched;
+    ovAfterIngest();
+    auto.touched = touched;
+    const open = state.selectedPhotoId;
+    const held = Boolean(touched && touched.photoId === open);
+    const waiting = auto.failed.has(open)
+      || auto.waiting.some(function (job) { return job.photoId === open; });
+    renderAll();
+    /* renderAll asked for the saved picture: what is held, or not saved yet, covers it. */
+    if ((held || waiting) && state.currentStep === 2 && !ovGridActive()) {
+      scheduleDraftPreview();
+      if (!held) draftRelease();
+    }
+  }
+
+  /* Nothing changed there and the screen shows otherwise: the ensaio is read again. */
+  async function leftOutReadAgain(sid, ids, out) {
+    const map = photosMap();
+    const differs = ids.some(function (id) {
+      return map[id] && map[id].readable && Boolean(map[id].left_out) !== out;
+    });
+    if (sid !== state.sessionId || !differs) return false;
+    const fresh = await requestServer("/api/sessions/" + encodeURIComponent(sid), "GET");
+    leftOutAdopt(sid, { fotos: fresh.photos, summary: fresh.summary, groups: fresh.groups });
+    return true;
+  }
+  /* MARCA-CURTA-END */
 
   async function autosaveReload(sid) {
     try {

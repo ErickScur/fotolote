@@ -272,14 +272,25 @@
 
   async function sendLeftOut(photo, out) {
     if (!photo || !photo.readable || !state.sessionId) return;
+    const sid = state.sessionId;
     try {
-      const res = await requestServer(
-        "/api/sessions/" + encodeURIComponent(state.sessionId)
-        + "/photos/" + encodeURIComponent(photo.id) + "/left-out",
-        "POST",
-        { fora: out, recipe_revision_id: photo.recipe_revision_id }
-      );
-      ingestSessionState(res.state || res);
+      let same = false;
+      let readAgain = false;
+      await autosaveAfter(async function () {
+        const now = photosMap()[photo.id] || photo;
+        const res = await requestServer(
+          "/api/sessions/" + encodeURIComponent(sid)
+          + "/photos/" + encodeURIComponent(photo.id) + "/left-out",
+          "POST",
+          { fora: out, recipe_revision_id: now.recipe_revision_id },
+          { queued: true }
+        );
+        leftOutAdopt(sid, res);
+        same = res.mudou === false;
+        if (same) readAgain = await leftOutReadAgain(sid, [photo.id], out);
+      });
+      if (readAgain) showBanner("Nada mudou: esta foto já estava assim no programa.");
+      if (same) return;
       showBanner(out
         ? "Esta foto ficou fora da gravação. Use X de novo para voltar a gravar."
         : "Esta foto voltou para a gravação.");
@@ -290,27 +301,34 @@
 
   async function toggleLeaveOutCurrent() {
     if (stacksMode()) return;
-    autosaveFlush();
-    await autosaveIdle();
+    /* The photo and the sense are the ones on the screen when she pressed: she may walk on. */
     const photo = visibleStepPhoto();
     if (!photo || !photo.readable) return;
-    const blocked = alertsHoldMessage() || autosaveHoldMessage();
+    const sid = state.sessionId;
+    const out = !photo.left_out;
+    autosaveFlush();
+    await autosaveIdle();
+    if (sid !== state.sessionId) return;
+    const blocked = alertsHoldMessage() || autosaveHoldMessage(photo.id);
     if (blocked) { showBanner(blocked); return; }  /* an unsaved adjustment must not be lost */
-    await sendLeftOut(photo, !photo.left_out);
+    await sendLeftOut(photo, out);
   }
 
   /* "Voltar a seguir o grupo": the photo gets the next "Aplicar a este grupo" again. */
   async function followGroupAgain() {
     const photo = currentPhoto();
     if (!photo || !state.sessionId || !photo.is_exception) return;
+    const sid = state.sessionId;
     autosaveFlush();
     await autosaveIdle();
+    if (sid !== state.sessionId) return;
+    const now = photosMap()[photo.id] || photo;  /* what was on its way changed the revision */
     try {
       const res = await requestServer(
-        "/api/sessions/" + encodeURIComponent(state.sessionId)
+        "/api/sessions/" + encodeURIComponent(sid)
         + "/photos/" + encodeURIComponent(photo.id) + "/follow-group",
         "POST",
-        { recipe_revision_id: photo.recipe_revision_id }
+        { recipe_revision_id: now.recipe_revision_id }
       );
       ingestSessionState(res.state || res);
       showBanner("Esta foto volta a seguir o grupo. Os ajustes dela continuam como estão.");

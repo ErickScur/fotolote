@@ -2576,7 +2576,7 @@ class ReviewSession:
             snapshot = self._approval_snapshot(source_id)
             current = snapshot["approval"] and snapshot["approval"]["status"] == LEFT_OUT
             if bool(current) == left_out:
-                return {"mudou": False, "state": self.get_state()}
+                return {"mudou": False, **self._marked_reply(())}
             with self._conn:
                 self._push_undo("approval", snapshot)
                 if left_out:
@@ -2597,7 +2597,16 @@ class ReviewSession:
                     )
                 else:
                     self._conn.execute("DELETE FROM approvals WHERE source_id = ?", (source_id,))
-            return {"mudou": True, "state": self.get_state()}
+            return {"mudou": True, **self._marked_reply({source_id})}
+
+    def _marked_reply(self, changed):
+        """F46: only the photos that changed, plus the summary and groups of `get_state`."""
+        state = self.get_state()
+        return {
+            "fotos": [p for p in state["photos"] if p["id"] in changed],
+            "summary": state["summary"],
+            "groups": state["groups"],
+        }
 
     def set_left_out_many(self, source_ids, left_out):
         """Leave several photos out (or put them back) in one undo step."""
@@ -2656,7 +2665,11 @@ class ReviewSession:
                             )
                         else:
                             self._conn.execute("DELETE FROM approvals WHERE source_id = ?", (sid,))
-            return {"mudaram": len(targets), "sem_leitura": unread, "state": self.get_state()}
+            return {
+                "mudaram": len(targets),
+                "sem_leitura": unread,
+                **self._marked_reply(set(targets)),
+            }
 
     def follow_group_again(self, source_id, *, expected_revision=None):
         """Turn the "only this photo" mark off; the adjustments stay as they are."""

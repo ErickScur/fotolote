@@ -698,7 +698,7 @@ def test_detail_cache_is_kept_apart_by_size_and_reused(tmp_path):
     assert cache.get_preview(*args, variant="before") == screen
 
 
-def test_request_without_size_keeps_the_old_cache_name(tmp_path):
+def test_request_without_size_leaves_the_size_out_of_the_cache_name(tmp_path):
     source, sha = _detail_source(tmp_path, width=800, height=600)
     cache = preview.ProxyCache(tmp_path / "cache")
     path = cache.get_preview(source, "grande.jpg", "jpeg", sha, variant="before")
@@ -706,7 +706,9 @@ def test_request_without_size_keeps_the_old_cache_name(tmp_path):
     import json as _json
 
     payload = _json.dumps(
-        [sha, "before", cache.max_size, effective], sort_keys=True, separators=(",", ":")
+        [sha, "before", cache.max_size, effective, preview.CALC_VERSION["jpeg"]],
+        sort_keys=True,
+        separators=(",", ":"),
     ).encode("utf-8")
     assert path.stem == "fotolote-" + hashlib.sha256(payload).hexdigest()[:32]
 

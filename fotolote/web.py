@@ -1170,6 +1170,7 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
             Path(diagnostics_dir) if diagnostics_dir else self.db_path.parent / "diagnosticos"
         )
         self.cache = preview.ProxyCache(cache_dir)
+        self.cache.expire()  # F46: previews unused for 30 days leave by themselves
         self.token = token
         self.detector = alerts.YuNetFaceDetector() if detector is None else detector
         self._lock = threading.RLock()
@@ -1835,6 +1836,8 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 # photo go one at a time and, when her turn comes, an older draft a newer one
                 # replaced is not drawn. Other previews on this route (the crop picture, the
                 # preview of an alert fix) are always drawn (REPARO-RASCUNHO).
+                light = payload.get("ultimo_vale") is True  # F46: the slider draft
+
                 def draw():
                     return self.server.cache.read_preview(
                         info["source_dir"],
@@ -1843,9 +1846,10 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                         info["sha256"],
                         controls=info["controls"],
                         variant="after",
+                        draft=light,
                     )[1]
 
-                if payload.get("ultimo_vale") is True:
+                if light:
                     number, turn = self.server.drafts.take((sid, source_id))
                     with turn:
                         if number != self.server.drafts.latest((sid, source_id)):
@@ -2241,7 +2245,8 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             "Cross-Origin-Resource-Policy": "same-origin",
         }
         try:
-            etag = f'"{cache.thumbnail_tag(info["sha256"], info["controls"])}"'
+            tag = cache.thumbnail_tag(info["sha256"], info["controls"], kind=info["kind"])
+            etag = f'"{tag}"'
             if current and self.headers.get("If-None-Match", "").strip() == etag:
                 self.send_response(304)
                 self.send_header("ETag", etag)

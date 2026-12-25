@@ -156,8 +156,12 @@
     byId("btn-leave-out").disabled = blocked;
   }
 
-  async function decodeImage(slot, id, blob, seq, photoId) {
-    if (seq !== viewerRequestSeq) return false;
+  /* `wanted`, when given, says whether the picture still serves instead of `seq`: the drafts of a
+     drag are shown even though she already moved again. */
+  async function decodeImage(slot, id, blob, seq, photoId, wanted) {
+    const stale = wanted ? function () { return !wanted(); }
+      : function () { return seq !== viewerRequestSeq; };
+    if (stale()) return false;
     if (!blob) throw new Error("Prévia indisponível");
     const el = byId(id);
     /* TELA-RAPIDA: decoded aside first, so the picture on show stays until this one is ready. */
@@ -170,7 +174,7 @@
       URL.revokeObjectURL(url);
       throw err;
     }
-    if (seq !== viewerRequestSeq) {
+    if (stale()) {
       URL.revokeObjectURL(url);
       return false;
     }

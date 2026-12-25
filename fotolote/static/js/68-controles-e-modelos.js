@@ -28,16 +28,27 @@
       scheduleDraftPreview();
     }
     input.addEventListener("input", changed);
+    /* A key held repeats "change" at every step: the full picture waits for it to come up. */
+    let keyHeld = false;
+    input.addEventListener("keydown", function (ev) {
+      if (/^(Arrow|Page|Home|End)/.test(ev.key || "")) keyHeld = true;
+    });
     /* Letting go of the control saves it on this photo, by itself. */
+    input.addEventListener("change", function () { if (!keyHeld) draftRelease(); });
     input.addEventListener("change", function () { autosaveCommit(saveKey); });
     ["pointerup", "pointercancel", "blur", "keyup"].forEach(function (name) {  /* F33 */
-      input.addEventListener(name, function () { autosaveRelease(saveKey); });
+      input.addEventListener(name, function () {
+        keyHeld = false;
+        draftRelease();
+        autosaveRelease(saveKey);
+      });
     });
     /* Double click on the name brings only this control back to zero. */
     byId(row[0].replace("ctrl-", "lbl-")).addEventListener("dblclick", function (ev) {
       ev.preventDefault();
       input.value = "0";
       changed();
+      draftRelease();
       autosaveCommit(saveKey);
     });
   });
@@ -48,6 +59,7 @@
     btn.setAttribute("aria-pressed", state.bw ? "true" : "false");
     btn.textContent = state.bw ? "Preto e Branco: Ligado" : "Preto e Branco: Desligado";
     scheduleDraftPreview();
+    draftRelease();
     autosaveCommit("bw");
   });
 
@@ -62,6 +74,7 @@
       bw: false,
     });
     scheduleDraftPreview();
+    draftRelease();
     autosaveCommit(AUTOSAVE_ALL);
   });
 

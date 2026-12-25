@@ -2,11 +2,14 @@
 
 import contextlib
 import hashlib
+import io
 import json
 import os
 import re
+import shutil
 import stat
 import threading
+import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -23,7 +26,14 @@ from .develop import MAX_PIXELS, encode, load_linear
 from .develop import reduce as develop_reduce  # E1-IMAGEM
 from .inventory import digest, linked
 
+# F46: the disk ceiling is a part of the free space, between these two; unused previews expire
 DEFAULT_MAX_BYTES = 200 * 1024 * 1024
+MAX_DISK_BYTES = 2 * 1024 * 1024 * 1024
+FREE_SHARE = 0.05
+UNUSED_SECONDS = 30 * 86400
+RENEW_AFTER = 86400  # a used file has its date renewed at most once a day
+# F46: part of every cache key; raise only the kind whose calculation changed
+CALC_VERSION = {"jpeg": 1, "nef": 1}
 DEFAULT_MAX_SIZE = 1024
 DETAIL_SIZE = 2400  # long side of the enlarged preview asked for when she zooms in (F26)
 DETAIL_WORKERS = 2  # detail previews decoded side by side: they are big
@@ -116,6 +126,19 @@ def validate_outside_source(target_path, source_dir):
         ):
             raise ValueError("Destino não pode ficar dentro da pasta de origem")
     return target
+
+
+def _calc_version(kind):
+    return CALC_VERSION["nef" if kind == "nef" else "jpeg"]
+
+
+def _disk_ceiling(folder):
+    """About 5% of the free space, between 200 MB and 2 GB; the minimum when unknown."""
+    try:
+        free = shutil.disk_usage(_deepest_existing(folder)).free
+    except OSError:
+        return DEFAULT_MAX_BYTES
+    return min(max(int(free * FREE_SHARE), DEFAULT_MAX_BYTES), MAX_DISK_BYTES)
 
 
 def _fit_long_side(linear, size):
@@ -220,10 +243,10 @@ def _load_proxy_linear(path, kind, max_size, native=False):
 class ProxyCache:
     """Half-resolution sRGB+ICC JPEG proxy cache with strict LRU byte budget enforcement."""
 
-    def __init__(
-        self, cache_dir, max_bytes=DEFAULT_MAX_BYTES, max_size=DEFAULT_MAX_SIZE, source_dir=None
-    ):
-        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
+    def __init__(self, cache_dir, max_bytes=None, max_size=DEFAULT_MAX_SIZE, source_dir=None):
+        if max_bytes is not None and (
+            isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0
+        ):
             raise ValueError("Limite de bytes inválido")
         if (
             isinstance(max_size, bool)
@@ -232,6 +255,7 @@ class ProxyCache:
         ):
             raise ValueError("Tamanho máximo inválido")
         self.cache_dir = validate_outside_source(cache_dir, source_dir)
+        max_bytes = _disk_ceiling(self.cache_dir) if max_bytes is None else max_bytes
         self.max_bytes = max_bytes
         self.max_size = max_size
         self._clock = 0
@@ -291,6 +315,28 @@ class ProxyCache:
             self._hits += 1 if hit else 0
             self._misses += 1 if miss else 0
             self._access[name] = self._next_tick()
+        if not miss:
+            self._renew(name)
+
+    def _renew(self, name):
+        """The date on disk says when the file was last used (see `expire`)."""
+        path = self.cache_dir / name
+        with contextlib.suppress(OSError):
+            if time.time() - path.lstat().st_mtime > RENEW_AFTER and not linked(path):
+                os.utime(path)
+
+    def expire(self):
+        """Delete the program's own previews that nobody used for 30 days."""
+        limit = time.time() - UNUSED_SECONDS
+        with contextlib.suppress(OSError):
+            for path in self._reserved_entries():
+                with contextlib.suppress(OSError):  # one stubborn file does not stop the rest
+                    info = path.lstat()
+                    if info.st_mtime >= limit or linked(path) or not stat.S_ISREG(info.st_mode):
+                        continue
+                    with self._state:
+                        if path.name not in self._key_locks:
+                            self._remove(path.name)
 
     @contextmanager
     def _key_lock(self, name):
@@ -307,8 +353,8 @@ class ProxyCache:
                 if entry[1] == 0:
                     self._key_locks.pop(name, None)
 
-    def _cache_key(self, expected_sha256, variant, effective_controls, size=None):
-        parts = [expected_sha256, variant, self.max_size, effective_controls]
+    def _cache_key(self, expected_sha256, variant, effective_controls, size=None, kind="jpeg"):
+        parts = [expected_sha256, variant, self.max_size, effective_controls, _calc_version(kind)]
         if size is not None:  # the screen level keeps the name it always had
             parts.append({"size": size})
         payload = json.dumps(parts, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -338,14 +384,34 @@ class ProxyCache:
         controls=None,
         variant="after",
         size=None,
+        draft=False,
     ):
         """(path, JPEG bytes), read while nothing may evict or rebuild the file.
 
         Never needs the server lock: one lock per cache file, and few decodings at a time.
+        `draft` is the picture that follows the slider: (None, bytes), see `_draft`.
         """
+        if draft:
+            return None, self._draft(source_dir, rel_path, kind, expected_sha256, controls)
         return self._preview(
             source_dir, rel_path, kind, expected_sha256, controls, variant, size, read=True
         )
+
+    def _draft(self, source_dir, rel_path, kind, expected_sha256, controls):
+        """F46: the screen picture without noise reduction nor sharpening, only in memory.
+
+        It shares the reduced linear picture of the full preview (a bounded memory) and
+        writes nothing to disk.
+        """
+        validate_outside_source(self.cache_dir, source_dir)
+        rel = Path(rel_path)
+        if rel.is_absolute() or ".." in rel.parts:
+            raise ValueError("Caminho relativo inválido")
+        effective = self._thumb_controls(controls)  # no noise reduction, no sharpening
+        image = self._render(Path(source_dir) / rel, kind, expected_sha256, effective, None)
+        buffer = io.BytesIO()
+        image.save(buffer, "JPEG", quality=92, subsampling=0, icc_profile=SRGB.tobytes())
+        return buffer.getvalue()
 
     def _preview(
         self, source_dir, rel_path, kind, expected_sha256, controls, variant, size, read=False
@@ -367,7 +433,7 @@ class ProxyCache:
         )
         # DETALHE: manual detail is only real at full size (native_crop); same key, same pixels
         effective = tone.without_detail(effective)
-        key = self._cache_key(expected_sha256, variant, effective, size)
+        key = self._cache_key(expected_sha256, variant, effective, size, kind)
         self.cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         target = self.cache_dir / f"{key}.jpg"
         built = False
@@ -393,11 +459,14 @@ class ProxyCache:
         return target, data
 
     def _build_preview(self, src_file, kind, expected_sha256, effective, size, target):
+        image = self._render(src_file, kind, expected_sha256, effective, size)
+        self._write_jpeg(image, target, 92)
+
+    def _render(self, src_file, kind, expected_sha256, effective, size):
         self._check_source(src_file, expected_sha256)  # E1-IMAGEM
         linear = self._linear_base(src_file, kind, expected_sha256, size)  # E1-IMAGEM
         linear = geometry.apply(linear, effective.get("geometry"))  # turn and crop before tone
-        image = encode(tone.apply(linear, effective))
-        self._write_jpeg(image, target, 92)
+        return encode(tone.apply(linear, effective))
 
     # E1-IMAGEM-BEGIN
     def _check_source(self, src_file, expected_sha256):
@@ -618,10 +687,14 @@ class ProxyCache:
         effective = tone.normalize_controls(controls if controls is not None else tone.neutral())
         return {**tone.without_detail(effective), "denoise": 0.0, "sharpen": 0.0}
 
-    def thumbnail_tag(self, expected_sha256, controls=None, size=THUMB_SIZE):
+    def thumbnail_tag(self, expected_sha256, controls=None, size=THUMB_SIZE, kind="jpeg"):
         """Name of the thumbnail of these controls (its ETag), known without building it."""
-        key = self._thumb_key(expected_sha256, "thumb", size, self._thumb_controls(controls))
-        return key[-32:]
+        effective = self._thumb_controls(controls)
+        return self._thumb_name(expected_sha256, kind, size, effective)[-32:]
+
+    def _thumb_name(self, expected_sha256, kind, size, effective):
+        version = _calc_version(kind)
+        return self._thumb_key(expected_sha256, "thumb", size, effective, version)
 
     def get_thumbnail(
         self, source_dir, rel_path, kind, expected_sha256, controls=None, size=THUMB_SIZE
@@ -654,7 +727,7 @@ class ProxyCache:
         effective = self._thumb_controls(controls)
         self.cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         target = self.cache_dir / (
-            self._thumb_key(expected_sha256, "thumb", size, effective) + ".jpg"
+            self._thumb_name(expected_sha256, kind, size, effective) + ".jpg"
         )
         evict = False
         with self._key_lock(target.name):
@@ -675,7 +748,8 @@ class ProxyCache:
         return target, data
 
     def _build_thumbnail(self, src_file, kind, expected_sha256, effective, size, target):
-        base = self.cache_dir / (self._thumb_key(expected_sha256, "thumb-base", size) + ".jpg")
+        name = self._thumb_key(expected_sha256, "thumb-base", size, _calc_version(kind))
+        base = self.cache_dir / (name + ".jpg")
         with self._key_lock(base.name):
             pixels = self._base_pixels(base)
             if pixels is None:

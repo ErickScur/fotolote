@@ -359,21 +359,29 @@
   /* F26: leave the marked photos out of the recording, or put them back, in one step. */
   async function ovLeaveSelected() {
     if (ov.busy || !state.sessionId || !sel.ids.size) return;
-    autosaveFlush();
-    await autosaveIdle();
-    const blocked = alertsHoldMessage() || autosaveHoldMessage();
-    if (blocked) { showBanner(blocked); return; }
+    /* What was selected, and the sense, as on the screen when she asked. */
+    const sid = state.sessionId;
     const picked = Array.from(sel.ids);
     const map = photosMap();
     const allOut = picked.every(function (id) { return map[id] && map[id].left_out; });
+    autosaveFlush();
+    await autosaveIdle();
+    if (ov.busy || sid !== state.sessionId) return;
+    const blocked = alertsHoldMessage() || picked.map(autosaveHoldMessage).find(Boolean);
+    if (blocked) { showBanner(blocked); return; }
     ovSetBusy(true);
     ovWorking(picked.length);  /* TELA-RAPIDA */
     try {
-      const res = await requestServer(
-        ovBase() + "/left-out", "POST", { source_ids: picked, fora: !allOut }
-      );
+      const path = ovBase() + "/left-out";
+      const res = await autosaveAfter(async function () {
+        const answer = await requestServer(
+          path, "POST", { source_ids: picked, fora: !allOut }, { queued: true }
+        );
+        leftOutAdopt(sid, answer);
+        if (!answer.mudaram) await leftOutReadAgain(sid, picked, !allOut);
+        return answer;
+      });
       const n = Number(res.mudaram) || 0;
-      if (res.state) ingestSessionState(res.state);
       ovShowResult(
         !n ? "Nada mudou: essas fotos já estavam assim."
           : allOut

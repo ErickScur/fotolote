@@ -34,6 +34,9 @@ function harness(opts = {}) {
     blurLog = [],
     fetchLog = [],
     thumbCalls = [],
+    wire = Boolean(opts.wire), /* each answer is a copy, as over the network */
+    tags = Boolean(opts.tags), /* each picture says which request made it */
+    decodes = [],
     noSmallThumbs = Boolean(opts.noSmallThumbs),
     storage = new Map(Object.entries(opts.storage || {}));
   let mode = "ok",
@@ -147,6 +150,11 @@ function harness(opts = {}) {
         await fn({ target: this, preventDefault() {}, ...ev });
     }
     decode() {
+      if (decode === "hold") {
+        const d = deferred();
+        decodes.push(d);
+        return d.promise;
+      }
       return decode === "fail"
         ? Promise.reject(new Error("decode"))
         : Promise.resolve();
@@ -270,7 +278,7 @@ function harness(opts = {}) {
         }
       : {}),
     URL: {
-      createObjectURL: () => `blob:${++blobId}`,
+      createObjectURL: (b) => `blob:${++blobId}` + (b && b.tag ? `#${b.tag}` : ""),
       revokeObjectURL: (url) => revoked.push(url),
     },
     setInterval() {},
@@ -420,9 +428,10 @@ function harness(opts = {}) {
           return d.promise;
         }
         if (mode === "fail") throw Error("network");
-        return { ok: true, blob: async () => ({}) };
+        const tag = tags && (opts.body ? JSON.stringify(JSON.parse(opts.body).controls) : path);
+        return { ok: true, blob: async () => (tag ? { tag } : {}) };
       }
-      return { ok: true, json: async () => data };
+      return { ok: true, json: async () => (wire ? structuredClone(data) : data) };
     },
   };
   vm.runInNewContext(
@@ -498,6 +507,7 @@ function harness(opts = {}) {
     approvals,
     mode: (x) => (mode = x),
     decode: (x) => (decode = x),
+    decodes,
     listeners,
     key: async (key, target = { tagName: "BODY" }) => {
       for (const f of listeners.keydown || [])
@@ -4555,6 +4565,10 @@ function l05Server(h, over = {}) {
     });
   const touched = () => (h.data.summary = { ...h.data.summary, ...counts(), can_undo: true });
   h.data.summary = { ...h.data.summary, ...counts() };
+  /* F46, contract C3: only the photos that changed, the counts and the groups; no "state". */
+  const short = (ids) => structuredClone({
+    fotos: ids.map(byId), summary: h.data.summary, groups: h.data.groups,
+  });
   const OK = (body) => ({ status: 200, body });
   const reach = (body) => {
     const ids = [...new Set(body.source_ids)];
@@ -4599,7 +4613,7 @@ function l05Server(h, over = {}) {
       const moving = ids.filter((id) => Boolean(byId(id).left_out) !== body.fora);
       for (const id of moving) byId(id).left_out = body.fora;
       if (moving.length) touched();
-      return OK({ mudaram: moving.length, sem_leitura: 0, state: whole() });
+      return OK({ mudaram: moving.length, sem_leitura: 0, ...short(moving) });
     }
     const one = route.match(/^photos\/([^/]+)\/(left-out|follow-group)$/);
     if (one) {
@@ -4607,6 +4621,7 @@ function l05Server(h, over = {}) {
       if (one[2] === "left-out") p.left_out = body.fora;
       else p.is_exception = false;
       touched();
+      if (one[2] === "left-out") return OK({ mudou: true, ...short([p.id]) });
       return OK({ mudou: true, state: whole() });
     }
     if (route === "approve-ready") {

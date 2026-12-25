@@ -288,7 +288,10 @@
     /* F33: followed from before the wait, so nothing says "Salvo" meanwhile */
     const ticket = saveTicket(path, opts.method, payload);
     /* F25: an action never overtakes an adjustment that is still being saved. */
-    if (auto.pending && opts.method !== "GET" && !/\/autosave$/.test(path)) await autosaveIdle();
+    /* `queued`: already in its turn among the saves, waiting for them would wait for itself. */
+    if (auto.pending && opts.method !== "GET" && !/\/autosave$/.test(path) && !opts.queued) {
+      await autosaveIdle();
+    }
     if (ticket) ticket.before = saveUi.at;
     let resp;
     try {

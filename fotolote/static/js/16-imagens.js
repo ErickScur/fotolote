@@ -267,28 +267,49 @@
     draftRun.lastSeq = reqSeq;  /* TELA-RAPIDA */
     updateDecisionButtons();
     showBanner(draftDirty ? decisionBlockedMessage() : "");
-    if (draftDebounceTimer) clearTimeout(draftDebounceTimer);
     const photo = currentPhoto();
-    const controls = draftControls();
+    draftRun.want = { photo: photo, controls: draftControls(), reqSeq: reqSeq };
+    draftRun.owed = photo ? photo.id : null;
     loupeSync();  /* DETALHE */
-    draftDebounceTimer = setTimeout(function () {
-      draftDebounceTimer = null;
-      if (!photo || !photo.readable || !state.sessionId || state.currentStep !== 2 || reqSeq !== viewerRequestSeq) {
-        draftSettled();
-        return;
-      }
-      /* TELA-RAPIDA: one draft on its way at a time; what waits is only the last position. */
-      draftRun.next = { photo: photo, controls: controls, reqSeq: reqSeq, nav: draftRun.nav };
-      if (!draftRun.busy) draftPump();
-      else draftSettled();
-    }, 110);
+    /* A steady pace: moving again never puts the next draft off, it only changes what it asks. */
+    if (!draftDebounceTimer) draftDebounceTimer = setTimeout(draftSend, DRAFT_PACE_MS);
+  }
+
+  /* Asks for the last position wanted: light while she drags, `full` once she lets go. */
+  function draftSend(full) {
+    draftDebounceTimer = null;
+    const want = draftRun.want;
+    if (!want || !want.photo || !want.photo.readable || !state.sessionId
+        || state.currentStep !== 2 || want.reqSeq !== viewerRequestSeq) {
+      draftSettled();
+      return;
+    }
+    /* TELA-RAPIDA: one draft on its way at a time; what waits is only the last position. */
+    draftRun.next = Object.assign({ nav: draftRun.nav, full: full === true }, want);
+    if (!draftRun.busy) draftPump();
+    else draftSettled();
+  }
+
+  /* She let go: one complete picture of where the controls are, and only one. */
+  function draftRelease() {
+    const photo = currentPhoto();
+    if (!photo || draftRun.owed !== photo.id) return;
+    draftRun.owed = null;
+    if (draftDebounceTimer) clearTimeout(draftDebounceTimer);
+    draftRun.lastSeq = viewerRequestSeq;
+    draftRun.want = { photo: photo, controls: draftControls(), reqSeq: viewerRequestSeq };
+    draftSend(true);
   }
 
   /* TELA-RAPIDA-BEGIN: drafts go one by one; a new photo or step calls off the one on its way. */
-  const draftRun = { busy: false, next: null, ctrl: null, nav: 0, lastSeq: 0 };
+  const DRAFT_PACE_MS = 60;
+  const draftRun = {
+    busy: false, next: null, ctrl: null, nav: 0, lastSeq: 0, want: null, owed: null,
+  };
 
   function draftCallOff() {
     draftRun.nav += 1;
+    draftRun.owed = null;
     draftRun.next = null;
     if (draftRun.ctrl) draftRun.ctrl.abort();
     draftRun.ctrl = null;
@@ -317,17 +338,19 @@
     draftRun.ctrl = ctrl;
     try {
       const blob = await requestDraftBlob(
-        photo.id, job.controls, ctrl ? ctrl.signal : undefined, true
+        photo.id, job.controls, ctrl ? ctrl.signal : undefined, !job.full
       );
       if (blob === DRAFT_REPLACED || job.nav !== draftRun.nav) return;
-      const latest = job.reqSeq === viewerRequestSeq;
-      if (!latest && (!blob || state.selectedPhotoId !== photo.id
-          || viewerRequestSeq !== draftRun.lastSeq)) return;
-      /* A position she already passed still shows while the last one is on its way. */
-      const seq = latest ? job.reqSeq : viewerRequestSeq;
-      if (await decodeImage("after", "img-after", blob, seq, photo.id)) {
+      if (!blob && job.reqSeq !== viewerRequestSeq) return;
+      /* A position she already passed still shows while the next one is on its way: only her
+         moves may have happened since. Drafts go one by one, so none covers a newer one. */
+      const wanted = function () {
+        return job.nav === draftRun.nav && state.selectedPhotoId === photo.id
+          && (job.reqSeq === viewerRequestSeq || viewerRequestSeq === draftRun.lastSeq);
+      };
+      if (await decodeImage("after", "img-after", blob, job.reqSeq, photo.id, wanted)) {
         applyTransformToImages();
-        if (!latest) return;
+        if (job.reqSeq !== viewerRequestSeq) return;
         viewerBusy(false);
         proposalReady = true;
         updateDecisionButtons();
