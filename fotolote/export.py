@@ -23,15 +23,15 @@ import sys
 import threading
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import numpy as np
 import rawpy
-from PIL import Image, ImageCms, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 from photoqa.core import guarded_warnings
-from photoqa.core import inspect as qa_inspect
 
 from . import develop, geometry, tone
 from .inventory import digest
@@ -39,7 +39,6 @@ from .preview import _deepest_existing, validate_outside_source
 from .session import load_session
 
 ENGINE_VERSION = "fotolote-export-2"
-QA_MAX_PIXELS = 25_000_000  # photoqa.core.MAX_PIXELS; larger outputs use their own check
 FALLBACK_PIXELS = 24_000_000
 COPYRIGHT_LIMIT = 200
 CREATOR_LIMIT = 120
@@ -546,7 +545,35 @@ def render_linear(path, kind, controls):
     """Full-resolution linear sRGB (float32, upright) with the recipe applied."""
     linear = load_full_linear(path, kind)
     linear = geometry.apply(linear, controls.get("geometry"))  # turn and crop before tone
-    return tone.apply(linear, controls)
+    return _apply_strips(linear, controls)
+
+
+# F44-BEGIN filtros em faixas
+STRIP_ROWS = 160  # at 256 and 192 the 24 MP rehearsal did not clearly reach 30% less peak memory
+_STRIPS = ThreadPoolExecutor(max_workers=max(1, min(4, os.cpu_count() or 1)))
+
+
+def _apply_strips(linear, controls):
+    """`tone.apply` in overlapping horizontal strips: the same pixels, sooner and in less memory.
+
+    Manual detail already runs in tiles of its own, so it keeps the whole-picture path.
+    """
+    rows, margin = linear.shape[0], tone.DETAIL_MARGIN
+    if rows <= STRIP_ROWS or controls.get("detail"):
+        return tone.apply(linear, controls)
+    out = np.empty(linear.shape, np.float32)
+
+    def one(top):
+        up = max(top - margin, 0)
+        done = tone.apply(linear[up : top + STRIP_ROWS + margin], controls)
+        out[top : top + STRIP_ROWS] = done[top - up : top - up + STRIP_ROWS]
+
+    for _ in _STRIPS.map(one, range(0, rows, STRIP_ROWS)):
+        pass
+    return out
+
+
+# F44-END filtros em faixas
 
 
 # ----------------------------------------------------------------------------- colour/ICC
@@ -755,16 +782,15 @@ def encode_jpeg(linear, profile, color_space, capture, copyright_text, creator):
 
 
 def validate_output(path, expected_size):
-    """Decode fully and check size, ICC and orientation; photoqa up to its pixel limit."""
+    """Decode fully and check size, orientation and that the ICC is exactly one of ours.
+
+    No colour conversion here: that our profiles convert to sRGB is proved by the tests.
+    """
     try:
-        if expected_size[0] * expected_size[1] <= QA_MAX_PIXELS:
-            report = qa_inspect(path)
-            ok = (report["width"], report["height"]) == tuple(expected_size)
-        else:
-            ok = _inspect_large(path, expected_size)
+        ok = _inspect_large(path, expected_size)
     except ExportError:
         raise
-    except Exception:  # noqa: BLE001 - any decode/profile failure means the output is unusable
+    except Exception:  # noqa: BLE001 - any decode failure means the output is unusable
         ok = False
     if not ok:
         raise ExportError("A foto gravada não passou na conferência.")
@@ -776,10 +802,8 @@ def _inspect_large(path, expected_size):
             return False
         if image.size != tuple(expected_size) or image.getexif().get(274, 1) != 1:
             return False
-        icc = image.info.get("icc_profile")
-        if not icc:
+        if image.info.get("icc_profile") not in (srgb_profile(), adobe_rgb_profile()):
             return False
-        ImageCms.ImageCmsProfile(io.BytesIO(icc))
         image.load()
     return True
 

@@ -995,7 +995,7 @@ def test_destination_that_is_a_regular_file_is_refused(tmp_path):
 def test_validate_output_handles_images_above_photoqa_limit(tmp_path):
     big = tmp_path / "grande.jpg"
     width, height = 5200, 5000  # 26 MP > photoqa limit of 25 MP
-    icc = SRGB.tobytes()
+    icc = export.srgb_profile()
     Image.new("RGB", (width, height), (90, 120, 150)).save(big, "JPEG", icc_profile=icc)
     assert width * height > 25_000_000
     with pytest.raises(Exception):  # noqa: B017 - documents why photoqa alone is not enough
@@ -1013,15 +1013,15 @@ def test_validate_output_handles_images_above_photoqa_limit(tmp_path):
         export.validate_output(no_icc, (40, 30))
 
 
-def test_small_outputs_are_validated_with_photoqa(tmp_path, monkeypatch):
+def test_outputs_are_validated_before_they_get_the_final_name(tmp_path, monkeypatch):
     seen = []
-    real = export.qa_inspect
+    real = export.validate_output
 
     def spy(path, *args, **kwargs):
         seen.append(Path(path).name)
         return real(path, *args, **kwargs)
 
-    monkeypatch.setattr(export, "qa_inspect", spy)
+    monkeypatch.setattr(export, "validate_output", spy)
     rev, _source, dest = build(tmp_path, names=("a.jpg",))
     export.run_export(rev, dest)
     assert len(seen) == 1 and TEMP_PATTERN.match(seen[0])
