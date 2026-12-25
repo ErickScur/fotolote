@@ -1,0 +1,478 @@
+/* TELA-RAPIDA-BEGIN: abertura com andamento, foto provisória, sinais de trabalho e corte leve */
+.open-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.open-progress h2 {
+  margin: 0;
+  font-size: 22px;
+}
+
+.open-progress-eta {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.open-progress-photo {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewer-loading {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  z-index: 5;
+  margin: 0;
+  padding: 4px 12px;
+  border-radius: var(--radius);
+  transform: translateX(-50%);
+  background: var(--scrim);
+  color: var(--text);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+/* The small picture of the strip, standing in until the photo itself arrives. */
+img.provisional {
+  outline: 2px dashed var(--control-line);
+}
+
+.presets-list.presets-busy {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.autosave-saved::after {
+  content: " ✓";
+  color: var(--ok);
+  font-weight: 700;
+}
+
+/* COR-DE-FOTO-BEGIN: darkens the part of the photo that the crop leaves out */
+.crop-mask {
+  position: absolute;
+  background: rgba(0, 0, 0, 0.62);
+  pointer-events: none;
+}
+/* COR-DE-FOTO-END */
+/* TELA-RAPIDA-END */
+
+/* F32-BEGIN */
+.selection-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; max-height: 25vh; overflow: auto; }
+.selection-grid label { display: flex; flex-direction: column; overflow-wrap: anywhere; padding: 8px; border: 1px solid var(--line); }
+.selection-grid img { height: 100px; width: 100%; object-fit: contain; }
+.selection-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 0; }
+/* F32-END */
+
+/* F36-BEGIN */
+#all-options { max-height: 240px; overflow: auto; }
+#all-options[open] { grid-column: 1 / -1; }
+#all-options > summary::after { margin: 0 0 0 4px; }
+#all-options > summary {
+  min-height: 40px;
+  gap: 4px;
+  justify-content: center;
+  white-space: nowrap;
+  font-size: 13px;
+  padding: 4px 8px;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius);
+  background: var(--card);
+  font-weight: 600;
+}
+#all-fields { border: 1px solid var(--line); border-radius: var(--radius); }
+#all-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+#all-fields label { display: flex; align-items: center; gap: 6px; }
+#all-options > label { display: block; margin: 6px 0; }
+#all-intensity { width: 65px; }
+#all-examples { display: flex; gap: 12px; }
+#all-examples figure { margin: 0; }
+/* F36-END */
+
+/* F33-BEGIN: the ensaio on screen, whether it is saved, and "Seus ensaios" */
+.save-box {
+  display: grid;
+  grid-template-columns: minmax(0, auto) auto;
+  grid-template-areas: "name retry" "state retry";
+  align-items: center;
+  column-gap: 10px;
+  max-width: 340px;
+  line-height: 1.3;
+}
+
+.session-name {
+  grid-area: name;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+  font-size: 15px;
+}
+
+.save-state {
+  grid-area: state;
+  color: var(--muted);
+  font-size: 13.5px;
+  white-space: nowrap;
+}
+
+.save-state.save-failed {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.save-retry {
+  grid-area: retry;
+  min-height: 36px;
+  padding: 4px 12px;
+  font-size: 14px;
+}
+
+.switch-warning {
+  border-color: var(--warn);
+}
+
+/* With the list on screen step 1 does not scroll: the list scrolls inside itself. */
+.step-panel.start.has-library {
+  display: flex;
+  flex-direction: column;
+}
+
+.has-library .welcome-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 100%;
+  width: 100%;
+}
+
+.has-library .welcome-card > * {
+  flex: none;
+}
+
+.has-library .welcome-card > .library-panel {
+  flex: 0 1 auto;
+  min-height: 130px;
+  display: flex;
+  flex-direction: column;
+}
+
+.has-library .welcome-card > .summary-box {
+  order: -1;
+  margin: 0 0 10px;
+  padding: 0 0 10px;
+  border-top: 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.has-library .welcome-card > h1,
+.has-library .welcome-card > .lead {
+  order: -2;
+}
+
+.library-search-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.library-search-label {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.library-undo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+.library-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 4px 0 0;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 0 1 auto;
+}
+
+.lib-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+.lib-item.lib-hidden {
+  border-style: dashed;
+  background: transparent;
+}
+
+.lib-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.lib-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.lib-name {
+  overflow-wrap: anywhere;
+  font-size: 18px;
+}
+
+.lib-open {
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.lib-meta {
+  color: var(--muted);
+  font-size: 15px;
+}
+
+.lib-warn {
+  color: var(--danger);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.lib-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.lib-actions .btn-primary,
+.lib-actions .btn-secondary {
+  min-width: 130px;
+  font-size: 17px;
+}
+
+.lib-actions .lib-hide {
+  min-height: 36px;
+  border-color: transparent;
+  font-weight: 400;
+  font-size: 14px;
+  text-decoration: underline;
+}
+
+.library-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+}
+
+.library-back {
+  align-self: flex-start;
+  margin-bottom: 10px;
+}
+/* While she shows where the folder is, that panel is what matters: the card gets compact. */
+.workspace:has(#origin-notice:not(.hidden)) .has-library :is(.summary-grid, .library-search-row,
+  .lead) {
+  display: none;
+}
+
+.library-error {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius);
+}
+
+.library-error p {
+  margin: 0 0 8px;
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* With the relink panel open its button is the orange one. */
+.workspace:has(#origin-notice:not(.hidden)) .has-library #btn-go-step2 {
+  background: var(--card);
+  color: var(--text);
+  border-color: var(--line);
+}
+
+/* F33-END */
+
+/* F34-BEGIN: menu of the ensaio and the windows of copy, restore and settings */
+.save-box {
+  grid-template-columns: minmax(0, max-content) auto auto;
+  grid-template-areas: "name menu retry" "state menu retry";
+  justify-content: start;
+  /* A long name gives way (dots, full in the title) before the top line breaks. */
+  flex: 1 1 200px;
+  min-width: 0;
+  max-width: 440px;
+}
+
+.ensaio-menu-box {
+  grid-area: menu;
+  position: relative;
+}
+
+.ensaio-menu-button {
+  min-height: 36px;
+  padding: 4px 12px;
+  font-size: 14px;
+}
+
+.ensaio-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 240px;
+  padding: 6px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px var(--shadow);
+}
+
+.ensaio-menu .btn {
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.restore-entry {
+  text-decoration: underline;
+}
+
+.folder-form > .restore-entry {
+  margin: 10px 10px 0 0;
+}
+
+/* The window never passes the screen: its middle scrolls and the buttons stay in sight. */
+.f34-card {
+  display: flex;
+  flex-direction: column;
+  max-width: 640px;
+  max-height: 100%;
+  padding: 20px 24px;
+}
+
+.f34-card h2 {
+  margin: 0 0 10px;
+}
+
+.f34-card > :not(.f34-body) {
+  flex: none;
+}
+
+.f34-body {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 4px 2px 2px;
+}
+
+.f34-body p {
+  margin: 0 0 10px;
+}
+
+.f34-block {
+  margin: 0 0 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.f34-block h3 {
+  margin: 0 0 4px;
+  font-size: 18px;
+}
+
+.f34-body > .f34-block:last-child {
+  border-bottom: 0;
+  margin-bottom: 0;
+}
+
+.f34-card .folder-input-row {
+  flex-wrap: wrap;
+}
+
+.f34-card .text-input {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.f34-strong {
+  font-weight: 700;
+}
+
+.f34-path {
+  overflow-wrap: anywhere;
+}
+
+.f34-card .export-message {
+  margin: 10px 0 0;
+  color: var(--text);
+}
+
+.f34-card .export-message:empty {
+  display: none;
+}
+
+.f34-card .progress-bar {
+  margin-top: 10px;
+}
+
+.f34-card .modal-actions {
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+/* F34-END */
+
+/* F34-BEGIN */
+#restore-info {
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+
+#restore-file-input {
+  flex-basis: 100%;
+}
+
+#restore-window .modal-actions .btn {
+  padding-left: 14px;
+  padding-right: 14px;
+}
+/* F34-END */
+

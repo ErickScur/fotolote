@@ -1,0 +1,516 @@
+/* Welcome & Summary cards */
+.welcome-card {
+  max-width: 860px;
+  margin: 24px auto;
+  padding: 32px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.welcome-card h1 {
+  margin-top: 0;
+  font-size: 28px;
+}
+
+.lead {
+  color: var(--muted);
+  font-size: 18px;
+  margin-bottom: 24px;
+}
+
+.field-label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 8px;
+  font-size: 18px;
+}
+
+.folder-input-row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.text-input {
+  flex: 1;
+  min-width: 280px;
+  padding: 12px 16px;
+  font-size: 18px;
+}
+
+.summary-box {
+  margin-top: 28px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 16px;
+  margin: 20px 0 24px;
+}
+
+.stat-card {
+  background: var(--card);
+  padding: 18px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stat-number {
+  font-size: 30px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.stat-label {
+  color: var(--muted);
+  font-size: 16px;
+}
+
+.helper-text {
+  margin: 0;
+  color: var(--muted);
+  font-size: 16px;
+}
+
+.select-input {
+  width: 100%;
+  padding: 8px 12px;
+}
+
+/* Viewer */
+.pane-tag,
+.floating-tag {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  padding: 5px 12px;
+  border-radius: var(--radius);
+  background: var(--scrim);
+  color: var(--text);
+  font-weight: 600;
+  font-size: 16px;
+  z-index: 2;
+}
+
+.pane-tag-accent {
+  border: 1px solid var(--accent);
+}
+
+/* Badges */
+.badge-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.badge {
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  font-size: 15px;
+  font-weight: 600;
+  background: var(--warn-surface);
+  color: var(--warn);
+}
+
+.badge-alert {
+  background: var(--danger-surface);
+  color: var(--danger);
+}
+
+.badge-approved {
+  background: var(--ok-surface);
+  color: var(--ok);
+}
+
+.badge-exception {
+  background: var(--selected);
+  color: var(--text);
+}
+
+/* Sliders */
+.unreadable-box,
+.export-notice {
+  padding: 22px;
+  border-radius: var(--radius);
+  background: var(--card);
+  border: 1px solid var(--line);
+  max-width: 540px;
+}
+
+.export-notice {
+  max-width: none;
+  margin: 18px 0;
+}
+
+/* Step 4: export */
+.export-block {
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.export-block h2,
+.export-progress-box h2 {
+  margin: 0 0 12px;
+  font-size: 22px;
+}
+
+.export-input {
+  display: block;
+  width: 100%;
+  margin-bottom: 14px;
+}
+
+.profile-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.profile-btn {
+  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  padding: 18px 20px;
+  border-radius: var(--radius);
+  border: 2px solid var(--control-line);
+  background: var(--card);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.profile-btn:disabled {
+  color: var(--muted);
+  border-style: dashed;
+  cursor: not-allowed;
+}
+
+.profile-btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--selected);
+}
+
+.profile-name {
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.profile-desc {
+  color: var(--muted);
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 18px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.check-row input {
+  width: 24px;
+  height: 24px;
+  accent-color: var(--accent);
+}
+
+.export-actions {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+
+.export-estimate,
+.export-progress-text,
+.export-result {
+  font-size: 18px;
+  min-height: 1.5em;
+}
+
+.export-message {
+  color: var(--danger);
+  font-weight: 600;
+  min-height: 1.5em;
+}
+
+.export-reason {
+  padding: 16px 20px;
+  border-radius: var(--radius);
+  border: 2px solid var(--warn);
+  background: var(--warn-surface);
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.progress-bar {
+  height: 28px;
+  border-radius: var(--radius);
+  background: var(--stage);
+  border: 1px solid var(--control-line);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  transition: width 0.3s ease;
+}
+
+.export-failures {
+  padding-left: 22px;
+  color: var(--muted);
+}
+
+.export-failures li {
+  margin: 6px 0;
+}
+
+/* Modal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--backdrop);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 50;
+}
+
+.modal-card {
+  max-width: 520px;
+  width: 100%;
+  background: var(--panel);
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius);
+  padding: 28px;
+  max-height: 100%;
+  overflow-y: auto;
+}
+
+.modal-card h2 {
+  margin-top: 0;
+}
+
+.modal-body-text {
+  font-size: 18px;
+  color: var(--text);
+  margin: 16px 0 24px;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+/* Disabled primary action stays readable but clearly unavailable */
+.btn-primary:disabled {
+  background: var(--card);
+  color: var(--muted);
+  border: 2px dashed var(--control-line);
+}
+
+.export-done-notice {
+  margin: 22px 0 8px;
+  padding: 14px 18px;
+  border-radius: var(--radius);
+  border: 1px solid var(--accent);
+  background: var(--card);
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  font-size: 18px;
+}
+
+.export-done-notice.hidden {
+  display: none !important;
+}
+
+.export-result:focus {
+  outline: none;
+}
+
+@media (max-width: 980px) {
+  .summary-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+.btn-quiet {
+  font-size: 15px;
+}
+
+.pick-note {
+  margin-top: 8px;
+}
+
+.close-confirm {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 20px;
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+  font-size: 18px;
+}
+
+.app-closed {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--stage);
+  color: var(--text);
+  font-size: 28px;
+}
+
+/* Modelos prontos: lista simples de escolha única (F26) */
+.presets-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 14px;
+}
+
+.presets-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.preset-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 4px 12px;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.preset-row:hover {
+  background: var(--panel);
+}
+
+.preset-row.selected {
+  border-color: var(--accent);
+  background: var(--selected);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  font-weight: 600;
+}
+
+
+.preset-suggested {
+  background: var(--ok-surface);
+  color: var(--ok);
+  border-radius: var(--radius);
+  padding: 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* F13: extra destination lines */
+.export-extras {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin: 16px 0;
+}
+
+.export-extra {
+  padding: 16px 18px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--card);
+}
+
+.export-extra .export-input {
+  margin-bottom: 0;
+}
+
+.export-extra .field-label {
+  margin-top: 12px;
+}
+
+.export-extra .field-label:first-child {
+  margin-top: 0;
+}
+
+.export-type-select {
+  display: block;
+  width: 100%;
+  max-width: 420px;
+  min-height: 48px;
+  font-size: 18px;
+}
+
+.export-row-estimate {
+  font-size: 17px;
+  min-height: 0;
+  margin: 6px 0;
+}
+
+.export-row-estimate:empty {
+  display: none;
+}
+
+.export-row-warn {
+  color: var(--danger);
+  font-weight: 600;
+  margin: 8px 0;
+}
+
+.export-dest-list {
+  list-style: none;
+  margin: 12px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 18px;
+}
+
+.export-dest-list > li {
+  padding: 12px 16px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--card);
+}
+
+.export-dest-list ul {
+  margin: 6px 0 0;
+  padding-left: 22px;
+  color: var(--muted);
+  font-size: 16px;
+}
+
+#btn-add-dest {
+  margin-top: 4px;
+}
+

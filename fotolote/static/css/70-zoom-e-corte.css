@@ -1,0 +1,478 @@
+/* VIEWER-ZOOM-BEGIN: the script places each photo (same scale and centre on both sides) */
+.pan-viewport .viewer-box {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: none;
+  max-height: none;
+}
+
+.pan-viewport img.viewer-box {
+  object-fit: contain;
+}
+
+.pan-viewport .geo-wrap.viewer-box > img {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  object-fit: contain;
+}
+
+.pan-viewport.zoomed {
+  cursor: grab;
+}
+
+.pan-viewport.dragging {
+  cursor: grabbing;
+}
+
+.pan-viewport:not(.zoomed) {
+  cursor: zoom-in;
+}
+
+.pan-viewport.zoomed:not(.dragging) {
+  cursor: zoom-out;
+}
+
+.status-banner-row {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  background: var(--selected);
+}
+
+.status-banner-row .status-banner {
+  flex: 1;
+  min-width: 0;
+}
+
+.banner-close {
+  flex: none;
+  margin: 3px 8px;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.banner-close:hover,
+.banner-close:focus-visible {
+  background: var(--hover);
+}
+/* VIEWER-ZOOM-END */
+
+/* CROP-UI-BEGIN: cortar e girar sobre a foto inteira */
+.compare-stage {
+  position: relative;
+}
+
+
+.crop-panel {
+  padding: 8px 12px 12px;
+}
+
+.crop-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.crop-controls.hidden,
+.crop-stage.hidden {
+  display: none;
+}
+
+.crop-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.crop-block h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.crop-ratios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.crop-chip {
+  flex: 1 1 auto;
+  min-height: 34px;
+  padding: 2px 8px;
+}
+
+
+.crop-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.crop-row .btn {
+  flex: 1 1 auto;
+}
+
+.crop-angle-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.crop-angle-row input[type="range"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  accent-color: var(--accent);
+}
+
+.crop-angle-row input[type="number"] {
+  width: 5.2em;
+  padding: 4px 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.crop-note {
+  margin: 0;
+}
+
+.crop-end {
+  margin-top: 4px;
+}
+
+.crop-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  overflow: hidden;
+  background: var(--stage);
+  touch-action: none;
+  user-select: none;
+  cursor: crosshair;
+}
+
+.crop-canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.crop-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  transform-origin: 50% 50%;
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+
+/* COR-DE-FOTO-BEGIN: the frame is drawn over the photo, so it is white on any picture */
+.crop-frame {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1.5px solid rgba(255, 255, 255, 0.95);
+  /* TELA-RAPIDA: the outside is darkened by .crop-mask (no huge shadow to repaint) */
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, transparent calc(33.333% - 0.5px), rgba(255, 255, 255, 0.45) calc(33.333% - 0.5px), rgba(255, 255, 255, 0.45) calc(33.333% + 0.5px), transparent calc(33.333% + 0.5px), transparent calc(66.666% - 0.5px), rgba(255, 255, 255, 0.45) calc(66.666% - 0.5px), rgba(255, 255, 255, 0.45) calc(66.666% + 0.5px), transparent calc(66.666% + 0.5px)),
+    linear-gradient(to bottom, transparent calc(33.333% - 0.5px), rgba(255, 255, 255, 0.45) calc(33.333% - 0.5px), rgba(255, 255, 255, 0.45) calc(33.333% + 0.5px), transparent calc(33.333% + 0.5px), transparent calc(66.666% - 0.5px), rgba(255, 255, 255, 0.45) calc(66.666% - 0.5px), rgba(255, 255, 255, 0.45) calc(66.666% + 0.5px), transparent calc(66.666% + 0.5px));
+}
+
+.crop-handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  background: #fff;
+  border: 1px solid rgba(0, 0, 0, 0.7);
+  transform: translate(-50%, -50%);
+}
+
+.crop-h-nw { left: 0; top: 0; }
+.crop-h-n { left: 50%; top: 0; }
+.crop-h-ne { left: 100%; top: 0; }
+.crop-h-w { left: 0; top: 50%; }
+.crop-h-e { left: 100%; top: 50%; }
+.crop-h-sw { left: 0; top: 100%; }
+.crop-h-s { left: 50%; top: 100%; }
+.crop-h-se { left: 100%; top: 100%; }
+/* COR-DE-FOTO-END */
+
+.crop-hint {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 4px;
+  margin: 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text);
+  text-shadow: 0 0 4px var(--backdrop), 0 0 2px var(--backdrop);
+  pointer-events: none;
+}
+/* With the tool open the right column shows only its controls: nothing to scroll to. */
+.bench .crop-ratios .crop-chip {
+  padding: 4px 8px;
+}
+
+#step2-bench.crop-active .panel-scroll > *:not(#sec-crop) {
+  display: none;
+}
+
+/* While the tool is open its panel cannot be closed. */
+#step2-bench.crop-active #sec-crop > summary {
+  display: none;
+}
+/* CROP-UI-END */
+
+/* L05-REPAIR-CSS-BEGIN: avisos em uma linha, rodapé baixo, foto de origem e legenda */
+.alerts-card {
+  max-height: 34vh;
+  overflow-y: auto;
+}
+
+.alert-card {
+  gap: 2px;
+  padding: 4px 8px;
+}
+
+.alert-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.alert-head .alert-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 14px;
+}
+
+.alert-head .alert-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.bench .alert-head .alert-actions .btn {
+  min-height: 30px;
+  padding: 2px 8px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.alert-more > summary {
+  min-height: 22px;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.alert-more[open] > summary {
+  margin-bottom: 4px;
+}
+
+.apply-mode {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+.apply-mode legend {
+  padding: 0 0 2px;
+  font-size: 13px;
+  line-height: 1.15;
+}
+
+.autosave-status {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.25;
+}
+
+.apply-mode-option {
+  flex: 1 1 0;
+  min-height: 30px;
+  padding: 2px 6px;
+  white-space: nowrap;
+}
+
+.single-note {
+  grid-column: 1 / -1;
+  order: -1;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.25;
+}
+
+.apply-actions:has(#btn-apply-single.hidden) #btn-apply-group {
+  grid-column: 1 / -1;
+}
+
+.ov-cell.current {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: var(--radius);
+}
+
+.film-mark .icon {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+}
+
+.ov-cell-source {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  padding: 0 6px;
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 16px;
+}
+
+.btn.legend-help {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius);
+  font-weight: 700;
+}
+
+.legend-pop {
+  position: fixed;
+  right: 12px;
+  bottom: 150px;
+  z-index: 30;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+  box-shadow: 0 6px 20px var(--shadow);
+  font-size: 13px;
+}
+
+.legend-pop.hidden {
+  display: none;
+}
+
+.legend-pop ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* L05-REPAIR-CSS-END */
+
+/* F26: a photo left out of the recording is faded and carries a cross */
+.film-mark-out {
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid var(--control-line);
+}
+
+/* Left out: a cross, a broken frame and the name struck through. The picture stays as it is. */
+.ov-cell.left-out .ov-cell-photo,
+.film-thumb.left-out {
+  border-style: dashed;
+  border-color: var(--control-line);
+}
+
+/* Selected or current still wins the colour: the dashes alone say it is left out. */
+.ov-cell.selected.left-out .ov-cell-photo,
+.ov-cell.current.left-out .ov-cell-photo,
+.film-thumb.selected.left-out,
+.film-thumb.current.left-out {
+  border-color: var(--accent);
+}
+
+.ov-cell.left-out .ov-cell-name,
+.film-thumb.left-out .film-name {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+/* UPDATE-UI-BEGIN (F27) */
+.update-notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 6px 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  font-size: 0.9rem;
+}
+.update-notice.hidden {
+  display: none;
+}
+.update-notice p {
+  margin: 0;
+}
+.update-notes {
+  color: var(--muted);
+}
+.update-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+/* UPDATE-UI-END */
+
+
+/* F26 repair: models in a compact row, so they show with the six sliders at 1280 x 720 */
+.bench .presets-body {
+  gap: 4px;
+  padding: 4px 12px 8px;
+}
+
+.bench .presets-list {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: none;
+  overflow: visible;
+}
+
+.bench .preset-row {
+  flex: 0 1 auto;
+  min-height: 32px;
+  padding: 2px 10px;
+}
+
+.bench .preset-suggested {
+  padding: 0 8px;
+  font-size: 13px;
+}
+
+.bench .presets-body .helper-text {
+  margin: 0;
+}
+
+.ov-cell-retry {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  min-height: 30px;
+  padding: 2px 10px;
+  font-size: 13px;
+}
+

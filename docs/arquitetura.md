@@ -1,6 +1,6 @@
 # Mapa do código
 
-Para as linhas atuais de uma região: `uv run --frozen python -m harness mapa ARQUIVO [--busca TERMO]`. **Ninguém lê inteiros** `session.py`, `static/app.js`, `web.py`, `export.py`, `static/styles.css` nem testes com mais de 2 mil linhas: ache pela âncora e leia só a faixa. Regras de produto: [produto](produto.md). Pesquisa e relato antigo: [histórico](pesquisa/arquitetura-2026-12.md).
+Para as linhas atuais de uma região: `uv run --frozen python -m harness mapa ARQUIVO [--busca TERMO]`. **Ninguém lê inteiros** `session.py`, `web.py`, `export.py` nem testes com mais de 2 mil linhas: ache pela âncora e leia só a faixa. Regras de produto: [produto](produto.md). Pesquisa e relato antigo: [histórico](pesquisa/arquitetura-2026-12.md).
 
 Três pacotes: `fotolote/` (produto), `photoqa/` (QA sobre referências privadas) e `harness/` (lotes e verificação). Tela em `fotolote/static/`, sem build.
 
@@ -71,7 +71,7 @@ Tela: `tests/review_ui.test.cjs` (Node, um DOM falso `harness()`).
 - Modelos: `ready-made models`; corte: `straighten and crop`; fila no banco: `export (F06)`
 - Criação: `def create_session`, `def _automatic_proposals`; biblioteca: `def list_library`
 
-`static/app.js`: um só IIFE com estado compartilhado. Regiões são `NOME-BEGIN/END`:
+`static/js/NN-assunto.js`: partes de um só IIFE com estado compartilhado, juntadas em ordem por `web.static_asset` (nenhuma parte roda sozinha; parte nova entra em `SCREEN_PARTS`). Regiões são `NOME-BEGIN/END`:
 
 - Aprendizado `F09-`; salvo `F33-BEGIN: whether`; tira `FILMSTRIP-UI`; bancada `BENCH-UI`
 - Gravação automática `AUTOSAVE-UI`; visão geral `OVERVIEW-UI`; falhas `F35-`
@@ -83,7 +83,7 @@ Tela: `tests/review_ui.test.cjs` (Node, um DOM falso `harness()`).
 
 `TELA-RAPIDA`, `VIEWER-ZOOM`, `F33` e `F34` se repetem: inclua o texto após o nome.
 
-Outros: `web.py`, pelo nome da rota e `*_ROUTE`; `export.py`, banners `# ----` (`plan`, `estimate`, `rendering`, `safe writing`, `one photo`, `the queue`, `CLI`); `styles.css`, poucas marcas (`OVERVIEW-UI`, `DELIVER-UI`, `CROP-UI`, `F33`, `DETALHE`, `F37`); `index.html`, `PASSO 1|2|4`, `F09-`, `F34-`, `VISAO-GERAL-`, `AVISOS-`.
+Outros: `web.py`, pelo nome da rota e `*_ROUTE`; `export.py`, banners `# ----` (`plan`, `estimate`, `rendering`, `safe writing`, `one photo`, `the queue`, `CLI`); `static/css/NN-assunto.css`, também em partes, poucas marcas (`OVERVIEW-UI`, `DELIVER-UI`, `CROP-UI`, `F33`, `DETALHE`, `F37`); `index.html`, `PASSO 1|2|4`, `F09-`, `F34-`, `VISAO-GERAL-`, `AVISOS-`.
 
 ## Fluxo de dados
 
@@ -123,7 +123,7 @@ A ordem global entre travas não está documentada.
 
 **De esquema:** um único autor por lote. (1) Teste que abre um banco da versão anterior. (2) `_step_vN_to_vN+1` em `MIGRATIONS` e `SCHEMA_VERSION`. (3) Ajustar `_create_database`, as colunas soltas de `_open_db` (`iso`, `batch_id`, `batch_pos`) e, se tocar decisões, `_library_triggers` e `_watch_decisions`. (4) Testar falha no meio, cópia e recusa de banco mais novo. O L13 prevê 12 → 13 na F48.
 
-**De código (proposta, não feita):** mover trechos só com as fichas fechadas. `app.js` e CSS podem virar trechos contíguos concatenados por `web.py`, com o mesmo SHA-256 da origem. Em `session.py`, os testes substituem atributos do módulo (`create_session`, `SCHEMA_VERSION`, `MIGRATIONS`, `UNDO_LIMIT`, `_open_db`): mantenha-os lá ou ajuste os testes no mesmo commit.
+**De código:** tela em partes feita na F75. Mover trechos só com as fichas fechadas. Em `session.py`, os testes substituem atributos do módulo (`create_session`, `SCHEMA_VERSION`, `MIGRATIONS`, `UNDO_LIMIT`, `_open_db`): mantenha-os lá ou ajuste os testes no mesmo commit.
 
 ## Faixas de propriedade
 

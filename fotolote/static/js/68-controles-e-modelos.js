@@ -1,0 +1,541 @@
+  // F29-BEGIN: explicit keyboard reachable reset for relative temperature.
+  byId("btn-temperature-zero").addEventListener("click", function () {
+    const input = byId("ctrl-temperature");
+    if (input.value === "0") return;
+    input.value = "0";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  // F29-END
+
+  [
+    ["ctrl-exposure", "out-exposure", true],
+    ["ctrl-highlights", "out-highlights", false],
+    ["ctrl-shadows", "out-shadows", false],
+    ["ctrl-whites", "out-whites", false],
+    ["ctrl-blacks", "out-blacks", false],
+    ["ctrl-temperature", "out-temperature", false],
+  ].forEach(function (row) {
+    const input = byId(row[0]);
+    const out = byId(row[1]);
+    const isFloat = row[2];
+    const saveKey = AUTOSAVE_KEYS[row[0]];
+    function changed() {
+      const val = parseFloat(input.value) || 0;
+      out.textContent = isFloat ? ((val >= 0 ? "+" : "") + val.toFixed(2))
+        : String(Math.round(val)) + (row[0] === "ctrl-temperature" ? " relativo" : "");
+      autosaveTouch(saveKey);
+      scheduleDraftPreview();
+    }
+    input.addEventListener("input", changed);
+    /* Letting go of the control saves it on this photo, by itself. */
+    input.addEventListener("change", function () { autosaveCommit(saveKey); });
+    ["pointerup", "pointercancel", "blur", "keyup"].forEach(function (name) {  /* F33 */
+      input.addEventListener(name, function () { autosaveRelease(saveKey); });
+    });
+    /* Double click on the name brings only this control back to zero. */
+    byId(row[0].replace("ctrl-", "lbl-")).addEventListener("dblclick", function (ev) {
+      ev.preventDefault();
+      input.value = "0";
+      changed();
+      autosaveCommit(saveKey);
+    });
+  });
+
+  byId("btn-bw-toggle").addEventListener("click", function () {
+    state.bw = !state.bw;
+    const btn = byId("btn-bw-toggle");
+    btn.setAttribute("aria-pressed", state.bw ? "true" : "false");
+    btn.textContent = state.bw ? "Preto e Branco: Ligado" : "Preto e Branco: Desligado";
+    scheduleDraftPreview();
+    autosaveCommit("bw");
+  });
+
+  byId("btn-reset-controls").addEventListener("click", function () {
+    populateSliders({
+      exposure_ev: 0,
+      highlights: 0,
+      shadows: 0,
+      whites: 0,
+      blacks: 0,
+      temperature: 0,
+      bw: false,
+    });
+    scheduleDraftPreview();
+    autosaveCommit(AUTOSAVE_ALL);
+  });
+
+  byId("btn-apply-single").addEventListener("click", async function () {
+    /* The photo she clicked on, whatever she opens while its saves finish. */
+    const askedId = state.selectedPhotoId;
+    const sid = state.sessionId;
+    autosaveFlush();
+    await autosaveIdle();
+    if (sid !== state.sessionId || askedId !== state.selectedPhotoId) return;
+    const photo = currentPhoto();
+    if (!photo || !state.sessionId) {
+      return;
+    }
+    if ((auto.failed.get(photo.id) || {}).detail) {  /* DETALHE: it is not on this photo yet */
+      showBanner("O último ajuste de Detalhe da foto " + photo.filename + " ainda não foi "
+        + "guardado. Mexa de novo em um controle dela para o programa tentar outra vez.");
+      return;
+    }
+    if (photo.is_exception && autosaveMatches(photo)) {
+      /* F25: already saved on this photo alone: writing again would only add an Undo step. */
+      showBanner("Os ajustes desta foto já estão guardados só nela. Aplicar ao grupo não muda esta foto.");
+      return;
+    }
+    try {
+      const updated = await requestServer(
+        "/api/sessions/" + encodeURIComponent(state.sessionId)
+        + "/photos/" + encodeURIComponent(photo.id) + "/controls",
+        "POST",
+        { controls: readSliders() }
+      );
+      ingestSessionState(updated);
+      showBanner("Ajuste guardado só nesta foto.");
+    } catch (err) {
+      showBanner(err.message);
+    }
+  });
+
+  /* F36-BEGIN: one server request covers the entire persisted session */
+  let allCancelled = false;
+  byId("all-options").addEventListener("toggle", async function () {
+    if (!byId("all-options").open) return;
+    const photo = currentPhoto();
+    const count = state.data && state.data.photos ? state.data.photos.length : 0;
+    const scope = state.data && state.data.summary && state.data.summary.source_scope;
+    byId("all-label").textContent = scope && scope.modo === "arquivos"
+      ? "Todas as " + count + " fotos abertas" : "Aplicar a todas (" + count + ")";
+    const values = Object.assign({}, readSliders());
+    if (photo && photo.controls) {
+      values.denoise = photo.controls.denoise || 0;
+      values.sharpen = photo.controls.sharpen || 0;
+    }
+    const names = { exposure_ev: "Exposição", shadows: "Sombras", highlights: "Realces",
+      whites: "Brancos", blacks: "Pretos", temperature: "Calor", bw: "Preto e branco",
+      denoise: "Redução de ruído (automática)", sharpen: "Nitidez (automática)" };
+    const fields = byId("all-fields");
+    fields.textContent = "";
+    Object.keys(values).forEach(function (key) {
+      const label = document.createElement("label");
+      const input = document.createElement("input");
+      input.type = "checkbox"; input.dataset.field = key;
+      input.checked = Boolean(values[key]); input.dataset.value = JSON.stringify(values[key]);
+      const formatted = key === "bw" ? (values[key] ? "Ligado" : "Desligado")
+        : key === "exposure_ev" ? formatExposure(values[key])
+        : Math.round(Number(values[key]) * 100) + "%";
+      label.appendChild(input);
+      label.appendChild(document.createTextNode(names[key] + ": " + formatted));
+      fields.appendChild(label);
+      if (key === "sharpen" || key === "denoise") allLegacy[key] = label;  /* DETALHE */
+    });
+    detailAllLines();  /* DETALHE */
+    try {
+      const models = await requestServer(presetUrl(), "GET");
+      const select = byId("all-preset");
+      select.textContent = "";
+      const empty = document.createElement("option"); empty.value = "";
+      empty.textContent = "Ajustes marcados"; select.appendChild(empty);
+      (models.modelos || []).forEach(function (model) {
+        const option = document.createElement("option"); option.value = model.id;
+        option.textContent = model.nome; select.appendChild(option);
+      });
+    } catch (err) { showBanner(err.message); }
+  });
+  byId("btn-all-cancel").addEventListener("click", function () {
+    allCancelled = true;
+    byId("all-options").open = false;
+    closeGroupModal();
+  });
+  byId("btn-all-preview").addEventListener("click", async function () {
+    if (!currentPhoto() || applyUi.busy) return;
+    allCancelled = false; applyUi.busy = true;
+    byId("all-status").textContent = "Calculando todas as fotos… Você pode cancelar.";
+    autosaveFlush();
+    try {
+      await autosaveIdle();
+      if (allCancelled) return;
+      const current = Object.assign({}, readSliders(), currentPhoto().controls || {});
+      Object.assign(current, readSliders());
+      const controls = {};
+      byId("all-fields").querySelectorAll("input").forEach(function (input) {
+        const field = input.dataset.field;
+        if (input.checked && !detailCovers(field)) controls[field] = current[field];  /* DETALHE */
+      });
+      detailAdd(controls, state.detail);  /* DETALHE */
+      /* DETALHE: the words of the question and what is sent come from this same moment. */
+      const words = detailTakeWords("\n");
+      const marked = detailTaken().length > 0;
+      const body = { controls: controls, reference_source_id: currentPhoto().id,
+        modo: Object.prototype.hasOwnProperty.call(controls, "exposure_ev") ? applyUi.mode : "copiar",
+        incluir_excecoes: byId("all-exceptions").checked,
+        incluir_fora: byId("all-outside").checked,
+        preset_id: byId("all-preset").value || null,
+        intensidade: Number(byId("all-intensity").value) };
+      const reach = await requestServer(ovBase() + "/all/preview-apply", "POST", body);
+      if (allCancelled) return;
+      const examples = byId("all-examples");
+      examples.textContent = "";
+      for (const example of (reach.exemplos || [])) {
+        if (allCancelled) return;
+        const blob = await requestDraftBlob(example.source_id, example.controles);
+        if (!blob || blob === DRAFT_REPLACED) continue;
+        const figure = document.createElement("figure");
+        const image = document.createElement("img");
+        const url = URL.createObjectURL(blob);
+        image.onload = function () { URL.revokeObjectURL(url); };
+        image.src = url; image.alt = examples.children.length ? "Exemplo de outra luz" : "Exemplo típico";
+        image.style.maxWidth = "160px"; image.style.maxHeight = "120px";
+        const caption = document.createElement("figcaption"); caption.textContent = image.alt;
+        figure.appendChild(image); figure.appendChild(caption); examples.appendChild(figure);
+      }
+      if (allCancelled) return;
+      const text = "Ilegíveis: " + reach.ignoradas + "; deixadas de fora: " + reach.fora
+        + "; ajustes próprios preservados: " + reach.excecoes_preservadas
+        + "; sem mudança: " + reach.sem_mudanca + "; a alterar: " + reach.vao_mudar
+        + ".\nAs versões já gravadas podem ficar desatualizadas. Use Desfazer para voltar.";
+      const extra = !body.preset_id ? words : marked
+        ? "\nCom um modelo escolhido, as caixas Levar também não valem." : "";
+      openConfirmModal(byId("all-label").textContent, text + extra, async function () {
+        if (allCancelled) return;
+        let result;
+        try {
+          result = await requestServer(ovBase() + "/all/apply", "POST", { plano: reach.plano });
+        } catch (err) {
+          showBanner("A sessão pode ter mudado. Gere uma nova prévia. " + err.message);
+          return;
+        }
+        ingestSessionState(result.state);
+        renderAll();
+        byId("all-options").open = false;
+        showBanner(result.texto + " As versões já gravadas podem estar desatualizadas.");
+      });
+    } catch (err) { showBanner(err.message); }
+    finally { applyUi.busy = false; byId("all-status").textContent = ""; }
+  });
+  /* F36-END */
+
+  /* F21-UI-BEGIN: aplicar ao grupo, ajustando cada foto pela referência */
+  setApplyMode("adaptar");
+  const APPLY_BUTTON_TEXT = "Aplicar a este grupo";
+
+  function setApplyMode(mode) {
+    applyUi.mode = mode === "copiar" ? "copiar" : "adaptar";
+    byId("apply-mode-adaptar").checked = applyUi.mode === "adaptar";
+    byId("apply-mode-copiar").checked = applyUi.mode === "copiar";
+  }
+
+  function hideApplyLimitLink() {
+  }
+
+  function formatExposure(value) {
+    const n = Number(value) || 0;
+    return (n < 0 ? "-" : "+") + Math.abs(n).toFixed(2).replace(".", ",");
+  }
+
+  function renderAdaptLine(photo) {
+    const line = byId("adapt-line");
+    const info = photo && photo.adaptacao ? photo.adaptacao : null;
+    if (!info) {
+      line.textContent = "";
+      line.classList.add("hidden");
+      return;
+    }
+    const text = "Esta foto foi ajustada pela referência (exposição "
+      + formatExposure(info.exposicao) + ").";
+    line.textContent = text;
+    line.classList.remove("hidden");
+  }
+
+  function adaptDialogText(reach, photo) {
+    const parts = [reach.texto || ""];
+    const extra = [applySourceText(photo)];
+    if (reach.medida === "centro" || reach.medida === "mista") {
+      extra.push(
+        "Sem detecção de rosto, o programa mede a luz pelo centro da foto. "
+        + "Confira as fotos em que o assunto está no canto."
+      );
+    }
+    if (reach.preserved_exceptions > 0) {
+      extra.push(preservedText(reach.preserved_exceptions));
+    }
+    return parts.concat(extra).filter(Boolean).join("\n\n");
+  }
+
+  function preservedText(count) {
+    return count === 1
+      ? "1 foto que você ajustou à mão fica como está."
+      : formatCount(count) + " fotos que você ajustou à mão ficam como estão.";
+  }
+
+  function applySourceText(photo) {
+    return photo ? "Os ajustes vêm da foto " + photo.filename + "." : "";
+  }
+
+  byId("apply-mode-adaptar").addEventListener("change", function () {
+    if (byId("apply-mode-adaptar").checked) applyUi.mode = "adaptar";
+  });
+  byId("apply-mode-copiar").addEventListener("change", function () {
+    if (byId("apply-mode-copiar").checked) applyUi.mode = "copiar";
+  });
+
+  byId("btn-apply-group").addEventListener("click", async function () {
+    const grp = currentGroup();
+    if (!grp || !state.sessionId || applyUi.busy) {
+      return;
+    }
+    const photo = currentPhoto();
+    const body = {
+      controls: detailAdd(readSliders(), state.detail),  /* DETALHE: only what is marked */
+      modo: applyUi.mode,
+      reference_source_id: photo ? photo.id : undefined,
+    };
+    /* DETALHE: said from the same moment as the body, whatever she touches while it counts. */
+    const words = detailTakeWords(body.modo === "adaptar" ? "\n\n" : " ");
+    const button = byId("btn-apply-group");
+    autosaveFlush();
+    applyUi.busy = true;
+    button.disabled = true;
+    button.textContent = "Calculando…";
+    hideApplyLimitLink();
+    try {
+      const reach = await requestServer(
+        "/api/sessions/" + encodeURIComponent(state.sessionId)
+        + "/groups/" + encodeURIComponent(grp.id) + "/preview-apply",
+        "POST",
+        body
+      );
+      if (body.modo === "adaptar") {
+        openConfirmModal(
+          "Ajustar o grupo pela referência",
+          adaptDialogText(reach, photo) + words,
+          function () { return applyManualToGroup(grp.id, body); }
+        );
+      } else {
+        let text = "Estes ajustes serão aplicados em " + reach.will_update
+          + (Number(reach.total_in_group) === 1
+            ? " foto deste grupo."
+            : " das " + reach.total_in_group + " fotos deste grupo.");
+        if (reach.preserved_exceptions > 0) {
+          text += " " + preservedText(reach.preserved_exceptions);
+        }
+        text += " " + applySourceText(photo) + words;
+        openConfirmModal(
+          "Confirmar aplicação no grupo",
+          text,
+          function () { return applyManualToGroup(grp.id, body); }
+        );
+      }
+    } catch (err) {
+      showBanner(err.message);
+    } finally {
+      applyUi.busy = false;
+      button.disabled = false;
+      button.textContent = APPLY_BUTTON_TEXT;
+      if (byId("status-banner").textContent === NAV_WAIT) showBanner("");
+    }
+  });
+  /* F21-UI-END */
+
+  byId("btn-modal-cancel").addEventListener("click", function () {
+    closeGroupModal();
+  });
+
+  byId("btn-modal-confirm").addEventListener("click", async function () {
+    const action = modalAction;
+    closeGroupModal();
+    if (action) {
+      await action();
+    }
+  });
+
+  async function applyManualToGroup(groupId, body) {
+    if (!groupId || !state.sessionId) {
+      return;
+    }
+    try {
+      const res = await requestServer(
+        "/api/sessions/" + encodeURIComponent(state.sessionId)
+        + "/groups/" + encodeURIComponent(groupId) + "/apply",
+        "POST",
+        body
+      );
+      ingestSessionState(res && res.state ? res.state : res);
+      if (body.modo === "adaptar") {
+        showBanner(ovMovedText(res, res.texto || "Fotos ajustadas pela referência."));
+      } else {
+        showBanner("Ajustes aplicados ao grupo, preservando os ajustes individuais.");
+      }
+    } catch (err) {
+      showBanner(err.message);
+    }
+  }
+
+
+  /* PRESETS-SIMPLE-BEGIN: modelos prontos, uma escolha por foto (F26) */
+  let modalAction = null;
+  const presets = {
+    sessionId: null,
+    modelos: [],
+    sugestoes: {},
+    loading: false,
+    busy: false,
+    last: null,
+    removing: false,
+  };
+
+  function closeGroupModal() {
+    modalAction = null;
+    libModalReset();  /* F33 */
+    byId("modal-option-row").classList.add("hidden");
+    byId("group-modal").classList.add("hidden");
+    byId("modal-title").textContent = "Confirmar aplicação no grupo";
+    modalFocusOut();
+  }
+
+  function openConfirmModal(title, text, action, confirmLabel) {
+    if (!byId("all-options").open) byId("all-examples").textContent = "";
+    modalAction = action;
+    byId("btn-modal-confirm").textContent = confirmLabel || "Confirmar aplicação";
+    byId("modal-title").textContent = title;
+    byId("modal-reach-text").textContent = text;
+    byId("group-modal").classList.remove("hidden");
+    modalFocusIn();
+  }
+
+  function presetUrl(suffix) {
+    return "/api/sessions/" + encodeURIComponent(state.sessionId) + "/presets" + (suffix || "");
+  }
+
+  function setPresetsStatus(message) {
+    byId("presets-status").textContent = message || "";
+  }
+
+  /* The model of the open photo, never the one of the photo seen before. */
+  function currentPresetId() {
+    const photo = currentPhoto();
+    return (photo && photo.modelo) || null;
+  }
+
+  function presetName(id) {
+    const found = presets.modelos.find(function (m) { return m.id === id; });
+    return found ? found.nome : "";
+  }
+
+  function makePresetRow(key, label, checked, suggested) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.setAttribute("type", "button");
+    row.id = "preset-pick-" + key;
+    row.classList.add("preset-row");
+    row.setAttribute("role", "radio");
+    row.setAttribute("aria-checked", checked ? "true" : "false");
+    if (checked) row.classList.add("selected");
+    const name = document.createElement("span");
+    name.classList.add("preset-name");
+    name.textContent = label;
+    row.appendChild(name);
+    if (suggested) {
+      const tag = document.createElement("span");
+      tag.classList.add("preset-suggested");
+      tag.id = "preset-suggested-" + key;
+      tag.textContent = "Sugerido";
+      row.appendChild(tag);
+    }
+    row.addEventListener("click", function () { choosePreset(key === "none" ? null : key); });
+    return row;
+  }
+
+  function renderPresetList() {
+    const list = byId("presets-list");
+    list.innerHTML = "";
+    const chosen = currentPresetId();
+    const grp = currentGroup();
+    const suggestedId = grp ? (presets.sugestoes[grp.id] || null) : null;
+    list.appendChild(makePresetRow("none", "Nenhum (tirar o modelo)", !chosen, false));
+    presets.modelos.forEach(function (m) {
+      list.appendChild(makePresetRow(m.id, m.nome, m.id === chosen, m.id === suggestedId));
+    });
+    const name = chosen ? presetName(chosen) : "";
+    const photo = currentPhoto();
+    const before = presets.last;
+    const dropped = Boolean(photo && before && before.id === photo.id && before.modelo
+      && !chosen && !presets.removing);
+    presets.last = photo ? { id: photo.id, modelo: chosen } : null;
+    setPresetsStatus(name ? "Modelo desta foto: " + name + "."
+      : dropped ? "Você ajustou esta foto depois do modelo; os ajustes ficaram." : "");
+  }
+
+  async function choosePreset(id) {
+    const photo = currentPhoto();
+    if (!photo || !photo.readable || !state.sessionId || presets.busy) return;
+    const chosen = currentPresetId();
+    if (id === chosen && id !== null) id = null;  /* second click on the marked one */
+    if (id === null && chosen === null) return;
+    presets.busy = true;
+    presets.removing = id === null;
+    presetsWorking(true);  /* TELA-RAPIDA */
+    try {
+      const res = id === null
+        ? await requestServer(presetUrl("/retirar"), "POST", { source_id: photo.id })
+        : await requestServer(
+          presetUrl("/" + encodeURIComponent(id) + "/photo"), "POST", { source_id: photo.id }
+        );
+      presetsWorking(false);
+      ingestSessionState(res.state);
+      renderPresetList();
+    } catch (err) {
+      presetsWorking(false);
+      renderPresetList();
+      setPresetsStatus(err.message);
+    } finally {
+      presets.busy = false;
+      presets.removing = false;
+    }
+  }
+
+  /* TELA-RAPIDA-BEGIN: while a model is applied the list says so and cannot be clicked. */
+  function presetsWorking(on) {
+    const list = byId("presets-list");
+    list.setAttribute("aria-busy", on ? "true" : "false");
+    list.classList.toggle("presets-busy", on);
+    Array.prototype.forEach.call(list.children || [], function (row) { row.disabled = on; });
+    if (on) setPresetsStatus("Aplicando o modelo…");
+  }
+  /* TELA-RAPIDA-END */
+
+  async function loadPresets() {
+    if (!state.sessionId || presets.loading) return;
+    presets.loading = true;
+    try {
+      const res = await requestServer(presetUrl(), "GET");
+      presets.sessionId = state.sessionId;
+      presets.sugestoes = res.sugestoes || {};
+      presets.modelos = Array.isArray(res.modelos) ? res.modelos : [];
+      renderPresetList();
+    } catch (err) {
+      setPresetsStatus(err.message);
+    } finally {
+      presets.loading = false;
+    }
+  }
+
+  function presetsAfterRender() {
+    if (!byId("presets-panel").open) return;
+    if (presets.sessionId !== state.sessionId) {
+      loadPresets();
+      return;
+    }
+    renderPresetList();
+  }
+
+  byId("presets-panel").addEventListener("toggle", function () {
+    if (!byId("presets-panel").open) return;
+    if (presets.sessionId !== state.sessionId) loadPresets();
+    else renderPresetList();
+  });
+  /* PRESETS-SIMPLE-END */
+

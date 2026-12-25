@@ -1,0 +1,460 @@
+/* ==========================================================================
+   DELIVER-UI-BEGIN (F23): steps 1 and 4 fit the window.
+   Step 4: options on the left (the only part that scrolls), and on the right a
+   fixed column with the summary, the progress and the main button in its footer.
+   ========================================================================== */
+.step-panel.deliver {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.deliver-main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 400px;
+  grid-template-rows: minmax(0, 1fr);
+  gap: 1px;
+  background: var(--line);
+}
+
+.deliver-left {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  background: var(--panel);
+}
+
+.deliver-inner {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 14px 24px 18px;
+}
+
+.deliver-right {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+}
+
+.deliver-side-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding: 14px 16px;
+}
+
+.deliver h1 {
+  margin: 0 0 4px;
+  font-size: 22px;
+}
+
+.deliver .lead {
+  margin: 0;
+  font-size: 14.5px;
+}
+
+.deliver .export-block {
+  margin-top: 12px;
+  padding-top: 12px;
+}
+
+.deliver .export-block h2,
+.deliver .export-progress-box h2,
+.deliver-side-body h2 {
+  margin: 0 0 8px;
+  font-size: 17px;
+}
+
+.deliver button,
+.deliver input,
+.deliver select {
+  font-size: 15px;
+}
+
+.deliver .btn {
+  min-height: 38px;
+  padding: 6px 14px;
+  border-radius: var(--radius);
+  font-size: 15px;
+  line-height: 1.25;
+}
+
+.deliver .field-label {
+  margin: 0 0 4px;
+  font-size: 15px;
+}
+
+.deliver .helper-text {
+  font-size: 13.5px;
+  line-height: 1.35;
+}
+
+.deliver .text-input {
+  min-width: 0;
+  padding: 8px 10px;
+  font-size: 15px;
+}
+
+.deliver .export-input {
+  margin-bottom: 8px;
+}
+
+.dest-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.dest-row .export-input {
+  flex: 1;
+  width: auto;
+  margin-bottom: 0;
+}
+
+.dest-row .btn {
+  flex: none;
+  white-space: nowrap;
+}
+
+.deliver .export-type-select {
+  flex: none;
+  width: 168px;
+  min-height: 38px;
+  padding: 6px 8px;
+  font-size: 15px;
+}
+
+.deliver .export-extras {
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.deliver .export-extras:not(:has(.export-extra:not(.hidden))) {
+  margin: 0;
+}
+
+.deliver .export-extra {
+  padding: 10px 12px;
+  border-radius: var(--radius);
+}
+
+.deliver .export-row-estimate {
+  font-size: 14px;
+  margin: 4px 0;
+}
+
+.deliver .profile-choices {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 0;
+}
+
+.deliver .profile-btn {
+  gap: 0;
+  padding: 8px 14px;
+  border-radius: var(--radius);
+}
+
+.deliver .profile-name {
+  font-size: 16px;
+}
+
+.deliver .profile-desc {
+  font-size: 13.5px;
+}
+
+.deliver .check-row {
+  gap: 10px;
+  font-size: 15px;
+}
+
+.deliver .check-row input {
+  width: 20px;
+  height: 20px;
+}
+
+.deliver-sections {
+  margin-top: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.deliver-sections .panel-section:last-child {
+  border-bottom: 0;
+}
+
+.deliver-sections .panel-section > summary {
+  min-height: 38px;
+}
+
+.deliver summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.deliver-sections .section-body .btn {
+  align-self: flex-start;
+}
+
+/* Says on the closed title that something inside is switched on. */
+.section-state {
+  margin: 0 8px 0 auto;
+  padding: 1px 9px;
+  border-radius: var(--radius);
+  border: 1px solid var(--accent);
+  background: var(--selected);
+  color: var(--text);
+  font-size: 13px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.deliver .summary-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0 0 10px;
+}
+
+.deliver .stat-card {
+  gap: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+}
+
+.deliver .stat-number {
+  font-size: 22px;
+  line-height: 1.2;
+}
+
+.deliver .stat-label {
+  font-size: 13px;
+  line-height: 1.25;
+}
+
+.deliver-summary {
+  margin: 0 0 2px;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.deliver-dests {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 14px;
+}
+
+.deliver-dests > li {
+  padding: 5px 10px;
+  border-left: 3px solid var(--accent);
+  background: var(--stage);
+  overflow-wrap: anywhere;
+}
+
+.deliver .export-notice {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  font-size: 14px;
+}
+
+.deliver .export-estimate,
+.deliver .export-message,
+.deliver .export-progress-text,
+.deliver .export-result {
+  min-height: 0;
+  margin: 0;
+  font-size: 15px;
+}
+
+.deliver .export-estimate:not(:empty),
+.deliver .export-message:not(:empty),
+.deliver .export-progress-text:not(:empty),
+.deliver .export-result:not(:empty) {
+  margin: 8px 0 0;
+}
+
+.deliver .export-progress-box {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.deliver .progress-bar {
+  height: 18px;
+  border-radius: var(--radius);
+}
+
+.deliver .export-actions {
+  gap: 8px;
+  margin: 8px 0 0;
+}
+
+.deliver .export-reason {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  font-size: 15px;
+}
+
+.deliver .export-dest-list {
+  margin: 8px 0 0;
+  gap: 4px;
+  font-size: 14px;
+}
+
+.deliver .export-dest-list > li {
+  padding: 6px 10px;
+}
+
+.deliver .export-failures {
+  margin: 6px 0 0;
+  font-size: 14px;
+}
+
+.deliver .panel-footer {
+  gap: 8px;
+  padding: 10px 16px 14px;
+}
+
+.deliver .panel-footer .export-actions,
+.deliver .panel-footer .export-notice {
+  margin: 0;
+}
+
+.deliver .panel-footer .export-notice p {
+  margin: 0 0 8px;
+}
+
+.deliver-right.recording .summary-grid,
+.deliver-right.recording .deliver-dests {
+  display: none;
+}
+
+.deliver .panel-footer .helper-text:empty {
+  display: none;
+}
+
+.deliver .panel-footer > .btn-large {
+  min-height: 50px;
+  font-size: 18px;
+}
+
+/* Step 1: the folder and the way forward show without scrolling. */
+.step-panel.start {
+  padding: 14px 20px;
+}
+
+.start .welcome-card {
+  margin: 0 auto;
+  padding: 20px 28px;
+}
+
+.start .welcome-card h1 {
+  margin-bottom: 6px;
+  font-size: 24px;
+}
+
+.start .lead {
+  margin: 0 0 14px;
+  font-size: 16px;
+}
+
+.start .field-label {
+  margin-bottom: 2px;
+  font-size: 17px;
+}
+
+.start .folder-form > .helper-text {
+  margin-bottom: 8px;
+}
+
+.start .text-input {
+  padding: 10px 14px;
+  font-size: 17px;
+}
+
+.start .btn-large {
+  padding: 10px 18px;
+  font-size: 17px;
+}
+
+.start .summary-box {
+  margin-top: 16px;
+  padding-top: 14px;
+}
+
+.summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.summary-head h2 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.start .summary-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 12px 0 0;
+}
+
+.start .stat-card {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.start .stat-number {
+  font-size: 22px;
+}
+
+.start .stat-label {
+  font-size: 14.5px;
+}
+
+.start .export-done-notice {
+  margin: 12px 0 0;
+  padding: 10px 14px;
+  font-size: 16px;
+}
+
+.start .care-details {
+  margin-top: 14px;
+  padding-top: 8px;
+}
+
+@media (max-width: 900px) {
+  .step-panel.deliver {
+    overflow-y: auto;
+    display: block;
+  }
+
+  .deliver-main {
+    display: block;
+  }
+
+  .deliver-left,
+  .deliver-side-body {
+    overflow-y: visible;
+  }
+}
+/* DELIVER-UI-END */
+

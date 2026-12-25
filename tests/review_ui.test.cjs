@@ -3,6 +3,14 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 
+/* The script and the sheet of the screen, joined from their parts in the order served. */
+function readStatic(asset) {
+  const folder = asset.endsWith(".js") ? "js" : "css";
+  const dir = `fotolote/static/${folder}`;
+  return fs.readdirSync(dir).filter((name) => name.endsWith(`.${folder}`)).sort()
+    .map((name) => fs.readFileSync(`${dir}/${name}`, "utf8")).join("");
+}
+
 function deferred() {
   let resolve, reject;
   const promise = new Promise((a, b) => {
@@ -418,7 +426,7 @@ function harness(opts = {}) {
     },
   };
   vm.runInNewContext(
-    fs.readFileSync("fotolote/static/app.js", "utf8"),
+    readStatic("app.js"),
     context,
   );
   const livePending = () => timers.filter((t) => !t.cancelled && !t.fired);
@@ -932,7 +940,7 @@ test("typing in the step 4 fields never triggers shortcuts", async () => {
 
 test("step 4 words stay plain: no technical vocabulary on the page or in its messages", () => {
   const html = fs.readFileSync("fotolote/static/index.html", "utf8");
-  const js = fs.readFileSync("fotolote/static/app.js", "utf8");
+  const js = readStatic("app.js");
   const panel = html.split('id="step-4"')[1].split("</section>")[0];
   const block = js.split("EXPORT-UI-BEGIN")[1].split("EXPORT-UI-END")[0];
   const visible = panel.replace(/<[^>]+>/g, " ") + " " + (block.match(/"[^"\n]{4,}"/g) || []).join(" ");
@@ -1403,7 +1411,7 @@ test("empty parts of the result section take no room when cancelled", async () =
 });
 
 test("every step 4 button is at least 44 px tall", () => {
-  const css = fs.readFileSync("fotolote/static/styles.css", "utf8");
+  const css = readStatic("styles.css");
   assert.match(css, /\.btn\s*\{[^}]*min-height:\s*44px/);
   assert.match(css, /\.profile-btn\s*\{[^}]*min-height:\s*44px/);
 });
@@ -1632,7 +1640,7 @@ test("presets: the panel is a plain list, with none of the old controls left", a
 });
 
 test("presets: the code no longer has the preview strip, the applied alert or the key block", () => {
-  const js = fs.readFileSync("fotolote/static/app.js", "utf8");
+  const js = readStatic("app.js");
   const block = js.split("PRESETS-SIMPLE-BEGIN")[1].split("PRESETS-SIMPLE-END")[0];
   assert.doesNotMatch(block, /\/preview|\/apply|\/favorite|\/duplicate|\/import|\/export/);
   assert.doesNotMatch(js, /Modelo aplicado em|Confirmar aplicação do modelo|\bem prévia/);
@@ -2977,7 +2985,7 @@ test("F20: changing session during the check stops polling", async () => {
 
 test("F20: new screen text avoids technical vocabulary", async () => {
   const html = fs.readFileSync("fotolote/static/index.html", "utf8");
-  const js = fs.readFileSync("fotolote/static/app.js", "utf8");
+  const js = readStatic("app.js");
   const section = (html.split('id="origin-notice"')[1] || "").split("<!-- PASSO 2")[0];
   assert.ok(section.length > 100);
   const strings = (js.split("RELINK-UI-BEGIN")[1] || "").split("RELINK-UI-END")[0];
@@ -3218,7 +3226,7 @@ test("F21: only this photo and presets never send the mode", async () => {
   assert.equal(single.length, 1);
   assert.equal("modo" in single[0].body, false);
   assert.equal("reference_source_id" in single[0].body, false);
-  const src = fs.readFileSync("fotolote/static/app.js", "utf8");
+  const src = readStatic("app.js");
   const presetPart = src.split("PRESETS-SIMPLE-BEGIN")[1].split("PRESETS-SIMPLE-END")[0];
   assert.doesNotMatch(presetPart, /modo\s*:/);
 });
@@ -3238,7 +3246,7 @@ test("F21: the new visible texts avoid technical words", async () => {
   const block = html.split("id=\"apply-mode\"")[1].split("</fieldset>")[0];
   const visible = block.replace(/<[^>]+>/g, " ");
   assert.doesNotMatch(visible, /adobe rgb|srgb|perfil|\bjob\b|batch|preset|json|hash|cache|\bEV\b|algoritmo/i);
-  const src = fs.readFileSync("fotolote/static/app.js", "utf8");
+  const src = readStatic("app.js");
   const part = src.split("F21-UI-BEGIN")[1].split("F21-UI-END")[0];
   const strings = (part.match(/"[^"\n]{12,}"/g) || []).join(" ");
   assert.doesNotMatch(strings, /adobe rgb|srgb|perfil|\bjob\b|batch|preset|json|hash|cache|\bEV\b|algoritmo/i);
@@ -3458,7 +3466,7 @@ test("F11: photo names and reasons go in as text, never as markup", async () => 
   await openStacks(h, body);
   h.data.photos[0].filename = "<img src=x>.jpg";
   assert.match(liTexts(photoLi(h, "p1")), /<b>x<\/b>/);
-  const src = fs.readFileSync("fotolote/static/app.js", "utf8");
+  const src = readStatic("app.js");
   const part = src.split("STACKS-UI-BEGIN")[1].split("STACKS-UI-END")[0];
   assert.doesNotMatch(part, /innerHTML\s*=\s*[^"'\s]/);
   assert.doesNotMatch(part, /insertAdjacentHTML|outerHTML/);
@@ -3775,7 +3783,7 @@ test("F11: the new visible texts avoid technical words", async () => {
   const visible = block.replace(/<[^>]+>/g, " ");
   const bad = /adobe rgb|srgb|perfil|\bjob\b|batch|preset|json|hash|cache|\bstack\b|cluster|score/i;
   assert.doesNotMatch(visible, bad);
-  const src = fs.readFileSync("fotolote/static/app.js", "utf8");
+  const src = readStatic("app.js");
   const part = src.split("STACKS-UI-BEGIN")[1].split("STACKS-UI-END")[0];
   const literals = part.match(/"(?:[^"\\\n]|\\.)*"/g) || [];
   const strings = literals.filter((t) => /\s/.test(t) && t.length >= 12).join(" ");
@@ -3841,8 +3849,8 @@ const marksOf = (thumb) =>
     .filter((n) => /\bfilm-mark\b/.test(n.className || ""))
     .map((n) => n.className.replace(/\bfilm-mark\s*/, "").trim());
 const PAGE23 = () => fs.readFileSync("fotolote/static/index.html", "utf8");
-const APP23 = () => fs.readFileSync("fotolote/static/app.js", "utf8");
-const CSS23 = () => fs.readFileSync("fotolote/static/styles.css", "utf8");
+const APP23 = () => readStatic("app.js");
+const CSS23 = () => readStatic("styles.css");
 
 test("F23: on step 2 the strip lists the photos of the current group and marks the open one", async () => {
   const h = await bench(2);
@@ -4736,9 +4744,9 @@ async function slide(h, name, value, release = true) {
   if (release) await h.el(`ctrl-${name}`).emit("change");
   await settle();
 }
-const APP25 = () => fs.readFileSync("fotolote/static/app.js", "utf8");
+const APP25 = () => readStatic("app.js");
 const PAGE25 = () => fs.readFileSync("fotolote/static/index.html", "utf8");
-const CSS25 = () => fs.readFileSync("fotolote/static/styles.css", "utf8");
+const CSS25 = () => readStatic("styles.css");
 
 test("F25: the editing step opens on a grid with every photo, already edited, and its marks", async () => {
   const { h, srv } = await overview();
@@ -5808,7 +5816,7 @@ test("L05: photos marked on the grid do not stay marked, out of sight, when she 
 
 /* DELIVER-TESTS-BEGIN (L05/F23): steps 1 and 4 fit the window, the main button never scrolls away */
 const DELIVER_PAGE = () => fs.readFileSync("fotolote/static/index.html", "utf8");
-const DELIVER_CSS = () => fs.readFileSync("fotolote/static/styles.css", "utf8");
+const DELIVER_CSS = () => readStatic("styles.css");
 const STEP4_HTML = () => DELIVER_PAGE().split('id="step-4"')[1].split("<!-- SELECAO-INICIO")[0];
 const STEP1_HTML = () => DELIVER_PAGE().split('id="step-1"')[1].split("<!-- PASSO 2")[0];
 const cssRule = (selector) => {
@@ -6984,7 +6992,7 @@ const cNear = (a, b, eps = 0.004) => assert.ok(Math.abs(a - b) <= eps, `${a} is 
 
 test("F26: the old straighten panel, suggestions and the 'save the turn' line are gone", () => {
   const html = fs.readFileSync("fotolote/static/index.html", "utf8");
-  const js = fs.readFileSync("fotolote/static/app.js", "utf8");
+  const js = readStatic("app.js");
   for (const gone of [/id="geo-panel"/, /Salvar este giro/, /Girar à mão/, /Sugestão do programa/, /Endireitar as fotos deste grupo/, /btn-geo-/])
     assert.doesNotMatch(html, gone);
   for (const gone of [/Salve o giro/, /accept-safe/, /preview-safe/, /proposta_geometria/])
@@ -7288,7 +7296,7 @@ test("F26: the tool never blocks other keys and shows no 'save the turn' line", 
 
 test("F26: the texts of the tool use plain words", () => {
   const html = fs.readFileSync("fotolote/static/index.html", "utf8");
-  const js = fs.readFileSync("fotolote/static/app.js", "utf8");
+  const js = readStatic("app.js");
   const panel = (html.split("CROP-UI-BEGIN: cortar e girar")[1] || "").split("CROP-UI-END")[0];
   const code = (js.split("CROP-UI-BEGIN")[1] || "").split("CROP-UI-END")[0];
   assert.ok(panel.length > 500 && code.length > 1500);
@@ -8054,7 +8062,7 @@ test("REPARO-RASCUNHO: a slider draft asks for 'the last one counts'; other pict
   await settle();
   assert.equal(h.drafts.length, 1);
   assert.equal(h.drafts[0].body.ultimo_vale, true, "the slider draft can be replaced");
-  const src = fs.readFileSync("fotolote/static/app.js", "utf8");
+  const src = readStatic("app.js");
   const helper = src.match(/async function fetchDraftImageBlob\([^)]*\) \{[\s\S]*?\n  \}/)[0];
   assert.doesNotMatch(helper, /true/, "crop picture and alert-fix preview are never replaced");
 });
@@ -8164,7 +8172,7 @@ test("TELA-RAPIDA: the list of photos is built once per state, not on every move
 /* TELA-RAPIDA-END */
 /* PRESENCA-BEGIN: the program may only leave by itself when the page is really gone. */
 test("PRESENCA: the page says it is there every 30 s for as long as it is open, apart from the update check", () => {
-  const src = fs.readFileSync("fotolote/static/app.js", "utf8");
+  const src = readStatic("app.js");
   const block = src.match(/\/\* PRESENCA-BEGIN[\s\S]*?PRESENCA-END \*\//);
   assert.ok(block, "a block of its own");
   assert.match(block[0], /setInterval\([\s\S]*"\/api\/presenca"[\s\S]*30000\)/);
@@ -8186,8 +8194,8 @@ test("F35: aesthetic controls and requests disappear", async () => {
 // F29-BEGIN
 test("F29: temperature is labeled as relative heat with an accessible reset", () => {
   const html = fs.readFileSync("fotolote/static/index.html", "utf8");
-  const css = fs.readFileSync("fotolote/static/styles.css", "utf8");
-  const app = fs.readFileSync("fotolote/static/app.js", "utf8");
+  const css = readStatic("styles.css");
+  const app = readStatic("app.js");
   assert.match(html, /Temperatura \(Calor\)/);
   assert.match(html, /Frio/);
   assert.match(html, /Quente/);
@@ -8232,7 +8240,7 @@ test("F32: folder submission shows the selection before opening and cancel disca
 
 // F36-BEGIN
 test("F36: whole session destination exposes fields, direct preset and transactional preview", () => {
-  const app = fs.readFileSync("fotolote/static/app.js", "utf8");
+  const app = readStatic("app.js");
   const html = fs.readFileSync("fotolote/static/index.html", "utf8");
   assert.match(html, /id="all-fields"/);
   assert.match(html, /id="all-preset"/);
@@ -9215,7 +9223,7 @@ test("F33-R10: after Usar esta pasta the list is read again; one orange button o
 
 /* F34-BEGIN: menu of the ensaio, copy of the adjustments, restore and settings */
 const PAGE34 = () => fs.readFileSync("fotolote/static/index.html", "utf8");
-const APP34 = () => fs.readFileSync("fotolote/static/app.js", "utf8");
+const APP34 = () => readStatic("app.js");
 const part34 = (id, next) => (PAGE34().split(`id="${id}"`)[1] || "").split(next)[0];
 const click = async (h, id) => {
   await h.el(id).emit("click");
@@ -9885,7 +9893,7 @@ test("F34-R5: the warnings are announced and describe the Restaurar button", () 
 });
 
 test("F34-R6: a long name shrinks with dots instead of breaking the top line", async () => {
-  const css = fs.readFileSync("fotolote/static/styles.css", "utf8");
+  const css = readStatic("styles.css");
   const box = css.split("F34-BEGIN: menu of the ensaio")[1].split(".save-box {")[1].split("}")[0];
   assert.match(box, /flex:\s*1 1 \d+px/);
   assert.match(box, /min-width:\s*0/);
@@ -11464,9 +11472,9 @@ test("F31: Desfazer and Ctrl+Z bring everything back", async () => {
 /* F31-END */
 
 /* F37-BEGIN: visual identity, contrast, icons and the layout of step 2 */
-const CSS37 = () => fs.readFileSync("fotolote/static/styles.css", "utf8").replace(/\r\n/g, "\n");
+const CSS37 = () => readStatic("styles.css").replace(/\r\n/g, "\n");
 const PAGE37 = () => fs.readFileSync("fotolote/static/index.html", "utf8").replace(/\r\n/g, "\n");
-const APP37 = () => fs.readFileSync("fotolote/static/app.js", "utf8").replace(/\r\n/g, "\n");
+const APP37 = () => readStatic("app.js").replace(/\r\n/g, "\n");
 
 /* Flat list of the style rules; @media blocks are opened up. */
 function rules37(css = CSS37()) {
@@ -12248,7 +12256,7 @@ test("F09 seen: a comparison closed before the time counts nothing", async () =>
 });
 // F09-REPARO-END
 test("F09 preview: Antes is the edit she has now, never the original photo", () => {
-  const app = require("node:fs").readFileSync("fotolote/static/app.js", "utf8");
+  const app = readStatic("app.js");
   const code = app.slice(app.indexOf("async function offerPreview"), app.indexOf("function learnLeave"));
   assert.match(code, /previewBlob\(photo, "after"\)/);
   assert.doesNotMatch(code, /previewBlob\(photo, "before"\)/);

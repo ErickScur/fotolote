@@ -1,0 +1,768 @@
+  /* STACKS-UI-BEGIN: filtro Parecidas, cartões e comparação lado a lado (F11) */
+  const STACKS_POLL_MS = 1500;
+  const STACKS_MAX_POLL_ERRORS = 5;
+  const STACKS_MAX_ZOOM = 4;
+  const STACKS_ZOOM_STEP = 0.5;
+  const STACKS_THUMB_LIMIT = 200;
+  const STACKS_THUMB_PARALLEL = 4;
+  const stacksUi = {
+    sessionId: null,
+    data: null,
+    epoch: 0,
+    seq: 0,
+    timer: null,
+    pollErrors: 0,
+    busy: false,
+    closed: false,
+    status: "",
+    focusId: null,
+    critSig: null,
+    thumbs: new Map(),
+    waiting: new Map(),
+    queue: [],
+    active: 0,
+    observer: null,
+    compareBtn: null,
+    cmp: {
+      open: false,
+      stackId: null,
+      left: null,
+      right: null,
+      active: "left",
+      view: { zoom: 1, panX: 0, panY: 0 },
+      shown: { left: null, right: null },
+      loaded: { left: null, right: null },  /* F09: whose picture is on the screen */
+      err: { left: "", right: "" },
+      seq: { left: 0, right: 0 },
+      urls: { left: null, right: null },
+      drag: null
+    }
+  };
+
+  /* Pure helpers (also exposed for tests). */
+  function syncPan(current, dxFrac, dyFrac, zoom) {
+    const asked = zoom === undefined || zoom === null ? current.zoom : Number(zoom);
+    const z = Math.min(STACKS_MAX_ZOOM, Math.max(1, Number.isFinite(asked) ? asked : 1));
+    const limit = (z - 1) / 2;
+    const clamp = function (value) {
+      const moved = Math.min(limit, Math.max(-limit, value));
+      return moved + 0;
+    };
+    if (z === 1) return { zoom: 1, panX: 0, panY: 0 };
+    return {
+      zoom: z,
+      panX: clamp((current.panX || 0) + (dxFrac || 0)),
+      panY: clamp((current.panY || 0) + (dyFrac || 0))
+    };
+  }
+
+  function sharpnessWords(score) {
+    const n = Number(score);
+    if (score === null || score === undefined || !Number.isFinite(n)) return "";
+    if (n >= 85) return "mais nítida";
+    if (n >= 50) return "nítida";
+    return "menos nítida";
+  }
+
+  function lightWords(kind) {
+    if (kind === "boa") return "luz boa";
+    if (kind === "clara") return "clara demais";
+    if (kind === "escura") return "escura demais";
+    return "";
+  }
+
+  function eyesWords(kind) {
+    if (!kind || kind === "indisponivel") return "";
+    if (kind === "abertos") return "olhos abertos";
+    if (kind === "fechados") return "olhos fechados";
+    return "olhos: " + kind;
+  }
+
+  function approvalWords(photo) {
+    return photo && photo.left_out ? "Fora da gravação" : "Será gravada";
+  }
+
+  window.FotoloteStacks = { syncPan: syncPan, sharpnessWords: sharpnessWords };
+
+  function stacksMode() {
+    return state.currentStep === 3 && state.reviewFilter === "stacks";
+  }
+
+  function stacksActive() {
+    return stacksMode() && !stacksUi.closed;
+  }
+
+  function stacksPath(suffix) {
+    return "/api/sessions/" + encodeURIComponent(state.sessionId) + "/stacks" + (suffix || "");
+  }
+
+  function stacksList() {
+    return stacksUi.data && Array.isArray(stacksUi.data.pilhas) ? stacksUi.data.pilhas : [];
+  }
+
+  function findStack(stackId) {
+    return stacksList().find(function (s) { return s.id === stackId; }) || null;
+  }
+
+  function stacksCount() {
+    if (stacksUi.data && stacksUi.data.estado === "pronta") return stacksList().length;
+    const ids = {};
+    ((state.data && state.data.photos) || []).forEach(function (p) {
+      if (p.pilha) ids[p.pilha.id] = true;
+    });
+    return Object.keys(ids).length;
+  }
+
+  function stopStacksPolling() {
+    if (stacksUi.timer) clearTimeout(stacksUi.timer);
+    stacksUi.timer = null;
+    ++stacksUi.seq;
+  }
+
+  function revokeStacksThumbs() {
+    stacksUi.thumbs.forEach(function (url) { URL.revokeObjectURL(url); });
+    stacksUi.thumbs.clear();
+    stacksUi.waiting.clear();
+    stacksUi.queue = [];
+  }
+
+  function resetStacksForSession(sessionId) {
+    stopStacksPolling();
+    ++stacksUi.epoch;
+    stacksUi.sessionId = sessionId;
+    stacksUi.data = null;
+    stacksUi.busy = false;
+    stacksUi.status = "";
+    stacksUi.focusId = null;
+    stacksUi.critSig = null;
+    stacksUi.pollErrors = 0;
+    closeStacksCompare();
+    revokeStacksThumbs();
+    if (state.reviewFilter === "stacks") state.reviewFilter = "all";
+  }
+
+  function leaveStacks() {
+    stopStacksPolling();
+    closeStacksCompare();
+  }
+
+  function scheduleStacksPoll() {
+    if (stacksUi.timer) clearTimeout(stacksUi.timer);
+    stacksUi.timer = setTimeout(function () {
+      stacksUi.timer = null;
+      loadStacks();
+    }, STACKS_POLL_MS);
+  }
+
+  function applyStacksBody(body) {
+    stacksUi.data = body;
+    if (body && body.estado === "calculando" && stacksActive()) scheduleStacksPoll();
+    renderStacks();
+  }
+
+  async function loadStacks() {
+    if (!state.sessionId || !stacksActive()) return;
+    if (stacksUi.timer) clearTimeout(stacksUi.timer);
+    stacksUi.timer = null;
+    const mySeq = ++stacksUi.seq;
+    const epoch = stacksUi.epoch;
+    const stale = function () {
+      return mySeq !== stacksUi.seq || epoch !== stacksUi.epoch || !stacksActive();
+    };
+    try {
+      const body = await requestServer(stacksPath(), "GET");
+      if (stale()) return;
+      stacksUi.pollErrors = 0;
+      stacksUi.status = "";
+      applyStacksBody(body);
+    } catch (err) {
+      if (stale()) return;
+      stacksUi.pollErrors += 1;
+      const calculating = stacksUi.data && stacksUi.data.estado === "calculando";
+      if (calculating && stacksUi.pollErrors < STACKS_MAX_POLL_ERRORS) {
+        scheduleStacksPoll();
+      } else {
+        stacksUi.status = err.message;
+      }
+      renderStacks();
+    }
+  }
+
+  function enterStacks(focusStackId) {
+    stacksUi.focusId = focusStackId || null;
+    stacksUi.status = "";
+    stacksUi.pollErrors = 0;
+    renderStacks();
+    loadStacks();
+  }
+
+  function openStacksFilter(focusStackId) {
+    state.reviewFilter = "stacks";
+    renderStep3();
+    refreshViewerImages();
+    enterStacks(focusStackId);
+  }
+
+  function afterUndoStacks() {
+    if (stacksActive()) loadStacks();
+  }
+
+  async function stacksAction(path, payload, doneText, refreshSession) {
+    if (stacksUi.busy || !state.sessionId) return;
+    const epoch = stacksUi.epoch;
+    const sid = state.sessionId;
+    stacksUi.busy = true;
+    stacksUi.status = "";
+    if (stacksUi.timer) clearTimeout(stacksUi.timer);
+    stacksUi.timer = null;
+    ++stacksUi.seq;
+    renderStacksControls();
+    try {
+      const body = await requestServer(path, "POST", payload);
+      if (epoch !== stacksUi.epoch) return;
+      stacksUi.status = doneText ? doneText(body) : "";
+      applyStacksBody(body);
+      if (refreshSession) {
+        const loaded = await requestServer("/api/sessions/" + encodeURIComponent(sid), "GET");
+        if (epoch !== stacksUi.epoch) return;
+        ingestSessionState(loaded);
+      }
+    } catch (err) {
+      if (epoch !== stacksUi.epoch) return;
+      stacksUi.status = err.message;
+      renderStacks();
+    } finally {
+      if (epoch === stacksUi.epoch) {
+        stacksUi.busy = false;
+        renderStacksControls();
+      }
+    }
+  }
+
+  function stacksCriteriaFromBoxes() {
+    const olhos = byId("stacks-crit-olhos");
+    return {
+      nitidez: Boolean(byId("stacks-crit-nitidez").checked),
+      exposicao: Boolean(byId("stacks-crit-exposicao").checked),
+      olhos: Boolean(olhos.checked) && !olhos.disabled
+    };
+  }
+
+  function buildStacks() {
+    stacksAction(stacksPath("/build"), { criterios: stacksCriteriaFromBoxes() }, null, false);
+  }
+
+  function chooseInStack(stackId, photoId) {
+    const photo = photosMap()[photoId];
+    const name = photo ? photo.filename : "a foto";
+    stacksAction(
+      stacksPath("/" + encodeURIComponent(stackId) + "/choose"),
+      { source_id: photoId },
+      function () { return "Escolhida: " + name + "."; },
+      true
+    );
+  }
+
+  function keepAllInStack(stackId, keep, number) {
+    stacksAction(
+      stacksPath("/" + encodeURIComponent(stackId) + "/keep-all"),
+      { manter: keep },
+      function () {
+        return keep
+          ? "Mantidas todas as fotos do grupo " + number + "."
+          : "Voltou a escolher uma foto no grupo " + number + ".";
+      },
+      true
+    );
+  }
+
+  /* Thumbnails: loaded on demand, a few at a time. */
+  function pumpStacksThumbs() {
+    while (stacksUi.active < STACKS_THUMB_PARALLEL && stacksUi.queue.length) {
+      const job = stacksUi.queue.shift();
+      stacksUi.active += 1;
+      fetchImageBlob(job.photoId, "after", job.rev).then(function (blob) {
+        if (job.epoch !== stacksUi.epoch || !blob) return;
+        const url = URL.createObjectURL(blob);
+        stacksUi.thumbs.set(job.key, url);
+        (stacksUi.waiting.get(job.key) || []).forEach(function (img) { img.src = url; });
+      }).catch(function () {
+        /* a missing thumbnail never blocks the choice */
+      }).then(function () {
+        stacksUi.active -= 1;
+        if (job.epoch === stacksUi.epoch) stacksUi.waiting.delete(job.key);
+        pumpStacksThumbs();
+      });
+    }
+  }
+
+  function loadStacksThumb(img, photoId, rev) {
+    const key = photoId + "|" + rev;
+    if (stacksUi.thumbs.has(key)) {
+      img.src = stacksUi.thumbs.get(key);
+      return;
+    }
+    const waiting = stacksUi.waiting.get(key);
+    if (waiting) {
+      waiting.push(img);
+      return;
+    }
+    stacksUi.waiting.set(key, [img]);
+    stacksUi.queue.push({ key: key, photoId: photoId, rev: rev, epoch: stacksUi.epoch });
+    pumpStacksThumbs();
+  }
+
+  function loadCardThumbs(card) {
+    (card.stacksThumbs || []).forEach(function (t) { loadStacksThumb(t.img, t.photoId, t.rev); });
+    card.stacksThumbs = [];
+  }
+
+  function trimStacksThumbs(wanted) {
+    if (stacksUi.thumbs.size <= STACKS_THUMB_LIMIT) return;
+    Array.from(stacksUi.thumbs.keys()).forEach(function (key) {
+      if (!wanted[key]) {
+        URL.revokeObjectURL(stacksUi.thumbs.get(key));
+        stacksUi.thumbs.delete(key);
+      }
+    });
+  }
+
+  function stackBadge(text, extraClass) {
+    return makeEl("span", text, "badge" + (extraClass ? " " + extraClass : ""));
+  }
+
+  function stackPhotoItem(stack, f, card, wanted) {
+    const photo = photosMap()[f.id] || { id: f.id, filename: f.id, readable: false };
+    const li = makeEl("li", undefined, "stacks-photo" + (f.escolhida ? " chosen" : ""));
+    li.setAttribute("data-photo", f.id);
+    const img = makeEl("img", undefined, "stacks-thumb");
+    img.setAttribute("alt", "Miniatura de " + photo.filename);
+    li.appendChild(img);
+    const rev = photo.recipe_revision_id || 0;
+    wanted[f.id + "|" + rev] = true;
+    card.stacksThumbs.push({ img: img, photoId: f.id, rev: rev });
+    li.appendChild(makeEl("strong", photo.filename, "stacks-name"));
+    const seals = makeEl("div", undefined, "badge-row");
+    if (f.sugerida) seals.appendChild(stackBadge("Sugerida"));
+    if (f.escolhida) seals.appendChild(stackBadge("Escolhida", "badge-chosen"));
+    li.appendChild(seals);
+    if (f.sugerida && f.motivo) li.appendChild(makeEl("p", f.motivo, "stacks-reason"));
+    const notes = [sharpnessWords(f.nitidez), lightWords(f.exposicao), eyesWords(f.olhos)]
+      .filter(Boolean);
+    if (notes.length) li.appendChild(makeEl("p", notes.join(" · "), "stacks-note"));
+    li.appendChild(makeEl("p", approvalWords(photo), "stacks-state"));
+    if (!f.escolhida) {
+      const btn = makeEl("button", "Escolher esta", "btn btn-secondary");
+      btn.setAttribute("type", "button");
+      btn.setAttribute("aria-label", "Escolher esta foto: " + photo.filename);
+      btn.addEventListener("click", function () { chooseInStack(stack.id, f.id); });
+      li.appendChild(btn);
+    }
+    return li;
+  }
+
+  function stackCard(stack, number, wanted) {
+    const fotos = Array.isArray(stack.fotos) ? stack.fotos : [];
+    const card = makeEl("li", undefined, "stacks-card");
+    card.id = "stacks-card-" + stack.id;
+    card.stacksThumbs = [];
+    card.setAttribute("data-stack", stack.id);
+    card.setAttribute("tabindex", "-1");
+    card.setAttribute("aria-label", "Grupo " + number + ": " + fotos.length + " fotos parecidas");
+    const head = makeEl("div", undefined, "stacks-card-head");
+    head.appendChild(makeEl("h3", "Grupo " + number + " · " + fotos.length + " fotos parecidas"));
+    const actions = makeEl("div", undefined, "stacks-card-actions");
+    const compare = makeEl("button", "Comparar", "btn btn-secondary");
+    compare.setAttribute("type", "button");
+    compare.setAttribute("aria-label", "Comparar as fotos do grupo " + number);
+    compare.addEventListener("click", function () {
+      stacksUi.compareBtn = compare;
+      openStacksCompare(stack.id);
+    });
+    compare.disabled = fotos.length < 2;
+    actions.appendChild(compare);
+    const keeping = Boolean(stack.manter_todas);
+    const keep = makeEl("button", keeping ? "Voltar a escolher uma" : "Manter todas", "btn btn-secondary");
+    keep.setAttribute("type", "button");
+    keep.setAttribute(
+      "aria-label",
+      (keeping ? "Voltar a escolher uma foto no grupo " : "Manter todas as fotos do grupo ") + number
+    );
+    keep.addEventListener("click", function () { keepAllInStack(stack.id, !keeping, number); });
+    actions.appendChild(keep);
+    head.appendChild(actions);
+    card.appendChild(head);
+    const photos = makeEl("ul", undefined, "stacks-photos");
+    photos.setAttribute("role", "list");
+    fotos.forEach(function (f) { photos.appendChild(stackPhotoItem(stack, f, card, wanted)); });
+    card.appendChild(photos);
+    return card;
+  }
+
+  function renderStackCards() {
+    const listEl = byId("stacks-list");
+    listEl.innerHTML = "";
+    if (stacksUi.observer && typeof stacksUi.observer.disconnect === "function") {
+      stacksUi.observer.disconnect();
+    }
+    stacksUi.observer = null;
+    const wanted = {};
+    const cards = [];
+    stacksList().forEach(function (stack, idx) {
+      const card = stackCard(stack, idx + 1, wanted);
+      cards.push(card);
+      listEl.appendChild(card);
+    });
+    trimStacksThumbs(wanted);
+    if (typeof IntersectionObserver === "function") {
+      stacksUi.observer = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (!entry.isIntersecting) return;
+          stacksUi.observer.unobserve(entry.target);
+          loadCardThumbs(entry.target);
+        });
+      }, { rootMargin: "300px" });
+      cards.forEach(function (card) { stacksUi.observer.observe(card); });
+    } else {
+      cards.forEach(loadCardThumbs);
+    }
+    if (stacksUi.focusId) {
+      const target = cards.find(function (c) {
+        return c.getAttribute("data-stack") === stacksUi.focusId;
+      });
+      if (target) {
+        if (typeof target.scrollIntoView === "function") target.scrollIntoView({ block: "start" });
+        target.focus();
+        stacksUi.focusId = null;
+      }
+    }
+  }
+
+  function renderStacksControls() {
+    const d = stacksUi.data;
+    const calculating = Boolean(d && d.estado === "calculando");
+    ["btn-stacks-build", "btn-stacks-rebuild"].forEach(function (id) {
+      byId(id).disabled = stacksUi.busy || calculating;
+    });
+  }
+
+  function renderStacksCriteria(d) {
+    const c = (d && d.criterios) || {};
+    const sig = JSON.stringify([c.nitidez, c.exposicao, c.olhos, c.olhos_disponivel]);
+    const eyes = byId("stacks-crit-olhos");
+    eyes.disabled = !c.olhos_disponivel;
+    byId("stacks-crit-olhos-note").textContent = c.olhos_disponivel
+      ? ""
+      : "Não disponível nesta instalação.";
+    if (sig === stacksUi.critSig) return;
+    stacksUi.critSig = sig;
+    byId("stacks-crit-nitidez").checked = c.nitidez !== false;
+    byId("stacks-crit-exposicao").checked = c.exposicao !== false;
+    eyes.checked = Boolean(c.olhos) && Boolean(c.olhos_disponivel);
+  }
+
+  function renderStacks() {
+    const d = stacksUi.data;
+    const phase = d ? d.estado : "";
+    byId("stacks-status").textContent = stacksUi.status || "";
+    const empty = phase === "nenhuma" || phase === "falhou";
+    byId("stacks-empty").classList.toggle("hidden", !empty);
+    byId("stacks-empty-text").textContent = phase === "nenhuma"
+      ? "Ainda não procurei fotos parecidas neste ensaio."
+      : "Vale tentar de novo. Suas fotos e escolhas não mudaram.";
+    const calculating = phase === "calculando";
+    byId("stacks-progress").classList.toggle("hidden", !calculating);
+    if (calculating) {
+      const done = Math.max(0, Number(d.feitas) || 0);
+      const total = Math.max(0, Number(d.total) || 0);
+      const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+      byId("stacks-progress-text").textContent = "Procurando fotos parecidas… "
+        + formatCount(done) + " de " + formatCount(total);
+      byId("stacks-progress-fill").style.width = pct + "%";
+      byId("stacks-progress-bar").setAttribute("aria-valuenow", String(pct));
+    }
+    let text = "";
+    if (!d) text = "Um instante…";
+    else if (phase === "pronta") text = d.texto || "";
+    else if (phase === "falhou") text = d.texto || "O programa não conseguiu procurar fotos parecidas.";
+    byId("stacks-text").textContent = text;
+    renderStacksCriteria(d);
+    renderStacksControls();
+    renderStackCards();
+    renderStacksCompare();
+  }
+
+  /* Comparison side by side */
+  const CMP_SIDES = ["left", "right"];
+
+  function cmpStack() {
+    return stacksUi.cmp.open ? findStack(stacksUi.cmp.stackId) : null;
+  }
+
+  function cmpEl(side, part) {
+    return byId("stacks-cmp-" + side + "-" + part);
+  }
+
+  function cmpOther(side) {
+    return side === "left" ? "right" : "left";
+  }
+
+  function closeStacksCompare() {
+    const cmp = stacksUi.cmp;
+    if (!cmp.open) return;
+    cmp.open = false;
+    cmp.drag = null;
+    CMP_SIDES.forEach(function (side) {
+      ++cmp.seq[side];
+      cmp.shown[side] = null;
+      cmp.loaded[side] = null;  /* F09 */
+      if (cmp.urls[side]) URL.revokeObjectURL(cmp.urls[side]);
+      cmp.urls[side] = null;
+      cmpEl(side, "img").removeAttribute("src");
+    });
+    renderStacksCompare();
+    seenWatch();  /* F09 */
+    const back = stacksUi.compareBtn;
+    stacksUi.compareBtn = null;
+    if (back && typeof back.focus === "function") back.focus();
+  }
+
+  function openStacksCompare(stackId) {
+    const stack = findStack(stackId);
+    const fotos = stack && stack.fotos ? stack.fotos : [];
+    if (fotos.length < 2) return;
+    const cmp = stacksUi.cmp;
+    const at = Math.max(0, fotos.findIndex(function (f) { return f.escolhida; }));
+    cmp.open = true;
+    cmp.stackId = stackId;
+    cmp.left = fotos[at].id;
+    cmp.right = fotos[at + 1 < fotos.length ? at + 1 : at - 1].id;
+    cmp.active = "left";
+    cmp.view = { zoom: 1, panX: 0, panY: 0 };
+    cmp.shown = { left: null, right: null };
+    cmp.loaded = { left: null, right: null };
+    cmp.err = { left: "", right: "" };
+    renderStacksCompare();
+    cmpEl("left", "pane").focus();
+  }
+
+  function loadCompareImage(side) {
+    const cmp = stacksUi.cmp;
+    const photo = photosMap()[cmp[side]];
+    const key = photo ? photo.id + "|" + photo.recipe_revision_id : null;
+    if (cmp.shown[side] === key) return;
+    cmp.shown[side] = key;
+    cmp.loaded[side] = null;  /* F09 */
+    cmp.err[side] = "";
+    const mySeq = ++cmp.seq[side];
+    if (!photo || !photo.readable) return;
+    fetchImageBlob(photo.id, "after", photo.recipe_revision_id).then(function (blob) {
+      if (mySeq !== cmp.seq[side] || !cmp.open) return;
+      if (!blob) {
+        cmp.err[side] = "O programa não conseguiu abrir esta foto agora.";
+        cmpEl(side, "info").textContent = cmp.err[side];
+        return;
+      }
+      const previous = cmp.urls[side];
+      cmp.urls[side] = URL.createObjectURL(blob);
+      cmpEl(side, "img").src = cmp.urls[side];
+      if (previous) URL.revokeObjectURL(previous);
+      applyCompareView();
+      cmp.loaded[side] = key;  /* F09: its picture is on the screen */
+      seenWatch();
+    }).catch(function () {
+      if (mySeq === cmp.seq[side]) {
+        cmp.err[side] = "O programa não conseguiu abrir esta foto agora.";
+        cmpEl(side, "info").textContent = cmp.err[side];
+      }
+    });
+  }
+
+  function applyCompareView() {
+    const view = stacksUi.cmp.view;
+    CMP_SIDES.forEach(function (side) {
+      const pane = cmpEl(side, "pane");
+      const w = Number(pane.clientWidth) || 0;
+      const h = Number(pane.clientHeight) || 0;
+      cmpEl(side, "img").style.transform = "translate(" + (view.panX * w).toFixed(0) + "px, "
+        + (view.panY * h).toFixed(0) + "px) scale(" + view.zoom.toFixed(2) + ")";
+    });
+    byId("stacks-zoom-label").textContent = Math.round(view.zoom * 100) + "%";
+  }
+
+  function renderStacksCompare() {
+    const cmp = stacksUi.cmp;
+    const stack = cmpStack();
+    if (cmp.open && !stack) {
+      closeStacksCompare();
+      return;
+    }
+    if (cmp.open) {
+      const ids = stack.fotos.map(function (f) { return f.id; });
+      if (ids.indexOf(cmp.left) < 0 || ids.indexOf(cmp.right) < 0) {
+        closeStacksCompare();
+        return;
+      }
+    }
+    byId("stacks-compare").classList.toggle("hidden", !cmp.open);
+    byId("stacks-list-area").classList.toggle("hidden", cmp.open);
+    if (!cmp.open) return;
+    CMP_SIDES.forEach(function (side) {
+      const f = stack.fotos.find(function (x) { return x.id === cmp[side]; });
+      const photo = photosMap()[cmp[side]] || { id: cmp[side], filename: cmp[side] };
+      cmpEl(side, "name").textContent = photo.filename;
+      const seals = cmpEl(side, "seals");
+      seals.innerHTML = "";
+      if (f.sugerida) seals.appendChild(stackBadge("Sugerida"));
+      if (f.escolhida) seals.appendChild(stackBadge("Escolhida", "badge-chosen"));
+      cmpEl(side, "state").textContent = approvalWords(photo);
+      const notes = [sharpnessWords(f.nitidez), lightWords(f.exposicao), eyesWords(f.olhos)]
+        .filter(Boolean).join(" · ");
+      cmpEl(side, "info").textContent = cmp.err[side] || notes;
+      cmpEl(side, "choose").disabled = Boolean(f.escolhida) || stacksUi.busy;
+      const blocked = !photo.readable;
+      cmpEl(side, "review").disabled = blocked;
+      cmpEl(side, "review").textContent = photo.left_out ? "Voltar a gravar" : "Não gravar";
+      cmpEl(side, "pane").classList.toggle("active", cmp.active === side);
+      loadCompareImage(side);
+    });
+    applyCompareView();
+  }
+
+  function setCompareActive(side) {
+    stacksUi.cmp.active = side;
+    CMP_SIDES.forEach(function (s) {
+      cmpEl(s, "pane").classList.toggle("active", s === side);
+    });
+  }
+
+  function stepCompareSide(side, delta) {
+    const cmp = stacksUi.cmp;
+    const stack = cmpStack();
+    if (!stack) return;
+    const fotos = stack.fotos;
+    const other = cmp[cmpOther(side)];
+    let idx = fotos.findIndex(function (f) { return f.id === cmp[side]; }) + delta;
+    while (idx >= 0 && idx < fotos.length && fotos[idx].id === other) idx += delta;
+    if (idx < 0 || idx >= fotos.length) return;
+    cmp[side] = fotos[idx].id;
+    renderStacksCompare();
+  }
+
+  function setCompareZoom(zoom) {
+    const cmp = stacksUi.cmp;
+    cmp.view = syncPan(cmp.view, 0, 0, zoom);
+    applyCompareView();
+  }
+
+  function compareDecision(side) {
+    const photo = photosMap()[stacksUi.cmp[side]];
+    if (!photo || !photo.readable || !state.sessionId) return;
+    sendLeftOut(photo, !photo.left_out);
+  }
+
+  function compareChoose(side) {
+    const cmp = stacksUi.cmp;
+    if (cmp.stackId && cmp[side]) chooseInStack(cmp.stackId, cmp[side]);
+  }
+
+  function handleStacksCompareKey(ev) {
+    const cmp = stacksUi.cmp;
+    const key = ev.key;
+    const tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toLowerCase() : "";
+    if (key === "Escape") {
+      ev.preventDefault();
+      closeStacksCompare();
+    } else if (key === "Tab") {
+      if (tag === "body") {
+        ev.preventDefault();
+        setCompareActive(cmpOther(cmp.active));
+      }
+    } else if (key === "ArrowLeft" || key === "ArrowRight") {
+      ev.preventDefault();
+      stepCompareSide(cmp.active, key === "ArrowLeft" ? -1 : 1);
+    } else if (key === "+" || key === "=") {
+      ev.preventDefault();
+      setCompareZoom(cmp.view.zoom + STACKS_ZOOM_STEP);
+    } else if (key === "-" || key === "_") {
+      ev.preventDefault();
+      setCompareZoom(cmp.view.zoom - STACKS_ZOOM_STEP);
+    } else if (key.toLowerCase() === "x") {
+      ev.preventDefault();
+      compareDecision(cmp.active);
+    }
+  }
+
+  function wireCompareSide(side) {
+    const pane = cmpEl(side, "pane");
+    byId("stacks-cmp-" + side).addEventListener("focusin", function () {
+      if (stacksUi.cmp.open) setCompareActive(side);
+    });
+    pane.addEventListener("pointerdown", function (ev) {
+      if (ev.button > 0) return;
+      setCompareActive(side);
+      stacksUi.cmp.drag = { side: side, x: ev.clientX, y: ev.clientY };
+      if (typeof pane.setPointerCapture === "function" && ev.pointerId !== undefined) {
+        try { pane.setPointerCapture(ev.pointerId); } catch (_e) { /* optional */ }
+      }
+    });
+    pane.addEventListener("pointermove", function (ev) {
+      const cmp = stacksUi.cmp;
+      if (!cmp.drag || cmp.drag.side !== side) return;
+      const w = Number(pane.clientWidth) || 0;
+      const h = Number(pane.clientHeight) || 0;
+      if (!w || !h) return;
+      const dx = (ev.clientX - cmp.drag.x) / w;
+      const dy = (ev.clientY - cmp.drag.y) / h;
+      cmp.drag.x = ev.clientX;
+      cmp.drag.y = ev.clientY;
+      cmp.view = syncPan(cmp.view, dx, dy, cmp.view.zoom);
+      applyCompareView();
+    });
+    ["pointerup", "pointercancel"].forEach(function (name) {
+      pane.addEventListener(name, function () { stacksUi.cmp.drag = null; });
+    });
+    pane.addEventListener("wheel", function (ev) {
+      const cmp = stacksUi.cmp;
+      if (cmp.view.zoom <= 1) return;
+      const w = Number(pane.clientWidth) || 0;
+      const h = Number(pane.clientHeight) || 0;
+      if (!w || !h) return;
+      ev.preventDefault();
+      cmp.view = syncPan(cmp.view, -(ev.deltaX || 0) / w, -(ev.deltaY || 0) / h, cmp.view.zoom);
+      applyCompareView();
+    });
+    cmpEl(side, "prev").addEventListener("click", function () { setCompareActive(side); stepCompareSide(side, -1); });
+    cmpEl(side, "next").addEventListener("click", function () { setCompareActive(side); stepCompareSide(side, 1); });
+    cmpEl(side, "choose").addEventListener("click", function () { compareChoose(side); });
+    cmpEl(side, "review").addEventListener("click", function () { compareDecision(side); });
+  }
+
+  CMP_SIDES.forEach(wireCompareSide);
+  byId("stacks-compare-close").addEventListener("click", closeStacksCompare);
+  byId("stacks-zoom-in").addEventListener("click", function () {
+    setCompareZoom(stacksUi.cmp.view.zoom + STACKS_ZOOM_STEP);
+  });
+  byId("stacks-zoom-out").addEventListener("click", function () {
+    setCompareZoom(stacksUi.cmp.view.zoom - STACKS_ZOOM_STEP);
+  });
+  byId("stacks-zoom-fit").addEventListener("click", function () { setCompareZoom(1); });
+  byId("btn-stacks-build").addEventListener("click", buildStacks);
+  byId("btn-stacks-rebuild").addEventListener("click", buildStacks);
+  /* STACKS-UI-END */
+
+  /* Wire UI events */
+  ["pointerdown", "keydown", "input", "wheel"].forEach(function (evName) {
+    window.addEventListener(evName, markInteraction, { passive: true });
+  });
+
+  document.querySelectorAll(".step-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      const s = parseInt(btn.getAttribute("data-step"), 10);
+      if (!btn.disabled) {
+        if (s === 2) ov.view = "grade";
+        setStep(s);
+      }
+    });
+  });
+

@@ -14,7 +14,7 @@ Você recebe uma frente: fichas, arquivos que são seus e contratos. Comece por 
 
 ## Ler gastando pouco
 
-- `harness mapa ARQUIVO --busca TERMO`, depois só a faixa. Nunca inteiros: `session.py`, `app.js`, `web.py`, `export.py`, `styles.css` e testes gigantes.
+- `harness mapa ARQUIVO --busca TERMO`, depois só a faixa. Nunca inteiros: `session.py`, `web.py`, `export.py` e testes gigantes.
 - Junte leituras independentes numa só resposta. Não releia o que acabou de editar.
 - Passou de umas 80 chamadas? Entregue o que está verde e diga o que falta.
 

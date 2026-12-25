@@ -45,6 +45,66 @@ from . import queue as fila
 from .color import SRGB
 
 STATIC_DIR = frozen.static_dir()
+# SCREEN-PARTS-BEGIN: the script and the sheet of the screen are kept in parts and served whole.
+# The order is the order of the code and of the cascade. A new part is listed here too.
+SCREEN_PARTS = {
+    "app.js": (
+        "js",
+        (
+            "04-base.js",
+            "08-aprendizado.js",
+            "12-salvamento.js",
+            "16-imagens.js",
+            "20-grupos-e-foto.js",
+            "24-tira-e-paineis.js",
+            "28-ajuste-guardado.js",
+            "32-visao-geral.js",
+            "36-grade.js",
+            "40-gravar.js",
+            "44-fila.js",
+            "48-pasta-movida.js",
+            "52-copia-e-restauracao.js",
+            "56-parecidas.js",
+            "60-meus-ensaios.js",
+            "64-abrir-pasta.js",
+            "68-controles-e-modelos.js",
+            "72-cortar.js",
+            "76-juntar-grupos.js",
+            "80-zoom.js",
+            "84-detalhe.js",
+            "88-teclado-e-inicio.js",
+        ),
+    ),
+    "styles.css": (
+        "css",
+        (
+            "10-base.css",
+            "20-cartoes-e-gravar.css",
+            "30-fila-e-parecidas.css",
+            "40-bancada.css",
+            "50-visao-geral.css",
+            "60-passos-1-e-4.css",
+            "70-zoom-e-corte.css",
+            "80-abrir-e-ensaios.css",
+            "90-detalhe-e-janelas.css",
+        ),
+    ),
+}
+
+
+def static_asset(asset):
+    """One file of the screen: the listed parts, never half of them; other files do not count."""
+    folder, names = SCREEN_PARTS[asset]
+    missing = [name for name in names if not (STATIC_DIR / folder / name).is_file()]
+    if missing:
+        raise RuntimeError(
+            f"A tela do programa está incompleta ({', '.join(missing)}). "
+            "Instale o Fotolote de novo."
+        )
+    return b"".join((STATIC_DIR / folder / name).read_bytes() for name in names)
+
+
+# SCREEN-PARTS-END
 ALLOWED_HOST_NAMES = {"127.0.0.1", "localhost"}
 COOKIE_NAME = "fotolote_local"
 HANDLED_API_ERRORS = (ValueError, FileNotFoundError, OSError, sqlite3.Error)
@@ -1430,7 +1490,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 if filename.endswith(".css")
                 else "application/javascript; charset=utf-8"
             )
-            content = (STATIC_DIR / filename).read_bytes()
+            content = static_asset(filename)
             self._send_bytes(200, ctype, content, extra_headers={"Cache-Control": "no-store"})
             return
 
@@ -2772,6 +2832,8 @@ def create_server(
     active_token = (
         token if (isinstance(token, str) and len(token) >= 16) else secrets.token_urlsafe(24)
     )
+    for asset in SCREEN_PARTS:
+        static_asset(asset)  # SCREEN-PARTS: a missing part stops the start
     return FotoloteHTTPServer(
         (host, port),
         ReviewRequestHandler,

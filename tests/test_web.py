@@ -190,8 +190,7 @@ def test_ui_html_and_js_labels_have_lightroom_vocabulary_and_zero_jargon(running
         assert lr_term in visible_text
 
     # Check visible HTML text and UI message literals in app.js for zero technical jargon
-    js_path = Path(web.__file__).resolve().parent / "static" / "app.js"
-    js_source = js_path.read_text(encoding="utf-8")
+    js_source = web.static_asset("app.js").decode("utf-8")
     # Extract UI strings displayed via textContent / UI_TEXT / alert messages in app.js
     ui_strings = re.findall(r"""textContent\s*=\s*["'`]([^"'`]+)["'`]""", js_source)
 
@@ -593,8 +592,7 @@ def test_malformed_cookie_cross_origin_missing_host_and_ui_js_contracts(running_
     assert 'id="filmstrip"' in html_text
     assert 'id="merge-target-select"' not in html_text
 
-    js_path = Path(web.__file__).resolve().parent / "static" / "app.js"
-    js_source = js_path.read_text(encoding="utf-8")
+    js_source = web.static_asset("app.js").decode("utf-8")
 
     # 1. URL query cleanup via history.replaceState
     assert "history.replaceState" in js_source
@@ -613,8 +611,7 @@ def test_malformed_cookie_cross_origin_missing_host_and_ui_js_contracts(running_
 
 
 def test_app_js_group_sync_per_slot_blob_urls_and_empty_step3_filter():
-    js_path = Path(web.__file__).resolve().parent / "static" / "app.js"
-    js_source = js_path.read_text(encoding="utf-8")
+    js_source = web.static_asset("app.js").decode("utf-8")
 
     # [Alto 1] Group & slider sync helper invoked in ingestSessionState and Step 2 entry (F26: step 3
     # only holds the similar photos now, so it has no photo to sync)
@@ -639,8 +636,7 @@ def test_app_js_group_sync_per_slot_blob_urls_and_empty_step3_filter():
 
 
 def test_app_js_visible_step_photo_neighbor_filter_switch_and_pointercancel():
-    js_path = Path(web.__file__).resolve().parent / "static" / "app.js"
-    js_source = js_path.read_text(encoding="utf-8")
+    js_source = web.static_asset("app.js").decode("utf-8")
 
     # [Médio 1] Step-aware visibleStepPhoto() guards "Não gravar" (F26) and toggleBeforeAfter
     assert "function visibleStepPhoto(" in js_source
@@ -1294,7 +1290,7 @@ def test_server_close_cancels_running_export_and_joins_the_thread(tmp_path):
 def test_export_ui_contracts_in_html_and_js(running_server):
     server, _ = running_server
     _, _, raw_html = request(f"{server.base_url}/?token={server.token}")
-    page = raw_html.decode("utf-8")
+    page = raw_html.decode("utf-8").replace(server.token, "")
     for element_id in (
         "export-dest-input",
         "btn-profile-pen",
@@ -1313,9 +1309,7 @@ def test_export_ui_contracts_in_html_and_js(running_server):
     assert 'for="export-dest-input"' in page
     assert 'for="export-creator-input"' in page
     assert 'aria-live="polite"' in page
-    js_source = (Path(web.__file__).resolve().parent / "static" / "app.js").read_text(
-        encoding="utf-8"
-    )
+    js_source = web.static_asset("app.js").decode("utf-8")
     assert "EXPORT-UI-BEGIN" in js_source and "EXPORT-UI-END" in js_source
     assert "confirm(" not in js_source and "alert(" not in js_source
     block = js_source.split("EXPORT-UI-BEGIN")[1].split("EXPORT-UI-END")[0]
