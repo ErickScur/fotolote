@@ -296,6 +296,34 @@
   background: var(--ok-surface);
 }
 
+/* ANDAMENTO-LONGO-BEGIN */
+.long-work {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-height: 40px;
+  padding: 3px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  font-size: 13px;
+}
+
+.long-work.hidden {
+  display: none;
+}
+
+.long-work .progress-bar {
+  flex: 1 1 200px;
+}
+
+.long-work .btn {
+  min-height: 32px;
+  padding: 4px 12px;
+}
+/* ANDAMENTO-LONGO-END */
+
 .bulk-result #bulk-result-text {
   flex: 1 1 320px;
   font-size: 14px;

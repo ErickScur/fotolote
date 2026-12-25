@@ -59,6 +59,12 @@ def _close_sessions(monkeypatch):
             rev.close()
 
 
+@pytest.fixture
+def reservation(monkeypatch):
+    """F45: the older method, still used by Banlek and by volumes without exclusive rename."""
+    monkeypatch.setattr(export, "_rename_exclusive", lambda tmp, final: False)
+
+
 class NoFaces:
     available = True
 
@@ -427,6 +433,7 @@ def test_export_never_uses_hard_links(tmp_path, monkeypatch):
     assert "os.link" not in text and "write_exclusive" not in text
 
 
+@pytest.mark.usefixtures("reservation")
 def test_temp_is_reserved_name_and_final_is_reserved_before_promotion(tmp_path, monkeypatch):
     rev, _source, dest = build(tmp_path, names=("a.jpg",))
     seen = []
@@ -445,6 +452,7 @@ def test_temp_is_reserved_name_and_final_is_reserved_before_promotion(tmp_path, 
     assert leftovers(dest) == []
 
 
+@pytest.mark.usefixtures("reservation")
 def test_failure_between_write_and_promotion_leaves_no_invalid_output_and_resume_completes(
     tmp_path, monkeypatch
 ):
@@ -479,6 +487,7 @@ def test_failure_between_write_and_promotion_leaves_no_invalid_output_and_resume
     assert alien.read_bytes() == b"nao mexa"
 
 
+@pytest.mark.usefixtures("reservation")
 def test_crash_between_write_and_promotion_then_resume_recovers_orphan_reservation(
     tmp_path, monkeypatch
 ):
@@ -836,6 +845,7 @@ def test_destination_removed_pauses_as_unavailable_and_resumes_when_back(tmp_pat
     assert done["state"] == "concluida" and listing(dest) == ["a.jpg", "b.jpg", "c.jpg"]
 
 
+@pytest.mark.usefixtures("reservation")
 def test_locked_file_on_promotion_retries_a_few_times_then_fails_only_that_photo(
     tmp_path, monkeypatch
 ):
@@ -1071,6 +1081,7 @@ def test_only_one_rendered_photo_is_alive_at_a_time(tmp_path):
     assert alive_at_call == [0, 0, 0, 0]
 
 
+@pytest.mark.usefixtures("reservation")
 def test_no_message_reason_or_pause_reason_leaks_paths_or_user_name(tmp_path, monkeypatch):
     monkeypatch.setattr(export, "REPLACE_RETRY_DELAY", 0)
     rev, _source, dest = build(tmp_path, names=("a.jpg", "b.jpg", "c.jpg", "d.jpg"))
@@ -1159,6 +1170,7 @@ def test_nef_dimensions_come_from_rawpy_sizes_without_decoding(tmp_path, monkeyp
     raw.postprocess.assert_not_called()
 
 
+@pytest.mark.usefixtures("reservation")
 def test_generic_oserror_on_promotion_and_check_are_failures_not_pauses(tmp_path, monkeypatch):
     rev, _source, dest = build(tmp_path, names=("a.jpg",))
     monkeypatch.setattr(
@@ -1261,6 +1273,7 @@ def test_a2_crash_between_replace_and_confirmation_is_adopted_on_resume(tmp_path
     assert listing(dest) == ["a.jpg", "b.jpg"]
 
 
+@pytest.mark.usefixtures("reservation")
 def test_a3_destination_vanishing_between_reservation_and_promotion_resumes_cleanly(
     tmp_path, monkeypatch
 ):
@@ -1352,6 +1365,7 @@ def test_a5_expired_lease_is_taken_over_and_released_afterwards(tmp_path, monkey
         assert conn.execute("SELECT COUNT(*) FROM export_leases").fetchone()[0] == 0
 
 
+@pytest.mark.usefixtures("reservation")
 def test_a5_foreign_part_files_are_never_removed_only_registered_temps(tmp_path, monkeypatch):
     rev, _source, dest = build(tmp_path, names=("a.jpg", "b.jpg"))
     foreign = dest / ".fotolote-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.part"
@@ -1398,7 +1412,7 @@ def test_m3_obsolete_outputs_are_counted_and_mentioned_never_deleted(tmp_path):
     summary = result["summary"]
     assert summary["obsolete"] == 1
     assert (
-        "1 foto gravada antes continua na pasta e não faz mais parte desta gravação"
+        "1 foto gravada antes continua na pasta “destino” e não faz mais parte desta gravação"
         in (summary["text"])
     )
     assert summary["exported"] + summary["to_export"] + summary["pending"] + summary["failed"] == 2
@@ -1483,6 +1497,7 @@ def test_m6_missing_source_unexpected_error_reservation_and_cleanup_failures(tmp
     (tmp_path / "guardada.jpg").rename(source / "a.jpg")
 
 
+@pytest.mark.usefixtures("reservation")
 def test_m6_reservation_oserror_is_failure_or_pause_depending_on_cause(tmp_path, monkeypatch):
     rev, _source, dest = build(tmp_path, names=("a.jpg", "b.jpg"))
     real_open = export.os.open
@@ -1706,6 +1721,7 @@ def test_h6_destination_with_control_characters_is_refused_before_any_effect(tmp
     assert rev.export_latest_job() is None
 
 
+@pytest.mark.usefixtures("reservation")
 def test_h7_empty_reservation_with_recorded_identity_is_recovered(tmp_path, monkeypatch):
     rev, source, dest = build(tmp_path, names=("a.jpg", "b.jpg"))
     real_replace = export.os.replace
@@ -1735,6 +1751,7 @@ def test_h7_preexisting_empty_foreign_file_is_checked_before_marking_and_never_t
         assert conn.execute("SELECT reservation_state FROM export_items").fetchone()[0] is None
 
 
+@pytest.mark.usefixtures("reservation")
 def test_h8_eio_and_windows_device_errors_pause_as_destination_unavailable(tmp_path, monkeypatch):
     rev, _source, dest = build(tmp_path, names=("a.jpg",))
     real_replace = export.os.replace
@@ -1814,6 +1831,7 @@ def _crash_at_exclusive_create(monkeypatch, name):
     return real_open
 
 
+@pytest.mark.usefixtures("reservation")
 def test_r3_m1_marker_without_identity_never_authorises_replacing_a_foreign_empty_file(
     tmp_path, monkeypatch
 ):
@@ -1844,6 +1862,7 @@ def test_r3_m1_identity_ignores_device_and_falls_back_to_mtime_and_ctime_when_in
     assert export._ident(fat) != export._ident(stat_like(st_ino=0, st_ctime_ns=457))
 
 
+@pytest.mark.usefixtures("reservation")
 def test_r4_changed_device_number_after_remount_still_recovers_our_reservation(
     tmp_path, monkeypatch
 ):
@@ -1869,6 +1888,7 @@ def test_r4_changed_device_number_after_remount_still_recovers_our_reservation(
     assert qa_inspect(dest / "a.jpg")["icc_valid"] and leftovers(dest) == []
 
 
+@pytest.mark.usefixtures("reservation")
 def test_r4_old_format_identity_is_not_recognised_and_file_is_kept(tmp_path, monkeypatch):
     rev, _source, dest = build(tmp_path, names=("a.jpg",))
     monkeypatch.setattr(export.os, "replace", lambda *a: (_ for _ in ()).throw(Crash()))
@@ -1882,6 +1902,7 @@ def test_r4_old_format_identity_is_not_recognised_and_file_is_kept(tmp_path, mon
     assert result["summary"]["failed"] == 1 and (dest / "a.jpg").stat().st_size == 0
 
 
+@pytest.mark.usefixtures("reservation")
 def test_r4_foreign_empty_file_recreated_during_render_keeps_its_identity(tmp_path, monkeypatch):
     rev, _source, dest = build(tmp_path, names=("a.jpg",))
     real_replace = export.os.replace
@@ -1907,6 +1928,7 @@ def test_r4_foreign_empty_file_recreated_during_render_keeps_its_identity(tmp_pa
     assert "Apague ou renomeie" in export.REASON_EXISTS
 
 
+@pytest.mark.usefixtures("reservation")
 def test_r3_m2_content_written_into_our_empty_reservation_before_promotion_is_kept(
     tmp_path, monkeypatch
 ):
@@ -1928,6 +1950,7 @@ def test_r3_m2_content_written_into_our_empty_reservation_before_promotion_is_ke
     assert leftovers(dest) == []
 
 
+@pytest.mark.usefixtures("reservation")
 def test_r3_m2_new_reservation_swapped_before_promotion_is_not_overwritten(tmp_path, monkeypatch):
     rev, _source, dest = build(tmp_path, names=("a.jpg",))
     real = rev.export_set_reservation
@@ -1959,6 +1982,7 @@ def test_r3_b1_reservation_removal_requires_matching_identity_and_zero_bytes(tmp
     del ident
 
 
+@pytest.mark.usefixtures("reservation")
 def test_r3_b2_failure_updating_job_state_does_not_prevent_releasing_the_lease(
     tmp_path, monkeypatch
 ):
@@ -2789,14 +2813,14 @@ def test_f26_photos_left_out_after_recording_are_named_and_never_deleted(tmp_pat
     one = export.summarize(rev)
     assert one["obsolete"] == 1 and one["left_behind"] == ["f0.jpg"]
     assert (
-        "1 foto gravada antes continua na pasta e não faz mais parte desta gravação: f0.jpg."
+        "1 foto gravada antes continua na pasta “destino” e não faz mais parte desta gravação: f0.jpg."
         in (one["text"])
     )
     for name in names[1:7]:
         rev.set_left_out(ids[name], True)
     many = export.summarize(rev)
     assert many["obsolete"] == 7 and len(many["left_behind"]) == 5
-    assert "7 fotos gravadas antes continuam na pasta" in many["text"]
+    assert "7 fotos gravadas antes continuam na pasta “destino”" in many["text"]
     assert many["text"].endswith("e mais 2.")
     assert len(listing(dest)) == 8  # nothing was deleted
     rev.set_left_out(ids["f0.jpg"], False)  # recorded again: no longer left behind

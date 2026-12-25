@@ -694,7 +694,7 @@ class ExportManager:
             "texto": summary["text"],
         }
 
-    def _destination_row(self, rev, job, alive):
+    def _destination_row(self, rev, job, alive, behind):
         estado, reason = job["state"], None
         if estado in {"em_andamento", "pausada"} and (estado == "pausada" or not alive):
             estado = "pausada"
@@ -709,7 +709,7 @@ class ExportManager:
             "impressao": job["color_space"] == "adobe_rgb",
             "estado": estado,
             "motivo_pausa": reason,
-            "resumo": self._resume_dict(export.summarize(rev, job["id"])),
+            "resumo": self._resume_dict(export.summarize(rev, job["id"], behind)),
             "falhas": self._failures(rev, job),
         }
 
@@ -762,10 +762,11 @@ class ExportManager:
             pending_start = not ours
         elif started and not jobs:
             pending_start = True
+        behind = export.left_behind(rev)  # the same for every row: looked up once
         if pending_start and run is not None:
             rows = self._placeholder_rows(run)
         else:
-            rows = [self._destination_row(rev, job, alive or started) for job in jobs]
+            rows = [self._destination_row(rev, job, alive or started, behind) for job in jobs]
         if alive or started:
             phase = "em_andamento"
         elif not rows:
@@ -783,7 +784,9 @@ class ExportManager:
             summary = (
                 known[0]["resumo"]
                 if known
-                else self._resume_dict(export.summarize(rev, jobs[0]["id"] if jobs else None))
+                else self._resume_dict(
+                    export.summarize(rev, jobs[0]["id"] if jobs else None, behind)
+                )
             )
         else:
             summary = {
@@ -792,7 +795,7 @@ class ExportManager:
                 "a_exportar": sum(r["resumo"]["a_exportar"] for r in known),
                 "pendentes": known[0]["resumo"]["pendentes"],
                 "falhas": sum(r["resumo"]["falhas"] for r in known),
-                "versoes_anteriores": sum(r["resumo"]["versoes_anteriores"] for r in known),
+                "versoes_anteriores": known[0]["resumo"]["versoes_anteriores"],
                 "na_pasta_texto": known[0]["resumo"].get("na_pasta_texto", ""),
                 "texto": self._passage_text(known, phase),
             }
@@ -1595,6 +1598,12 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                     self._send_open_job(self.server.open_jobs.status(m_job.group(1)))
                 return
 
+            m_work = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)/progress", path)
+            if m_work:  # F47: the redo or adapt under way, in the shape of the opening's
+                rev = self.server.get_session(m_work.group(1))
+                self._send_json(200, rev.work_view() or {"estado": None})
+                return
+
             if self._handle_update("GET", path, {}):  # F27
                 return
 
@@ -1994,6 +2003,12 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             if m_undo:
                 rev = self.server.get_session(m_undo.group(1))
                 self._send_json(200, rev.undo())
+                return
+
+            m_work = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)/progress/cancel", path)
+            if m_work:  # F47
+                rev = self.server.get_session(m_work.group(1))
+                self._send_json(200, rev.work_cancel() or {"estado": None})
                 return
 
             m_redo = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)/redo-automatic", path)

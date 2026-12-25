@@ -116,7 +116,8 @@
     const source = currentPhoto();
     byId("sel-source").textContent = source ? "Foto atual: " + source.filename : "";
     const onlySource = Boolean(source) && count === 1 && sel.ids.has(source.id);
-    byId("btn-sel-apply").disabled = ov.busy || !source || !source.readable || onlySource;
+    byId("btn-sel-apply").disabled = ov.busy || !source || !source.readable || onlySource
+      || (longWork.on && sel.mode === "adaptar");
     byId("btn-sel-apply").textContent = selApplyLabel(source, count);
     const picked = Array.from(sel.ids).map(function (id) { return photosMap()[id]; })
       .filter(Boolean);
@@ -290,14 +291,19 @@
     if (byId("modal-option").checked) sent.incluir_excecoes = true;
     ovSetBusy(true);
     ovWorking((sent.source_ids || []).length);  /* TELA-RAPIDA */
+    const work = sent.modo === "adaptar" ? workStart("Ajustando as fotos selecionadas") : null;
+    let failed = false;
     try {
       const res = await requestServer(ovBase() + "/selection/apply", "POST", sent);
-      ovShowResult(ovMovedText(res, res.texto || "Fotos ajustadas."));
+      ovShowResult(ovMovedText(res, res.texto || "Fotos ajustadas."), Boolean(res.parado));
       if (res.state) ingestSessionState(res.state);
     } catch (err) {
+      failed = true;
       ovWorkingFailed();
       showBanner(err.message);
     } finally {
+      if (work !== null) workEnd(work);
+      if (failed) workResume();
       ovSetBusy(false);
     }
   }
@@ -309,6 +315,8 @@
     const sid = state.sessionId;
     autosaveFlush();
     ovSetBusy(true);
+    let work = null;
+    let failed = false;
     try {
       await autosaveIdle();
       if (sid !== state.sessionId || sourceId !== state.selectedPhotoId) return;
@@ -329,7 +337,13 @@
       };
       detailForSelection(body, source);  /* DETALHE */
       const words = detailTakeWords("\n\n", (source.controls || {}).detail);  /* DETALHE */
+      if (body.modo === "adaptar") work = workStart("Conferindo o que vai mudar");
       const reach = await requestServer(ovBase() + "/selection/preview-apply", "POST", body);
+      if (work !== null) workEnd(work);
+      if (reach.parado) {
+        ovShowResult(reach.texto, true);
+        return;
+      }
       /* The photo the adjustments come from is not one more photo to decide about. */
       const kept = Array.isArray(reach.excecao_ids)
         ? reach.excecao_ids.filter(function (id) { return id !== source.id; }).length
@@ -350,8 +364,11 @@
         "Aplicar às selecionadas"
       );
     } catch (err) {
+      failed = true;
       showBanner(err.message);
     } finally {
+      if (work !== null) workEnd(work);
+      if (failed) workResume();
       ovSetBusy(false);
     }
   }
@@ -411,12 +428,116 @@
   }
   /* TELA-RAPIDA-END */
 
+  /* ANDAMENTO-LONGO-BEGIN: redo and adapt say "N de M" and can be stopped. The action's own
+     request stays open; the progress is asked beside it, in the shape of the opening's. */
+  const WORK_POLL_MS = 400;
+  /* `on`: a long work is running, so nothing else long may start. `watching`: its request is not
+     of this page (it was reloaded), so the progress is all that tells when it ends. */
+  const longWork = { epoch: 0, timer: null, base: "", on: false, watching: false, last: "" };
+
+  function workBegin(watching) {
+    workEnd();
+    longWork.base = ovBase() + "/progress";
+    longWork.watching = watching;
+    longWork.last = "";
+    return longWork.epoch;
+  }
+
+  function workStart(title) {
+    const epoch = workBegin(false);
+    byId("long-work-title").textContent = title;
+    workBusy(true);
+    workPoll(epoch);
+    return epoch;
+  }
+
+  /* The ensaio was just opened, or the page reloaded: is something still running on it? */
+  function workResume() {
+    if (state.sessionId) workPoll(workBegin(true));
+  }
+
+  function workBusy(on) {
+    longWork.on = on;
+    renderOvRedo();
+    renderSelectionBar();
+  }
+
+  /* With an `epoch`, only the work that started there is ended. */
+  function workEnd(epoch) {
+    if (epoch !== undefined && epoch !== longWork.epoch) return;
+    longWork.epoch += 1;
+    if (longWork.timer) clearTimeout(longWork.timer);
+    longWork.timer = null;
+    byId("long-work").classList.add("hidden");
+    if (longWork.on) workBusy(false);
+  }
+
+  async function workFinished() {
+    const sid = state.sessionId;
+    const stopped = longWork.last === "parando";
+    const path = ovBase();
+    workEnd();
+    try {
+      await autosaveIdle();
+      const fresh = await requestServer(path, "GET");
+      if (sid !== state.sessionId) return;
+      ingestSessionState(fresh);
+      ovShowResult(stopped ? "Parado. Nenhuma foto mudou."
+        : "O trabalho terminou. O ensaio foi atualizado.", true);
+    } catch (err) {
+      showBanner(err.message);
+    }
+  }
+
+  async function workPoll(epoch) {
+    try {
+      const view = await requestServer(longWork.base, "GET");
+      if (epoch !== longWork.epoch) return;
+      if (view && view.estado) {
+        workRender(view);
+      } else if (longWork.watching) {
+        if (longWork.last) workFinished();
+        return;  /* nothing was running, or it just ended */
+      }
+    } catch (_e) {
+      /* the action's own request is the one that tells her what went wrong */
+    }
+    if (epoch !== longWork.epoch) return;
+    longWork.timer = setTimeout(function () { workPoll(epoch); }, WORK_POLL_MS);
+    if (longWork.timer && typeof longWork.timer.unref === "function") longWork.timer.unref();
+  }
+
+  function workRender(view) {
+    const percent = Math.round(Math.min(1, Math.max(0, Number(view.fracao) || 0)) * 100);
+    longWork.last = view.estado;
+    if (longWork.watching && view.titulo) byId("long-work-title").textContent = view.titulo;
+    byId("long-work-text").textContent = view.texto || "";
+    byId("long-work-fill").style.width = percent + "%";
+    byId("long-work-bar").setAttribute("aria-valuenow", String(percent));
+    byId("btn-long-work-stop").disabled = view.estado === "parando" || view.estado === "gravando";
+    byId("long-work").classList.remove("hidden");
+    if (!longWork.on) workBusy(true);
+  }
+
+  async function workStop() {
+    const epoch = longWork.epoch;
+    byId("btn-long-work-stop").disabled = true;
+    try {
+      const view = await requestServer(longWork.base + "/cancel", "POST", {});
+      if (epoch === longWork.epoch && view && view.estado) workRender(view);
+    } catch (err) {
+      byId("btn-long-work-stop").disabled = false;
+      showBanner(err.message);
+    }
+  }
+  /* ANDAMENTO-LONGO-END */
+
   /* ---- redo the first automatic edit on the photos she has not touched (F22) ---- */
   const OV_REDO_TEXT = "Refazer a edição automática das fotos que eu não mexi";
 
   function renderOvRedo() {
     const button = byId("btn-ov-redo-auto");
-    button.disabled = ov.redoing;
+    button.disabled = ov.redoing || longWork.on;
     button.textContent = ov.redoing ? "Refazendo…" : OV_REDO_TEXT;
   }
 
@@ -424,15 +545,20 @@
     if (ov.redoing || !state.sessionId) return;
     ov.redoing = true;
     renderOvRedo();
+    const work = workStart("Refazendo a edição automática");
+    let failed = false;
     try {
       const res = await requestServer(ovBase() + "/redo-automatic", "POST", {});
-      ovShowResult(res.texto || "A edição automática foi refeita.");
+      ovShowResult(res.texto || "A edição automática foi refeita.", Boolean(res.parado));
       if (res.state) ingestSessionState(res.state);
     } catch (err) {
+      failed = true;
       showBanner(err.message);
     } finally {
       ov.redoing = false;
+      workEnd(work);
       renderOvRedo();
+      if (failed) workResume();  /* refused because another is running: its bar comes back */
     }
   }
 

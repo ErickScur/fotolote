@@ -1127,6 +1127,16 @@
       <button type="button" id="btn-bulk-undo" class="btn btn-secondary" title="Volta ao que era antes desta ação (Ctrl+Z; no Mac, ⌘Z)"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-undo"/></svg>Desfazer</button>
       <button type="button" id="btn-bulk-close" class="btn btn-quiet">Fechar</button>
     </section>
+    <!-- ANDAMENTO-LONGO-BEGIN: refazer e adaptar, com N de M e Parar -->
+    <section id="long-work" class="long-work hidden" aria-label="Andamento">
+      <strong id="long-work-title"></strong>
+      <span id="long-work-text" role="status" aria-live="polite"></span>
+      <div id="long-work-bar" class="progress-bar" role="progressbar" aria-label="Andamento" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div id="long-work-fill" class="progress-fill"></div>
+      </div>
+      <button type="button" id="btn-long-work-stop" class="btn btn-secondary">Parar</button>
+    </section>
+    <!-- ANDAMENTO-LONGO-END -->
     <section id="selection-bar" class="selection-bar hidden" aria-label="Fotos selecionadas">
       <strong id="sel-count" role="status" aria-live="polite"></strong>
       <span id="sel-source" class="sel-source"></span>

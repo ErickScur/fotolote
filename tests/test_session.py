@@ -4160,16 +4160,16 @@ def test_f22_redo_twice_writes_nothing_the_second_time(tmp_path, monkeypatch):
 def test_f22_redo_skips_a_whole_touched_group_and_unreadable_photos(tmp_path, monkeypatch):
     rev, _source = open_old_scene(tmp_path, monkeypatch, count_photos=3)
     session._THUMBS.clear()  # SESSAO-RAPIDA: not kept in memory, so the files are read
-    real = features.linear_thumbnail
+    real = session.opening.read_file
     reads = []
 
-    def flaky(path, kind, *args, **kwargs):
-        reads.append(Path(path).name)
-        if Path(path).name == "E_01.jpg":
+    def flaky(path):  # F47: redo reads each file once, through this
+        reads.append(path.name)
+        if path.name == "E_01.jpg":
             raise OSError("ilegível")
-        return real(path, kind, *args, **kwargs)
+        return real(path)
 
-    monkeypatch.setattr(features, "linear_thumbnail", flaky)
+    monkeypatch.setattr(session.opening, "read_file", flaky)
     one = pid_of(rev, "E_00.jpg")
     rev.set_approval(one, "review")
     result = rev.redo_automatic()
@@ -4353,19 +4353,16 @@ def test_f22_repair_redo_reads_outside_the_lock_and_keeps_what_changed_meanwhile
 ):
     rev, _source = open_old_scene(tmp_path, monkeypatch, count_photos=5)
     manual, approved = pid_of(rev, "E_03.jpg"), pid_of(rev, "E_04.jpg")
-    real = features.linear_thumbnail
+    real = session.opening.read_file
     free, reads = [], []
-    # SESSAO-RAPIDA: the photos are read side by side in worker threads, so the other request
-    # is told apart by its thread name; nothing is kept in memory yet, as on the first time
+    # F47: redo reads each file once through `read_file`, side by side in worker threads
     session._THUMBS.clear()
     gate = threading.Lock()
 
-    def slow_read(path, kind, *args, **kwargs):
-        if threading.current_thread().name == "outra":
-            return real(path, kind, *args, **kwargs)  # the other request reads on its own
+    def slow_read(path):
         with gate:
             first = not reads
-            reads.append(Path(path).name)
+            reads.append(path.name)
 
         def other_request():
             got = rev._lock.acquire(timeout=2)
@@ -4379,14 +4376,13 @@ def test_f22_repair_redo_reads_outside_the_lock_and_keeps_what_changed_meanwhile
         worker = threading.Thread(target=other_request, daemon=True, name="outra")
         worker.start()
         worker.join(timeout=10)
-        return real(path, kind, *args, **kwargs)
+        return real(path)
 
-    monkeypatch.setattr(features, "linear_thumbnail", slow_read)
+    monkeypatch.setattr(session.opening, "read_file", slow_read)
     undo_before = count(rev, "undo_entries")
     result = rev.redo_automatic()
-    # The other request's adjustment may already have kept its photo in memory: 4 or 5 reads,
-    # every one of them with the lock free for the other request.
-    assert len(reads) in (4, 5) and free == [True] * len(reads)
+    # Every file read once, each with the lock free for the other request.
+    assert len(reads) == 5 and free == [True] * len(reads)
     assert (result["mudadas"], result["preservadas"], result["sem_leitura"]) == (3, 2, 0)
     after = by_name(result["state"])
     assert after["E_03.jpg"]["controls"]["exposure_ev"] == -0.2

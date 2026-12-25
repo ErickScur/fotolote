@@ -406,6 +406,7 @@
   function ovAfterIngest() {
     if (ov.sessionId !== state.sessionId) {
       ov.sessionId = state.sessionId;
+      workResume();  /* ANDAMENTO-LONGO */
       ov.view = "grade";
       ov.filter = "todas";
       ov.group = null;
@@ -484,6 +485,7 @@
     byId("sel-apply-mode").addEventListener("change", function () {
       /* Its own choice: the one of "Aplicar a este grupo" is not changed out of her sight. */
       sel.mode = byId("sel-apply-mode").value === "copiar" ? "copiar" : "adaptar";
+      renderSelectionBar();  /* adapting is off while a long work runs, copying is not */
     });
     byId("btn-bulk-undo").addEventListener("click", function () {
       ovHideResult();
@@ -491,6 +493,7 @@
     });
     byId("btn-bulk-close").addEventListener("click", ovHideResult);
     byId("btn-ov-redo-auto").addEventListener("click", ovRedoAutomatic);
+    byId("btn-long-work-stop").addEventListener("click", workStop);
     byId("btn-ov-retry-read").addEventListener("click", ovRetryRead);
     renderAutosaveStatus();
   })();

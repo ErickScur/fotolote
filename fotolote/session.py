@@ -1,6 +1,7 @@
 """Versioned SQLite persistence for review sessions, immutable recipes, approvals, and undo."""
 
 import hashlib
+import io
 import json
 import math
 import os
@@ -362,9 +363,12 @@ NOT_FAILING_TEXT = "Esta foto não está com falha de leitura."
 RETRY_ON_OPEN_MAX = 50  # failures read again when the session opens; more waits for the button
 PLAN_TTL = 120.0  # seconds a previewed plan may be reused by the apply that follows it
 PLAN_MEMORY = 2  # previewed plans kept at a time
+STOPPED_ACTION = {"parado": True, "texto": "Parado. Nenhuma foto mudou."}  # F47
 
 # SESSAO-RAPIDA-BEGIN: thumbnails kept in memory and photos measured side by side
-THUMB_STORE_BYTES = 384 * 1024 * 1024  # linear 256 px thumbnails kept for the whole program
+# F47: room for 2,000 thumbnails up to 4:3 in float32. Half precision was tried and left out:
+# the steps of `tone.fit` turn its rounding into differences of up to 0.5 EV.
+THUMB_STORE_BYTES = 1152 * 1024 * 1024  # linear 256 px thumbnails kept for the whole program
 WORKERS = max(1, min(6, os.cpu_count() or 1))  # photos read and measured at the same time
 
 
@@ -428,6 +432,74 @@ def _parallel(work, items):
         return [work(item) for item in items]
     with ThreadPoolExecutor(max_workers=min(WORKERS, len(items))) as pool:
         return list(pool.map(work, items))
+
+
+WORK_TEXTS = {"lendo": "Lendo as fotos", "editando": "Editando"}
+WORK_PLAIN = {"preparando": "Preparando…", "gravando": "Gravando as mudanças…"}
+WORK_KINDS = {  # what the screen calls it, and why another long work is refused
+    "refazer": ("Refazendo a edição automática", "Estou refazendo a edição automática"),
+    "adaptar": ("Ajustando as fotos selecionadas", "Estou adaptando fotos"),
+}
+
+
+class _Work:
+    """One long action of a session (redo, adapt): what the screen shows and its Stop (F47)."""
+
+    def __init__(self, kind=None):
+        self.kind = kind
+        self.cancel = threading.Event()
+        self.stage, self.done, self.total = "preparando", 0, 0
+        self._lock = threading.Lock()
+
+    def begin(self, stage, total):
+        with self._lock:
+            self.stage, self.done, self.total = stage, 0, total
+
+    def stop_if(self):
+        opening.stop_if(self.cancel)
+
+    def stop(self):
+        with self._lock:
+            if self.stage != "gravando":  # too late: it would promise what will not happen
+                self.cancel.set()
+
+    def commit(self):
+        """The last moment a Stop still means nothing changes; from here on it writes."""
+        with self._lock:
+            opening.stop_if(self.cancel)
+            self.stage, self.done, self.total = "gravando", 0, 0
+
+    def each(self, work):
+        """`work` for one photo: not started once stopped, counted once done."""
+
+        def one(item):
+            self.stop_if()
+            found = work(item)
+            with self._lock:
+                self.done += 1
+            return found
+
+        return one
+
+    def view(self):
+        with self._lock:
+            stage, done, total = self.stage, self.done, self.total
+        stopping = self.cancel.is_set()
+        if stopping:
+            text = "Parando…"
+        elif stage in WORK_PLAIN:
+            text = WORK_PLAIN[stage]
+        else:
+            text = f"{WORK_TEXTS[stage]}: {done} de {total}"
+        part = round(done / total, 4) if total else 0.0
+        return {
+            "estado": "parando" if stopping else stage,
+            "titulo": WORK_KINDS[self.kind][0] if self.kind else "",
+            "texto": text,
+            "feitas": done,
+            "total": total,
+            "fracao": 1.0 if stage == "gravando" else part,
+        }
 
 
 # SESSAO-RAPIDA-END
@@ -2295,7 +2367,7 @@ class ReviewSession:
             return f" {_count_pt(moved)} fotos mudaram enquanto o programa calculava e ficaram como estão."
         return ""
 
-    def _adapt_targets(self, sess, rows, ref_row, controls, *, include_exceptions=False):
+    def _adapt_targets(self, sess, rows, ref_row, controls, *, include_exceptions=False, work=None):
         """Adapt each row to the adjusted reference (the F21 calculation); writes nothing."""
         ref_id = ref_row["id"]
         existing_of = {
@@ -2307,6 +2379,9 @@ class ReviewSession:
         def read(row):  # nothing but the reference is kept: 2 000 thumbnails would be 1 GB
             return self._read_for_adapt(source_dir, row, existing_of[row["id"]])
 
+        wanted = [r for r in rows if include_exceptions or not r["is_exception"]]
+        work = _Work() if work is None else work
+        work.begin("editando", len(wanted))
         ref_read = read(ref_row)
         if ref_read is None:
             raise ValueError("Não consegui ler a foto de referência.")
@@ -2348,8 +2423,7 @@ class ReviewSession:
                 "alerts": ev,
             }
 
-        wanted = [r for r in rows if include_exceptions or not r["is_exception"]]
-        return [t for t in _parallel(target, wanted) if t is not None]
+        return [t for t in _parallel(work.each(target), wanted) if t is not None]
 
     @staticmethod
     def _adapt_reach(plan):
@@ -2690,6 +2764,36 @@ class ReviewSession:
 
     # F26-END
 
+    # F47-BEGIN: the long action under way, told to the screen without the session lock
+
+    @contextmanager
+    def _tracked(self, kind=None):
+        """One long work per session: with a `kind`, a second one is refused, untouched."""
+        work = _Work(kind)
+        if kind:
+            other = self.__dict__.setdefault("_work", work)  # atomic: one of two wins
+            if other is not work:
+                why = WORK_KINDS[other.kind][1]
+                raise ReviewRefused(f"{why} deste ensaio. Espere terminar ou clique em Parar.")
+        try:
+            yield work
+        finally:
+            if self.__dict__.get("_work") is work:
+                self.__dict__.pop("_work", None)
+
+    def work_view(self):
+        work = self.__dict__.get("_work")
+        return None if work is None else work.view()
+
+    def work_cancel(self):
+        work = self.__dict__.get("_work")
+        if work is None:
+            return None
+        work.stop()
+        return work.view()
+
+    # F47-END
+
     # ------------------------------------------------ F22: redo the first automatic edit
 
     def _redo_rows(self):
@@ -2747,13 +2851,14 @@ class ReviewSession:
             text += f" Não consegui ler {unread} fotos; elas ficaram como estavam."
         return text
 
-    def _redo_plan(self, source_root, rows):
+    def _redo_plan(self, source_root, rows, work):
         """Read, measure and propose WITHOUT the session lock: (plan, photos not read, bases,
-        profile version).
+        profile version). `work` counts the photos and raises OpenCancelled once stopped.
 
         The whole group is measured so neighbours stay even and the frames the grouper set
         apart at creation are set apart again. A file whose content is no longer the one the
-        session knows is not used at all.
+        session knows is not used at all. Each file is read once, and the edit comes from the
+        exact thumbnail of those bytes, as at opening.
         """
         by_group = {}
         for row in rows:
@@ -2765,34 +2870,50 @@ class ReviewSession:
             if any(self._redo_untouched(row) for row in members)
             for row in members
         ]
+        gate = threading.Semaphore(opening.READERS)
 
         def measured(row):  # None when it cannot be read
             path = source_root / row["rel_path"]
             try:
-                if inventory.digest(path) != row["sha256"]:
+                with gate:
+                    stamp = _ThumbStore.stamp(path)
+                    data = opening.read_file(path)
+                if hashlib.sha256(data).hexdigest() != row["sha256"]:
                     raise ValueError("fonte alterada")
-                thumb = self._thumb_for(source_root, row)
-                return thumb, features.measure(path, row["kind"], thumb=thumb)
+                thumb = features.linear_thumbnail(io.BytesIO(data), row["kind"])
+                measures = features.measure(io.BytesIO(data), row["kind"], thumb=thumb)
+                _THUMBS.put(self._thumb_key(row), stamp, thumb)
+                return thumb, *_first_proposal(thumb, measures, self._detector)
             except Exception:  # noqa: BLE001 - an unreadable photo is skipped, never fatal
                 return None
 
-        entries, measured_by = {}, {}
-        for row, entry in zip(wanted, _parallel(measured, wanted), strict=True):
+        work.begin("lendo", len(wanted))
+        entries = {}
+        for row, entry in zip(wanted, _parallel(work.each(measured), wanted), strict=True):
             if entry is None:
                 unread += 1 if self._redo_untouched(row) else 0
             else:
                 entries[row["id"]] = entry
-        proposals, untouched = {}, []
+        proposals, untouched, measured_by = {}, [], {}
+        work.begin("editando", len(entries))
         for members in by_group.values():
             read = [row for row in members if row["id"] in entries]
             if not read or not any(self._redo_untouched(row) for row in members):
                 continue
             mine = {row["id"]: entries[row["id"]] for row in read}
-            proposals.update(
-                _automatic_proposals(
-                    mine, _isolated_frames(read, mine), self._detector, measured_by
-                )
+            # `_automatic_proposals` with its first half already done beside the reading
+            measured_by.update({key: value[1] for key, value in mine.items()})
+            resolved = tone.resolve(
+                {key: value[2] for key, value in mine.items()},
+                _isolated_frames(read, {key: value[:2] for key, value in mine.items()}),
+                features={key: value[1] for key, value in mine.items()},
             )
+
+            def final(key, mine=mine, resolved=resolved):
+                return tone.fit(mine[key][0], resolved[key], measured_by[key].get("iso"))
+
+            keys = list(resolved)
+            proposals.update(zip(keys, _parallel(work.each(final), keys), strict=True))
             untouched.extend(row for row in read if self._redo_untouched(row))
 
         read_groups = [  # F09: only the groups that were proposed
@@ -2812,7 +2933,9 @@ class ReviewSession:
                 for row in wanted
                 if row["id"] in proposals
             },
+            work.cancel,
         )
+        work.stop_if()
 
         def proposed(row):
             proposal = proposals[row["id"]]
@@ -2845,15 +2968,25 @@ class ReviewSession:
         untouched photos are written. The photos are read and measured outside the session
         lock; under it, a photo whose revision changed meanwhile is dropped and kept as it is.
         """
-        with self._lock:
-            sess = self._session_row()
-            source_root = Path(sess["source_dir"])
-            if not source_root.is_dir():
-                raise ValueError(ORIGIN_MISSING_TEXT)
-            rows = self._redo_rows()
-        plan, unread, bases, version = self._redo_plan(source_root, rows)
+        with self._tracked("refazer") as work:
+            with self._lock:
+                sess = self._session_row()
+                source_root = Path(sess["source_dir"])
+                if not source_root.is_dir():
+                    raise ValueError(ORIGIN_MISSING_TEXT)
+                rows = self._redo_rows()
+            try:
+                return self._redo_write(sess, self._redo_plan(source_root, rows, work), work)
+            except opening.OpenCancelled:
+                stopped = {"mudadas": 0, "preservadas": 0, "sem_leitura": 0}
+                return {**stopped, **STOPPED_ACTION}
+
+    def _redo_write(self, sess, planned, work):
+        """Under the lock: write the plan in one undo step, unless stopped before this."""
+        plan, unread, bases, version = planned
         engine = learning.engine_id()  # F09
         with self._lock:
+            work.commit()
             current = {row["id"]: row for row in self._redo_rows()}
             preserved = sum(1 for row in current.values() if not self._redo_untouched(row))
             fresh = []
@@ -3815,14 +3948,19 @@ class ReviewSession:
             ),
         }
 
-    def _selection_compute(self, prep):
+    def _selection_compute(self, prep, work=None):
         """Outside the lock: read the photos and work out every target. Writes nothing."""
         rows, controls, include = prep["rows"], prep["controls"], prep["include"]
         unread = 0
         if prep["mode"] == "adaptar":
             try:
                 targets = self._adapt_targets(
-                    prep["sess"], rows, prep["ref_row"], controls, include_exceptions=include
+                    prep["sess"],
+                    rows,
+                    prep["ref_row"],
+                    controls,
+                    include_exceptions=include,
+                    work=work,
                 )
             except ValueError as refused:
                 raise ReviewRefused(str(refused)) from None
@@ -3991,11 +4129,16 @@ class ReviewSession:
         The answer carries `plano`: hand it to `apply_selection_controls` (same request) and
         the photos are not read a second time.
         """
-        with self._lock:
-            prep = self._selection_prepare(
-                source_ids, controls, mode, reference_source_id, include_exceptions
-            )
-        plan = self._selection_compute(prep)  # reads the photos: never under the lock
+        with self._tracked("adaptar" if mode == "adaptar" else None) as work:
+            with self._lock:
+                prep = self._selection_prepare(
+                    source_ids, controls, mode, reference_source_id, include_exceptions
+                )
+            try:
+                plan = self._selection_compute(prep, work)  # reads the photos: never under the lock
+                work.stop_if()
+            except opening.OpenCancelled:
+                return dict(STOPPED_ACTION)
         with self._lock:
             body = self._selection_reach(self._selection_current(plan), False)
             return {**body, "plano": self._keep_plan(plan)}
@@ -4021,22 +4164,32 @@ class ReviewSession:
         """
         if plan_token is not None and not isinstance(plan_token, str):
             raise ReviewRefused(BAD_REQUEST_TEXT)
-        with self._lock:
-            prep = (
-                _all_plan["request"]
-                if _all_plan
-                else self._selection_prepare(
-                    source_ids, controls, mode, reference_source_id, include_exceptions
+        adapting = not _all_plan and mode == "adaptar"
+        with self._tracked("adaptar" if adapting else None) as work:  # before the plan is spent
+            with self._lock:
+                prep = (
+                    _all_plan["request"]
+                    if _all_plan
+                    else self._selection_prepare(
+                        source_ids, controls, mode, reference_source_id, include_exceptions
+                    )
                 )
-            )
-            plan = _all_plan or (
-                None if plan_token is None else self._take_plan(plan_token, prep["signature"])
-            )
+                plan = _all_plan or (
+                    None if plan_token is None else self._take_plan(plan_token, prep["signature"])
+                )
+            try:
+                return self._selection_write(prep, plan, _all_plan, work)
+            except opening.OpenCancelled:
+                return dict(STOPPED_ACTION)
+
+    def _selection_write(self, prep, plan, _all_plan, work):
+        """The calculation, when not previewed, and the writing of `apply_selection_controls`."""
         if plan is None:
-            plan = self._selection_compute(prep)
+            plan = self._selection_compute(prep, work)
         if not _all_plan:
             plan = self._selection_alerts(plan)
         with self._lock:
+            work.commit()  # F47
             sess = self._session_row()
             if _all_plan and plan["all_fingerprint"] != self._all_fingerprint():
                 raise RevisionConflict
@@ -6267,6 +6420,16 @@ class ReviewSession:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def export_pending_items(self, job_id):
+        """Items that may have been published but never confirmed (expected size and hash)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, output_name, pending_bytes, pending_sha256 FROM export_items "
+                "WHERE job_id = ? AND pending_sha256 IS NOT NULL AND output_sha256 IS NULL",
+                (job_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def export_ensure_item(self, job_id, source_id, revision_id, key, output_name):
         """Return the item row for (job, source, key), creating it as pending when new."""
         with self._lock, self._conn:
@@ -6295,7 +6458,7 @@ class ReviewSession:
             if state == "exportada":
                 self._conn.execute(
                     "UPDATE export_items SET reservation_state = NULL, reservation_ident = NULL, "
-                    "temp_name = NULL, pending_bytes = NULL, pending_sha256 = NULL WHERE id = ?",
+                    "pending_bytes = NULL, pending_sha256 = NULL WHERE id = ?",
                     (item_id,),
                 )
 
@@ -6548,7 +6711,7 @@ def _with_change(thumb, pure, delta, iso):
     return tone.normalize_controls(controls), added
 
 
-def _learned_edits(db_path, groups_keys, entries):
+def _learned_edits(db_path, groups_keys, entries, cancel=None):
     """(profile version, {key: (controls, added)}) for the photos the profile changes.
 
     `entries` maps a key to (thumbnail, measurements, pure controls, camera). Any failure
@@ -6571,6 +6734,8 @@ def _learned_edits(db_path, groups_keys, entries):
 
         def one(key):
             thumb, measured, pure, _ = entries[key]
+            if cancel is not None and cancel.is_set():  # F47: the caller stops right after
+                return pure, {}
             return _with_change(thumb, pure, deltas[row_of[key]], measured.get("iso"))
 
         changed = [k for k in keys if deltas[row_of[k]].any()]
@@ -6621,6 +6786,7 @@ def create_session(
             raise opening.OpenCancelled()
     session_id = "s_" + secrets.token_hex(8)
     report = opening.reporter(progress)
+    _THUMBS.clear()  # F47: what another session kept never adds to this opening's memory
     manifest, values = opening.gather(
         source_root,
         session_id,
@@ -6653,6 +6819,7 @@ def create_session(
                 for name in edited
                 if name in feats and name in known
             },
+            cancel,
         )
     opening.stop_if(cancel)
 
@@ -6793,6 +6960,7 @@ def create_session(
                         json.dumps([alerts.ALERT_READ_FAILURE], ensure_ascii=False),
                     ),
                 )
+            opening.stop_if(cancel)  # F47: stopped here, the whole session is rolled back
     except Exception:
         conn.close()
         raise

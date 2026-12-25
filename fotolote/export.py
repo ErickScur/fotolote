@@ -6,6 +6,7 @@ volumes (no hard links). User-facing messages are plain Portuguese and never car
 """
 
 import argparse
+import ctypes
 import errno
 import functools
 import hashlib
@@ -89,6 +90,8 @@ PROFILES = {
 }
 MAX_DESTINATIONS = 4
 PROVA = "prova"
+# the uploader may only react to a file being created: until tested, keep reserving the name
+RESERVE_PROFILES = {"banlek"}
 COLOR_SPACES = ("srgb", "adobe_rgb")
 
 TEMP_PATTERN = re.compile(r"^\.fotolote-[0-9a-f]{32}\.part$")
@@ -781,13 +784,19 @@ def encode_jpeg(linear, profile, color_space, capture, copyright_text, creator):
 # --------------------------------------------------------------------------- safe writing
 
 
-def validate_output(path, expected_size):
-    """Decode fully and check size, orientation and that the ICC is exactly one of ours.
+def _our_profiles(color_space=None):
+    profiles = {"srgb": srgb_profile, "adobe_rgb": adobe_rgb_profile}
+    return [make() for space, make in profiles.items() if color_space in (None, space)]
+
+
+def validate_output(path, expected_size, color_space=None):
+    """Decode fully and check size, orientation and that the ICC is exactly the destination's
+    (one of ours when `color_space` is not given).
 
     No colour conversion here: that our profiles convert to sRGB is proved by the tests.
     """
     try:
-        ok = _inspect_large(path, expected_size)
+        ok = _inspect_large(path, expected_size, _our_profiles(color_space))
     except ExportError:
         raise
     except Exception:  # noqa: BLE001 - any decode failure means the output is unusable
@@ -796,13 +805,13 @@ def validate_output(path, expected_size):
         raise ExportError("A foto gravada não passou na conferência.")
 
 
-def _inspect_large(path, expected_size):
+def _inspect_large(path, expected_size, profiles=None):
     with guarded_warnings(), Image.open(path) as image:
         if image.format != "JPEG" or image.mode != "RGB":
             return False
         if image.size != tuple(expected_size) or image.getexif().get(274, 1) != 1:
             return False
-        if image.info.get("icc_profile") not in (srgb_profile(), adobe_rgb_profile()):
+        if image.info.get("icc_profile") not in (profiles or _our_profiles()):
             return False
         image.load()
     return True
@@ -840,6 +849,16 @@ def _unlink_quietly(path):
         path.unlink()
     except FileNotFoundError:
         return True
+    except OSError:
+        return False
+    return True
+
+
+def _removed(path):
+    """True only when this call deleted the file. An absent one proves nothing: the folder may be
+    gone, or be another drive at the same path, so its record must stay."""
+    try:
+        path.unlink()
     except OSError:
         return False
     return True
@@ -894,6 +913,55 @@ def _promote(tmp, final):
             _classify_destination_error(exc)
 
 
+# EXCLUSIVE-RENAME-BEGIN
+_RENAME_EXCL = 0x4  # macOS <sys/stdio.h>: fail instead of replacing
+_NO_EXCLUSIVE = {errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS}
+
+
+@functools.cache
+def _renamex_np():
+    if sys.platform != "darwin":
+        return None
+    function = getattr(ctypes.CDLL(None, use_errno=True), "renamex_np", None)
+    if function is not None:
+        function.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+    return function
+
+
+def _rename_exclusive(tmp, final):
+    """Rename that never replaces. False when this system or volume cannot promise that."""
+    if os.name == "nt":
+        os.rename(tmp, final)  # Windows refuses an existing name
+        return True
+    function = _renamex_np()
+    if function is None:
+        return False
+    if function(os.fsencode(tmp), os.fsencode(final), _RENAME_EXCL) == 0:
+        return True
+    code = ctypes.get_errno()
+    if code in _NO_EXCLUSIVE:
+        return False
+    raise OSError(code, os.strerror(code))  # EEXIST arrives as FileExistsError
+
+
+def _promote_exclusive(tmp, final):
+    """Give the finished temporary its name. False when the reservation method is needed."""
+    for attempt in range(1, REPLACE_ATTEMPTS + 1):
+        try:
+            return _rename_exclusive(tmp, final)
+        except FileExistsError:
+            raise _ItemFailure(REASON_EXISTS) from None
+        except PermissionError:
+            if attempt == REPLACE_ATTEMPTS:
+                raise _ItemFailure(REASON_LOCKED) from None
+            time.sleep(REPLACE_RETRY_DELAY)
+        except OSError as exc:
+            _classify_destination_error(exc)
+
+
+# EXCLUSIVE-RENAME-END
+
+
 def _ensure_current(rev, plan_item):
     """Re-read the left-out mark and recipe: a changed photo is never exported with the old recipe."""
     current = rev.export_check_current(plan_item["source_id"])
@@ -904,7 +972,9 @@ def _ensure_current(rev, plan_item):
 def _write_safely(ctx, plan_item, row, data, size, recover):
     rev, dest = ctx["rev"], ctx["dest"]
     item_id, final = row["id"], dest / row["output_name"]
-    tmp = dest / f".fotolote-{secrets.token_hex(16)}.part"
+    # a name still registered was not seen leaving (folder gone): use it again, keep the record
+    inherited = TEMP_PATTERN.match(row.get("temp_name") or "")
+    tmp = dest / (inherited[0] if inherited else f".fotolote-{secrets.token_hex(16)}.part")
     owns_final = False
     ident = row.get("reservation_ident") if recover else None
     try:
@@ -914,7 +984,7 @@ def _write_safely(ctx, plan_item, row, data, size, recover):
         except OSError as exc:
             _classify_destination_error(exc)
         try:
-            validate_output(tmp, size)
+            validate_output(tmp, size, ctx["color_space"])
             if _sha256_file(tmp) != hashlib.sha256(data).hexdigest():
                 raise ExportError("Gravação divergente.")
         except ExportError:
@@ -924,6 +994,17 @@ def _write_safely(ctx, plan_item, row, data, size, recover):
         if not recover:
             if _final_size(final) is not None:  # checked BEFORE marking: a marker means "was free"
                 raise _ItemFailure(REASON_EXISTS)
+            if ctx["profile"] not in RESERVE_PROFILES:
+                # expected size/hash first, so a crash right after the rename is adopted; the
+                # marker never authorises replacing anything
+                rev.export_set_reservation(
+                    item_id, RESERVING, len(data), hashlib.sha256(data).hexdigest()
+                )
+                _ensure_current(rev, plan_item)
+                if _promote_exclusive(tmp, final):
+                    if not inherited:
+                        rev.export_set_temp(item_id, None)
+                    return
             rev.export_set_reservation(item_id, RESERVING)
             try:
                 fd = os.open(final, os.O_CREAT | os.O_EXCL | os.O_WRONLY | _O_BINARY, 0o644)
@@ -948,10 +1029,13 @@ def _write_safely(ctx, plan_item, row, data, size, recover):
             raise _ItemFailure(REASON_EXISTS)
         _promote(tmp, final)
         owns_final = False
-    except Exception:
-        if _unlink_quietly(tmp):
+        if not inherited:
             rev.export_set_temp(item_id, None)
-        if owns_final and _remove_own_reservation(final, ident):
+    except Exception:
+        if _removed(tmp) and not inherited:
+            rev.export_set_temp(item_id, None)
+        # forgotten only if seen: with the folder gone, the empty file is still ours to resume
+        if owns_final and os.path.lexists(final) and _remove_own_reservation(final, ident):
             rev.export_set_reservation(item_id, None)
         raise
 
@@ -971,12 +1055,16 @@ def _hash_or_pause(path):
         raise _JobPause(PAUSE_GONE) from None
 
 
-def _clean_registered_temps(rev, job_id, dest):
-    """Remove only temporaries this job registered as its own (never other `.part` files)."""
-    for item in rev.export_temp_items(job_id):
-        name = item["temp_name"]
-        if not TEMP_PATTERN.match(name) or _unlink_quietly(dest / name):
-            rev.export_set_temp(item["id"], None)
+def _clean_registered_temps(rev, dest):
+    """Remove only temporaries this session registered for this folder, whatever the job
+    (never other `.part` files)."""
+    for job in rev.export_all_jobs():
+        if not _same_dir(job["destination"], dest):
+            continue
+        for item in rev.export_temp_items(job["id"]):
+            name = item["temp_name"]
+            if not TEMP_PATTERN.match(name) or _removed(dest / name):
+                rev.export_set_temp(item["id"], None)
 
 
 # ------------------------------------------------------------------------------ one photo
@@ -1073,8 +1161,29 @@ def _profile_name(name, profile):
     return f"{Path(name).stem}-prova{Path(name).suffix}"
 
 
+def _adopt_published(rev, dest):
+    """A photo published just before an interruption is ours when its bytes are the recorded
+    ones: confirm it, so a newer recipe goes to a `_r` name. Anything else is left as it is."""
+    for job in rev.export_all_jobs():
+        if not _same_dir(job["destination"], dest):
+            continue
+        for item in rev.export_pending_items(job["id"]):
+            path = dest / item["output_name"]
+            with suppress(OSError):
+                info = path.lstat()
+                if (
+                    stat.S_ISREG(info.st_mode)
+                    and info.st_size == item["pending_bytes"]
+                    and _sha256_file(path) == item["pending_sha256"]
+                ):
+                    rev.export_update_item(
+                        item["id"], "exportada", size=info.st_size, sha256=item["pending_sha256"]
+                    )
+
+
 def _resolve_names(rev, job_id, dest, plan, params):
     """Create/find one item row per planned photo, keeping names stable and never reusing ours."""
+    _adopt_published(rev, dest)
     owned = rev.export_destination_owned(_equivalent_destinations(rev, dest))
     existing = {(i["source_id"], i["item_key"]): i for i in rev.export_items(job_id)}
     taken = owned | set(plan["all_names"]) | {_fold(i["output_name"]) for i in existing.values()}
@@ -1501,7 +1610,7 @@ def run_export_multi(
                 if not target.is_dir():
                     run["state"], run["reason"] = "pausada", PAUSE_GONE
                     continue
-                _clean_registered_temps(rev, job_id, target)
+                _clean_registered_temps(rev, target)
                 run["rows"] = _resolve_names(rev, job_id, target, plan, line["params"])
                 run["ctx"] = {
                     "rev": rev,
@@ -1520,6 +1629,10 @@ def run_export_multi(
             _run_lines(
                 rev, [r for r in runs if r["state"] is None], plan, control, owner, heartbeat, memos
             )
+            if control is not None and control.cancel_requested:  # one cancel ends them all
+                for run in runs:
+                    if run["state"] == "pausada":
+                        run["state"], run["reason"] = "cancelada", None
             results = []
             for run in runs:
                 line = run["line"]
@@ -1581,7 +1694,7 @@ def run_export(
             rev.export_set_job_state(job["id"], "em_andamento")
             if not target.is_dir():
                 return _finish(rev, job["id"], "pausada", PAUSE_GONE)
-            _clean_registered_temps(rev, job["id"], target)
+            _clean_registered_temps(rev, target)
             rows = _resolve_names(rev, job["id"], target, plan, params)
             ctx = {
                 "rev": rev,
@@ -1618,46 +1731,109 @@ def _plural(count, singular, plural):
 LEFT_BEHIND_SHOWN = 5
 
 
-def _left_behind(items, current_keys, left_out, destination):
-    """Names of our exported files still in the folder that are no longer part of the recording:
-    older versions of a photo and photos left out since. They are kept, never deleted."""
-    names = []
-    for item in items:
-        current = item["item_key"] == current_keys.get(item["source_id"])
-        if item["state"] != "exportada" or (current and item["source_id"] not in left_out):
-            continue
-        with suppress(OSError):
-            if (Path(destination) / item["output_name"]).is_file():
-                names.append(item["output_name"])
-    return names
+def _folder_labels(folders):
+    """Short name of each folder, never the whole path; equal names get what tells them apart."""
+    paths = [Path(folder) for folder in folders]
+    names = [p.name or p.drive or "principal" for p in paths]
+    labels = []
+    for index, (path, name) in enumerate(zip(paths, names, strict=True)):
+        twins = [p for p, other in zip(paths, names, strict=True) if _fold(other) == _fold(name)]
+        label = f"“{name}”"
+        if len(twins) > 1:
+            label += f" ({index + 1})"
+            for level in range(2, len(path.parts)):
+                above = path.parts[-level]
+                same = [p for p in twins if len(p.parts) > level and p.parts[-level] == above]
+                if len(same) == 1:
+                    label = f"“{name}” (dentro de {above})"
+                    break
+        labels.append(label)
+    return labels
 
 
-def _left_behind_text(names):
-    if not names:
+def left_behind(rev):
+    """Our files still on disk that are no longer part of the recording: replaced in the same
+    folder by a newer one, or of a photo left out since. Kept, never deleted.
+    Returns [(short folder name, file names)], across every folder of this session."""
+    _, rows = rev.export_plan_rows()
+    readable = [r for r in rows if r["readable"]]
+    left_out = {r["id"] for r in readable if not _is_included(r)}
+    folders = []
+    for job in rev.export_all_jobs():
+        same = next((f for f in folders if _same_dir(f[0], job["destination"])), None)
+        if same is None:
+            folders.append((job["destination"], [job]))
+        else:
+            same[1].append(job)
+    keys, behind = {}, []
+    labels = _folder_labels([folder for folder, _ in folders])
+    for (folder, jobs), label in zip(folders, labels, strict=True):
+        files = {}  # source -> [(recorded with today's recipe, pass, job, item, name)]
+        for job in jobs:
+            params = (job["profile"], job["color_space"], job["copyright"], job["creator"])
+            if params not in keys:
+                keys[params] = {
+                    r["id"]: item_key(
+                        r["sha256"], r["current_revision_id"], ENGINE_VERSION, *params
+                    )
+                    for r in readable
+                }
+            for item in rev.export_items(job["id"]):
+                if item["state"] != "exportada":
+                    continue
+                with suppress(OSError):
+                    if (Path(folder) / item["output_name"]).is_file():
+                        files.setdefault(item["source_id"], []).append(
+                            (
+                                item["item_key"] == keys[params].get(item["source_id"]),
+                                job["batch_id"] or 0,
+                                job["id"],
+                                item["id"],
+                                item["output_name"],
+                            )
+                        )
+        names = set()
+        for source_id, found in files.items():
+            keeper = None if source_id in left_out else max(found)[-1]
+            names.update(entry[-1] for entry in found if entry[-1] != keeper)
+        if names:
+            behind.append((label, sorted(names)))
+    return behind
+
+
+def _shown(names):
+    more = f" e mais {len(names) - LEFT_BEHIND_SHOWN}" if len(names) > LEFT_BEHIND_SHOWN else ""
+    return ", ".join(names[:LEFT_BEHIND_SHOWN]) + more
+
+
+def _left_behind_text(behind):
+    if not behind:
         return ""
-    count = len(names)
+    count = sum(len(names) for _, names in behind)
     lead = (
         "1 foto gravada antes continua" if count == 1 else f"{count} fotos gravadas antes continuam"
     )
-    shown = ", ".join(names[:LEFT_BEHIND_SHOWN])
-    more = f" e mais {count - LEFT_BEHIND_SHOWN}" if count > LEFT_BEHIND_SHOWN else ""
     verb = "não faz" if count == 1 else "não fazem"
-    return f"{lead} na pasta e {verb} mais parte desta gravação: {shown}{more}."
+    tail = f"e {verb} mais parte desta gravação"
+    if len(behind) == 1:
+        label, names = behind[0]
+        return f"{lead} na pasta {label} {tail}: {_shown(names)}."
+    listed = " ".join(f"Na pasta {label}: {_shown(names)}." for label, names in behind)
+    return f"{lead} nas pastas {tail}. {listed}"
 
 
-def summarize(rev, job_id=None):
+def summarize(rev, job_id=None, behind=None):
     """Mutually exclusive counts that always add up to the number of photos.
 
-    `obsolete` is informational (files of older versions still in the folder), never part of the
-    sum; those files are kept, never deleted.
+    `obsolete` is informational (files of older versions still in any folder), never part of the
+    sum; those files are kept, never deleted. `behind` reuses a `left_behind(rev)` already made.
     """
     job = rev.export_get_job(job_id) if job_id is not None else rev.export_latest_job()
     _, rows = rev.export_plan_rows()
-    items, params, job_items = {}, None, []
+    items, params = {}, None
     if job:
         params = (job["profile"], job["color_space"], job["copyright"], job["creator"])
-        job_items = rev.export_items(job["id"])
-        items = {(i["source_id"], i["item_key"]): i for i in job_items}
+        items = {(i["source_id"], i["item_key"]): i for i in rev.export_items(job["id"])}
     counts = {"exported": 0, "to_export": 0, "pending": 0, "failed": 0}
     current_keys = {}
     for row in rows:
@@ -1679,9 +1855,9 @@ def summarize(rev, job_id=None):
             else:
                 counts["to_export"] += 1
     total = len(rows)
-    left_out = {r["id"] for r in rows if r["readable"] and not _is_included(r)}
-    behind = _left_behind(job_items, current_keys, left_out, job["destination"]) if job else []
-    obsolete = len(behind)
+    behind = left_behind(rev) if behind is None else behind
+    names = [name for _, found in behind for name in found]
+    obsolete = len(names)
     text = (
         f"{counts['exported']} de {total} {'foto exportada' if total == 1 else 'fotos exportadas'}; "
         f"{_plural(counts['to_export'], 'ainda a gravar', 'ainda a gravar')}; "
@@ -1695,7 +1871,7 @@ def summarize(rev, job_id=None):
         "total": total,
         **counts,
         "obsolete": obsolete,
-        "left_behind": behind[:LEFT_BEHIND_SHOWN],
+        "left_behind": names[:LEFT_BEHIND_SHOWN],
         "left_behind_text": kept,
         "text": text,
     }

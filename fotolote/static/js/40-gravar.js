@@ -396,8 +396,8 @@
       byId(id).disabled = locked;
     });
     byId("btn-export-start").disabled = !startAllowed();
-    const finished = phase === "concluida" || phase === "cancelada";
-    const showEstimate = Boolean(exportUi.estimate) && !finished && !running;
+    /* A status refresh drops the estimate, so one present after a recording is a new check. */
+    const showEstimate = Boolean(exportUi.estimate) && !running;
     byId("export-estimate").textContent = showEstimate ? exportUi.estimate.texto : "";
     renderDestRows(locked, showEstimate);
     const dests = statusDests();
