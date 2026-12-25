@@ -68,11 +68,11 @@ Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). Lote a
 | ID | Entrega | Depende de | Estado |
 |---|---|---|---|
 | [F43](features/F43.md) | Base de medida e testes confiáveis | — | Em validação |
-| [F44](features/F44.md) | Gravação mais rápida com os mesmos pixels | F43 | Em execução |
-| [F45](features/F45.md) | Entrega sem arquivo vazio nem sobra escondida | F43, F44 | Proposta |
-| [F46](features/F46.md) | Bancada que responde na hora | F43 | Em execução |
-| [F47](features/F47.md) | Ensaio de 2 mil fotos sem susto | F43, F46 | Proposta |
-| [F48](features/F48.md) | Entrada que avisa e não perde foto | F43, F44, F46 | Proposta |
+| [F44](features/F44.md) | Gravação mais rápida com os mesmos pixels | F43 | Em validação |
+| [F45](features/F45.md) | Entrega sem arquivo vazio nem sobra escondida | F43, F44 | Em execução |
+| [F46](features/F46.md) | Bancada que responde na hora | F43 | Em validação |
+| [F47](features/F47.md) | Ensaio de 2 mil fotos sem susto | F43, F46 | Em execução |
+| [F48](features/F48.md) | Entrada que avisa e não perde foto | F43, F44, F46 | Em execução |
 | [F49](features/F49.md) | Parecidas com sugestão confiável | F11, F47, F48 | Em execução |
 | [F50](features/F50.md) | Defeitos antigos anotados nas fichas | F45, F47, F48, F49 | Em execução |
 | [F51](features/F51.md) | Escolher fotos só com o teclado | F11, F46, F49 | Proposta |
