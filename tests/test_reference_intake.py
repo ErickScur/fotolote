@@ -185,7 +185,7 @@ def test_adversarial(tmp_path, mutation):
     store = ReferenceStore(tmp_path / "private", tmp_path / "repo")
     if mutation in {"xmp", "oversized"}:
         store.intake(manifest, source)
-        assert "inválido" in (store.root / "state.json").read_text()
+        assert "inválido" in (store.root / "state.json").read_text(encoding="utf-8")
     else:
         with pytest.raises(ValueError):
             store.intake(manifest, source)
@@ -340,12 +340,12 @@ def test_review_regressions(tmp_path, attack):
     if attack in {"version", "traversal"}:
         store.intake(manifest, source)
         path = store.root / "state.json"
-        state = json.loads(path.read_text())
+        state = json.loads(path.read_text(encoding="utf-8"))
         if attack == "version":
             state["version"] = 999
         else:
             state["arquivos"]["../../foreign"] = dict(next(iter(state["arquivos"].values())))
-        path.write_text(json.dumps(state))
+        path.write_text(json.dumps(state), encoding="utf-8")
         with pytest.raises(ValueError):
             store.status()
     elif attack in {"pending", "object_pending"}:

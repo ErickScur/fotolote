@@ -1,7 +1,4 @@
 {
-  "env": {
-    "PYTHONUTF8": "1"
-  },
   "hooks": {
     "SessionStart": [
       {

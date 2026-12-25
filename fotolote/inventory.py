@@ -7,13 +7,14 @@ import os
 import re
 import stat
 import unicodedata
-import warnings
 from collections import defaultdict
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import rawpy
 from PIL import Image
+
+from photoqa.core import guarded_warnings
 
 
 def linked(path):
@@ -68,7 +69,7 @@ READ_ERRORS = (
 
 def check_nef(path):
     """Model, capture time and body of a NEF from its header; the sensor is never unpacked."""
-    with Image.open(path) as image:
+    with guarded_warnings(), Image.open(path) as image:
         if image.format != "TIFF" or "NIKON" not in str(image.getexif().get(271)).upper():
             raise ValueError("NEF inválido")
         info = metadata(image)
@@ -80,7 +81,7 @@ def check_nef(path):
 
 def check_jpeg(path):
     """Model, capture time and body of a JPEG from its header; `validate` decodes it."""
-    with Image.open(path) as image:
+    with guarded_warnings(), Image.open(path) as image:
         if image.format not in {"JPEG", "MPO"}:
             raise ValueError("JPEG inválido")
         return metadata(image)
@@ -100,9 +101,7 @@ def validate(data, kind):
 def describe(path, name):
     """Everything about a file that its header tells, without its checksum (not read yet)."""
     raw = path.suffix.lower() == ".nef"
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", UserWarning)
-        camera, capture, body = (check_nef if raw else check_jpeg)(path)
+    camera, capture, body = (check_nef if raw else check_jpeg)(path)
     suffix = re.search(r"[0-9]+$", path.stem)
     return {
         "path": name,

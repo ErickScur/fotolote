@@ -3,6 +3,7 @@
 import io
 import math
 import statistics
+import threading
 import time
 import warnings
 from contextlib import contextmanager
@@ -10,6 +11,7 @@ from contextlib import contextmanager
 from PIL import Image, ImageChops, ImageCms, ImageStat
 
 MAX_PIXELS = 25_000_000
+_WARNINGS_LOCK = threading.RLock()
 
 
 class QAError(ValueError):
@@ -23,12 +25,27 @@ def positive_integer(value, maximum):
 
 
 @contextmanager
+def guarded_warnings(user="error", bomb=None):
+    """The only way to change warning filters: they are process-wide, so one thread at a time.
+
+    `user` is the action for UserWarning, `bomb` for DecompressionBombWarning (None leaves it).
+    """
+    with _WARNINGS_LOCK, warnings.catch_warnings():
+        warnings.simplefilter(user, UserWarning)
+        if bomb:
+            warnings.simplefilter(bomb, Image.DecompressionBombWarning)
+        yield
+
+
+@contextmanager
 def decoded(path, max_pixels=MAX_PIXELS):
     positive_integer(max_pixels, MAX_PIXELS)
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", UserWarning)
-            with Image.open(path) as image:
+        # the lock covers the reading only, never the caller's work
+        with guarded_warnings():
+            opened = Image.open(path)
+        with opened as image:
+            with guarded_warnings():
                 if image.width * image.height > max_pixels:
                     raise QAError("Limite de pixels excedido.")
                 if image.format not in {"JPEG", "PNG", "TIFF"}:
@@ -46,7 +63,7 @@ def decoded(path, max_pixels=MAX_PIXELS):
                     raise QAError("Perfil ICC obrigatório; não presumimos sRGB.")
                 profile = ImageCms.ImageCmsProfile(io.BytesIO(icc))
                 image.load()
-                yield image, profile
+            yield image, profile
     except QAError:
         raise
     except (

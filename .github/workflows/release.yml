@@ -29,7 +29,6 @@ jobs:
       contents: read
     env:
       UV_FROZEN: "1"
-      PYTHONUTF8: "1"
     outputs:
       versao: ${{ steps.versao.outputs.versao }}
     steps:

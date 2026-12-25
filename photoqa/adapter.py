@@ -3,15 +3,20 @@
 # F39-BEGIN
 import io
 import struct
-import threading
-import warnings
 
 from PIL import Image, ImageCms, ImageOps
 
-from photoqa.core import MAX_PIXELS, QAError, metrics, positive_integer, srgb, validate_limit
+from photoqa.core import (
+    MAX_PIXELS,
+    QAError,
+    guarded_warnings,
+    metrics,
+    positive_integer,
+    srgb,
+    validate_limit,
+)
 
 ADAPTER_VERSION = "photoqa-adapter-v1"
-_WARNINGS_LOCK = threading.Lock()
 _SOF_MARKERS = frozenset(
     {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
 )
@@ -82,16 +87,13 @@ def _adapt_nef(blob, max_pixels):
     import rawpy
 
     try:
-        with _WARNINGS_LOCK, warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            warnings.simplefilter("ignore", Image.DecompressionBombWarning)
-            with Image.open(io.BytesIO(blob)) as header:
-                if (
-                    header.format != "TIFF"
-                    or 50706 in header.tag_v2
-                    or str(header.getexif().get(271, "")).strip() != "NIKON CORPORATION"
-                ):
-                    raise QAError("NEF inválido.")
+        with guarded_warnings("ignore", bomb="ignore"), Image.open(io.BytesIO(blob)) as header:
+            if (
+                header.format != "TIFF"
+                or 50706 in header.tag_v2
+                or str(header.getexif().get(271, "")).strip() != "NIKON CORPORATION"
+            ):
+                raise QAError("NEF inválido.")
         with rawpy.imread(io.BytesIO(blob)) as raw:
             width = int(raw.sizes.width)
             height = int(raw.sizes.height)
@@ -169,9 +171,7 @@ def _adapt_jpeg(blob, max_pixels):
     if header_pixels is not None and header_pixels > max_pixels:
         raise PendingPair("dimensao_acima_do_limite")
     try:
-        with _WARNINGS_LOCK, warnings.catch_warnings():
-            warnings.simplefilter("error", UserWarning)
-            warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+        with guarded_warnings(bomb="ignore"):
             try:
                 image = Image.open(io.BytesIO(blob))
             except Image.DecompressionBombError:

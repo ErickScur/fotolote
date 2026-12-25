@@ -134,6 +134,7 @@ def test_cli_end_to_end_via_subprocess(tmp_path):
 
 def test_peak_memory_is_none_without_resource_module(monkeypatch):
     monkeypatch.setattr(loadtest, "resource", None)
+    monkeypatch.setattr(loadtest.sys, "platform", "linux")  # Windows has its own path (F43)
     assert loadtest.peak_memory_bytes() is None
     monkeypatch.undo()
     value = loadtest.peak_memory_bytes()

@@ -43,7 +43,7 @@ def _run(root, command, **env):
         command,
         cwd=root,
         check=False,
-        env={**os.environ, "PYTHONUTF8": "1", **env},
+        env={**os.environ, **env},
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )

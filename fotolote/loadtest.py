@@ -1,18 +1,21 @@
-"""Synthetic load rehearsal for F08.
+"""Synthetic load rehearsal for F08 and F43.
 
-Measures coordination, database and writes with small generated JPEGs. It does not measure RAW
-development nor the target machine. Usage:
+Measures coordination, database, writes, time per export stage and peak memory with generated
+JPEGs (small, or 24 MP with --24mp). It does not measure RAW development nor the target machine.
+Usage:
     uv run --frozen python -m fotolote.loadtest --sizes 50 500 2000 --out NEW_FOLDER
+    uv run --frozen python -m fotolote.loadtest --sizes 20 --24mp --out NEW_FOLDER
 """
 
 import argparse
+import ctypes
 import hashlib
 import json
 import platform
 import re
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +34,9 @@ NATURE = (
 PREVIEW_SAMPLE = 20
 HASH_SAMPLE = 20
 SIZE = (480, 320)
+LARGE_SIZE = (6000, 4000)  # 24 MP
+STRIP_ROWS = 256  # the generator must not set the memory peak we are measuring
+STAGES = ("ler", "filtros", "codificar", "conferir", "gravar")
 CAMERAS = (
     ("NIKON CORPORATION", "NIKON D7000", "SERIAL-A"),
     ("NIKON CORPORATION", "NIKON D750", "SERIAL-B"),
@@ -45,26 +51,65 @@ class _NoFaces:
         return []
 
 
+class _MemoryCounters(ctypes.Structure):
+    """PROCESS_MEMORY_COUNTERS of the Windows API."""
+
+    _fields_ = [("cb", ctypes.c_uint32), ("PageFaultCount", ctypes.c_uint32)] + [
+        (name, ctypes.c_size_t)
+        for name in (
+            "PeakWorkingSetSize",
+            "WorkingSetSize",
+            "QuotaPeakPagedPoolUsage",
+            "QuotaPagedPoolUsage",
+            "QuotaPeakNonPagedPoolUsage",
+            "QuotaNonPagedPoolUsage",
+            "PagefileUsage",
+            "PeakPagefileUsage",
+        )
+    ]
+
+
+def _windows_peak_bytes():
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        current, info = kernel.GetCurrentProcess, kernel.K32GetProcessMemoryInfo
+        current.argtypes, current.restype = [], ctypes.c_void_p
+        info.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MemoryCounters), ctypes.c_uint32]
+        info.restype = ctypes.c_int
+        counters = _MemoryCounters(cb=ctypes.sizeof(_MemoryCounters))
+        if not info(current(), ctypes.byref(counters), counters.cb):
+            return None
+    except (OSError, AttributeError):
+        return None
+    return int(counters.PeakWorkingSetSize)
+
+
 def peak_memory_bytes():
     """Peak resident memory of this process in bytes, or None where unavailable."""
+    if sys.platform == "win32":
+        return _windows_peak_bytes()
     if resource is None:
         return None
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return int(peak if sys.platform == "darwin" else peak * 1024)
 
 
-def _write_photo(path, index, total, seed):
-    """One small JPEG; light level changes by block so a few groups form."""
+def _write_photo(path, index, total, seed, size):
+    """One JPEG; light level changes by block so a few groups form."""
     rng = np.random.default_rng(seed * 1_000_003 + index)
+    width, height = size
     block = index * 5 // max(total, 1)
     level = 50 + block * 30
-    xs, ys = np.meshgrid(np.arange(SIZE[0]), np.arange(SIZE[1]))
-    base = np.stack(
-        [level + xs * 90 // SIZE[0], level + ys * 70 // SIZE[1], level + 40 - xs * 30 // SIZE[0]],
-        axis=-1,
-    )
-    noise = rng.integers(-6, 7, size=base.shape)
-    pixels = np.clip(base + noise, 0, 255).astype(np.uint8)
+    xs = np.arange(width)
+    pixels = np.empty((height, width, 3), dtype=np.uint8)
+    for top in range(0, height, STRIP_ROWS):
+        ys = np.arange(top, min(top + STRIP_ROWS, height))[:, None]
+        red = np.broadcast_to(level + xs * 90 // width, (len(ys), width))
+        green = np.broadcast_to(level + ys * 70 // height, (len(ys), width))
+        blue = np.broadcast_to(level + 40 - xs * 30 // width, (len(ys), width))
+        base = np.stack([red, green, blue], axis=-1)
+        noise = rng.integers(-6, 7, size=base.shape)
+        pixels[top : top + len(ys)] = np.clip(base + noise, 0, 255)
     make, model, serial = CAMERAS[index % 2]
     exif = Image.Exif()
     exif[271], exif[272] = make, model
@@ -80,6 +125,69 @@ def _timed(times, name, func, *args, **kwargs):
         return func(*args, **kwargs)
     finally:
         times[name] = round(time.perf_counter() - started, 4)
+
+
+@contextmanager
+def _stage_meter(samples):
+    """Time export stages from outside, one sample per finished photo; restores on exit."""
+    open_photo = {"ler": 0.0, "conferir": 0.0}
+    originals = {}
+
+    def wrap(name, done, start=None):
+        original = originals[name] = getattr(export, name)
+
+        def timed(*args, **kwargs):
+            if start is not None:
+                start()
+            started = time.perf_counter()
+            result = original(*args, **kwargs)
+            done(time.perf_counter() - started)
+            return result
+
+        setattr(export, name, timed)
+
+    def add(stage):
+        return lambda seconds: open_photo.__setitem__(stage, open_photo[stage] + seconds)
+
+    def rendered(seconds):
+        samples["ler"].append(open_photo["ler"])
+        samples["filtros"].append(seconds - open_photo["ler"])
+        open_photo["ler"] = 0.0
+
+    def encoded(seconds):
+        samples["codificar"].append(seconds)
+
+    def writing():
+        open_photo["conferir"] = 0.0  # a hash taken outside the write is not its check
+
+    def written(seconds):
+        samples["conferir"].append(open_photo["conferir"])
+        samples["gravar"].append(seconds - open_photo["conferir"])
+
+    try:
+        wrap("load_full_linear", add("ler"))
+        wrap("render_linear", rendered)
+        wrap("encode_jpeg", encoded)
+        wrap("validate_output", add("conferir"))
+        wrap("_sha256_file", add("conferir"))
+        wrap("_write_safely", written, writing)
+        yield
+    finally:
+        for name, original in originals.items():
+            setattr(export, name, original)
+
+
+def _stage_stats(values):
+    """Median, 95th percentile and total, in seconds, of one stage over the photos."""
+    if not values:
+        return {"fotos": 0, "mediana": None, "p95": None, "total": 0}
+    median, p95 = np.percentile(values, [50, 95])
+    return {
+        "fotos": len(values),
+        "mediana": round(float(median), 4),
+        "p95": round(float(p95), 4),
+        "total": round(float(sum(values)), 4),
+    }
 
 
 def _sample_hashes(folder):
@@ -108,10 +216,10 @@ class _CountingRender:
         return export.render_linear(path, kind, controls)
 
 
-def _generate(source, n, seed):
+def _generate(source, n, seed, size):
     source.mkdir(parents=True)
     for index in range(n):
-        _write_photo(source / f"IMG_{index:05d}.jpg", index, n, seed)
+        _write_photo(source / f"IMG_{index:05d}.jpg", index, n, seed, size)
 
 
 def _preview_sample(cache, source, photos, controls):
@@ -149,12 +257,13 @@ def _export_with_interruption(rev, dest, n, times):
     return first, final
 
 
-def _run_size(n, out_dir, seed):
+def _run_size(n, out_dir, seed, size):
     times = {}
+    stages = {name: [] for name in STAGES}
     source = out_dir / f"origem-{n}"
     dest = out_dir / f"entrega-{n}"
     state_dir = out_dir / f"estado-{n}"
-    _timed(times, "gerar", _generate, source, n, seed)
+    _timed(times, "gerar", _generate, source, n, seed, size)
     dest.mkdir()
     before_hashes = _sample_hashes(source)
     db_path = state_dir / "revisao.sqlite"
@@ -188,7 +297,8 @@ def _run_size(n, out_dir, seed):
             final_state["photos"],
             controls,
         )
-        first, final = _export_with_interruption(rev, dest, n, times)
+        with _stage_meter(stages):
+            first, final = _export_with_interruption(rev, dest, n, times)
         rerun_render = _CountingRender()
         before = _snapshot(dest)
         _timed(
@@ -228,6 +338,7 @@ def _run_size(n, out_dir, seed):
     return {
         "n": n,
         "tempos_s": times,
+        "etapas_por_foto_s": {name: _stage_stats(values) for name, values in stages.items()},
         "fotos_por_s_exportacao": round(n / export_seconds, 2) if export_seconds else 0.0,
         "pico_memoria_bytes": peak_memory_bytes(),
         "bytes": {
@@ -248,20 +359,22 @@ def _prepare_out(out_dir):
     return out
 
 
-def run(sizes, out_dir, *, seed=1):
+def run(sizes, out_dir, *, seed=1, large=False):
     """Run the rehearsal for each size and write `relatorio.json` (exclusive creation)."""
     wanted = list(sizes)
     if not wanted or any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in wanted):
         raise ValueError("Informe tamanhos inteiros maiores que zero.")
     out = _prepare_out(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    size = LARGE_SIZE if large else SIZE
     entries = []
     for n in wanted:
         print(f"ensaio com {n} fotos...", file=sys.stderr, flush=True)
-        entries.append(_run_size(n, out, seed))
+        entries.append(_run_size(n, out, seed, size))
     report = {
         "natureza": NATURE,
         "semente": seed,
+        "foto": {"largura": size[0], "altura": size[1]},
         "plataforma": {
             "sistema": platform.system(),
             "arquitetura": platform.machine(),
@@ -281,9 +394,10 @@ def main(argv=None):
     parser.add_argument("--sizes", type=int, nargs="+", required=True)
     parser.add_argument("--out", required=True, help="new or empty folder for the rehearsal")
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--24mp", dest="large", action="store_true", help="24 MP photos")
     args = parser.parse_args(argv)
     try:
-        report = run(args.sizes, args.out, seed=args.seed)
+        report = run(args.sizes, args.out, seed=args.seed, large=args.large)
     except ValueError as error:
         print(str(error), file=sys.stderr)
         return 2
@@ -296,6 +410,7 @@ def main(argv=None):
                 "conciliado": e["conciliado"],
                 "fotos_por_s_exportacao": e["fotos_por_s_exportacao"],
                 "pico_memoria_bytes": e["pico_memoria_bytes"],
+                "etapas_por_foto_s": e["etapas_por_foto_s"],
             }
             for e in report["tamanhos"]
         ],

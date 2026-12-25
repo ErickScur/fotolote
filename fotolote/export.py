@@ -23,7 +23,6 @@ import sys
 import threading
 import time
 import unicodedata
-import warnings
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
@@ -31,6 +30,7 @@ import numpy as np
 import rawpy
 from PIL import Image, ImageCms, ImageDraw, ImageFont
 
+from photoqa.core import guarded_warnings
 from photoqa.core import inspect as qa_inspect
 
 from . import develop, geometry, tone
@@ -771,18 +771,16 @@ def validate_output(path, expected_size):
 
 
 def _inspect_large(path, expected_size):
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", UserWarning)
-        with Image.open(path) as image:
-            if image.format != "JPEG" or image.mode != "RGB":
-                return False
-            if image.size != tuple(expected_size) or image.getexif().get(274, 1) != 1:
-                return False
-            icc = image.info.get("icc_profile")
-            if not icc:
-                return False
-            ImageCms.ImageCmsProfile(io.BytesIO(icc))
-            image.load()
+    with guarded_warnings(), Image.open(path) as image:
+        if image.format != "JPEG" or image.mode != "RGB":
+            return False
+        if image.size != tuple(expected_size) or image.getexif().get(274, 1) != 1:
+            return False
+        icc = image.info.get("icc_profile")
+        if not icc:
+            return False
+        ImageCms.ImageCmsProfile(io.BytesIO(icc))
+        image.load()
     return True
 
 
