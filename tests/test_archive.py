@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from fotolote import archive, export, preview, session
+from fotolote import archive, color, export, preview, session
 
 
 class NoFaces:
@@ -726,7 +726,11 @@ def test_export_archive_writes_a_private_exclusive_json_without_absolute_paths(t
     text = path.read_text(encoding="utf8")
     doc = json.loads(text)
     assert doc["esquema"] == "fotolote-arquivo" and doc["versao"] == 2
-    assert doc["motor"] == {"nome": "fotolote-export", "versao": export.ENGINE_VERSION}
+    assert doc["motor"] == {
+        "nome": "fotolote-export",
+        "versao": export.ENGINE_VERSION,
+        "versao_nef": color.NEF_VERSION,
+    }
     assert len(doc["fotos"]) == 6 and len(doc["grupos"]) >= 2
     photo = doc["fotos"][0]
     for key in ("rel_path", "sha256", "tipo", "camera", "captura", "iso", "grupo", "controles"):

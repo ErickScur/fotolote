@@ -24,7 +24,8 @@ EYES_PENALTY = 0.5  # closed eyes
 TIE_EPSILON = 1e-9
 FOCUS_BLOCKS = 8  # the frame (or face box) is measured on FOCUS_BLOCKS x FOCUS_BLOCKS blocks
 FOCUS_TOP = 0.25  # the note is the mean of this strongest share of the blocks
-FLOOR_PERCENTILE = 10  # detail energy of the plainest blocks: the noise floor of the frame
+FLOOR_PERCENTILE = 10  # the plainest blocks, where the noise floor is read
+GRAIN_SHARE = 0.7  # plainest blocks are grain only when another frequency explains this much
 NOISE_GUARD = 0.25  # a block this little above the floor is grain, not detail
 TIE_RATIO = 1.25  # sharper only when the note is this many times the other one
 REGION_SHARE = 0.25  # blocks this strong, next to the strongest one, enter the region check
@@ -80,12 +81,31 @@ def _region(lum, box):
     return part if part.shape[0] >= 3 and part.shape[1] >= 3 else lum
 
 
+def _grain_energy(root, flat, bh, bw, cols):
+    """Laplacian energy that white grain alone would leave in the `flat` blocks.
+
+    Read from another frequency (second difference in both directions), which edges and smooth
+    texture barely reach: the median of its size, per block, gives the grain level.
+    """
+    found = []
+    for index in flat:
+        y, x = divmod(int(index), cols)
+        part = root[y * bh : (y + 1) * bh + 2, x * bw : (x + 1) * bw + 2]
+        across = part[:, :-2] - 2 * part[:, 1:-1] + part[:, 2:]
+        both = across[:-2] - 2 * across[1:-1] + across[2:]
+        # white grain of deviation s gives 6s here (median size 0.6745 x 6s) and 20s² above
+        found.append(20 * (float(np.median(np.abs(both))) / (0.6745 * 6)) ** 2)
+    return float(np.median(found))
+
+
 def focus(linear_thumb, box=None):
     """{"sharpness", "blocks"}: detail per block, net of the noise floor and brightness-neutral.
 
     The Laplacian runs on the square root of luminance, where sensor grain weighs about the same
-    in shadows and lights. The plainest blocks of the frame hold that grain (and no detail), so
-    their energy is taken away from every block. "sharpness" is the mean of the strongest blocks.
+    in shadows and lights. The energy of the plainest blocks is taken away from every block, but
+    only when they hold grain: with texture all over the frame they hold detail, and a blurred
+    part would otherwise lower the floor and raise the note of the whole frame.
+    "sharpness" is the mean of the strongest blocks.
     """
     lum = _region(_luminance(linear_thumb), box)
     if lum.shape[0] < 3 or lum.shape[1] < 3:
@@ -102,6 +122,10 @@ def focus(linear_thumb, box=None):
     energy = lap[: rows * bh, : cols * bw].reshape(rows, bh, cols, bw)
     energy = energy.mean(axis=(1, 3), dtype=np.float64)
     floor = float(np.percentile(energy, FLOOR_PERCENTILE))
+    flat = np.flatnonzero(energy.ravel() <= floor)
+    grain = _grain_energy(root, flat, bh, bw, cols)
+    # below the share the plainest blocks are detail: nothing is taken away
+    floor = min(floor, grain) if grain >= GRAIN_SHARE * floor else 0.0
     net = energy - floor
     net[net <= NOISE_GUARD * floor] = 0.0
     net /= max(float(root.mean(dtype=np.float64)) ** 2, LOG_FLOOR)

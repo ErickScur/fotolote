@@ -92,6 +92,29 @@ def survey(source, report, cancel, members=None):
     return described, errors
 
 
+# AVISO-JPG-BEGIN: the JPG used is much smaller than the NEF beside it
+def count_small_jpegs(source, pairs, used, cancel=None):
+    """Pairs whose used JPG has a long side under 90% of the NEF's, by the headers alone.
+
+    A header that cannot be read counts nothing: the photo opens as before.
+    """
+    count = 0
+    for pair in pairs:
+        nef, jpeg = sorted(pair, key=lambda name: not name.lower().endswith(".nef"))
+        if jpeg not in used:
+            continue
+        stop_if(cancel)
+        try:
+            small = max(inventory.dimensions(source / jpeg))
+            count += small * 10 < max(inventory.dimensions(source / nef)) * 9
+        except inventory.READ_ERRORS:
+            continue
+    return count
+
+
+# AVISO-JPG-END
+
+
 def validate_only(data, item):
     inventory.validate(data, item["kind"])
 

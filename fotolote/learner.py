@@ -234,8 +234,10 @@ class Learner:
         kept = {
             (row[0], row[1])
             for row in conn.execute(
-                "SELECT source_id, sha256 FROM learning_bases WHERE session_id = ? AND engine = ?",
-                (session_id, engine),
+                "SELECT b.source_id, b.sha256 FROM learning_bases b "
+                "JOIN sources s ON s.id = b.source_id "
+                f"WHERE b.session_id = ? AND {learnstore.CURRENT_BASE}",
+                (session_id, *learnstore.engines(engine)),
             )
         }
         members = {}

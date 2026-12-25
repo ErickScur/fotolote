@@ -3,6 +3,7 @@
   const STACKS_MAX_POLL_ERRORS = 5;
   const STACKS_MAX_ZOOM = 4;
   const STACKS_ZOOM_STEP = 0.5;
+  const STACKS_TIE_TEXT = "Não dá para dizer qual está mais nítida. Compare.";  /* as in stacks.py */
   const STACKS_THUMB_LIMIT = 200;
   const STACKS_THUMB_PARALLEL = 4;
   const stacksUi = {
@@ -139,6 +140,9 @@
     closeStacksCompare();
     revokeStacksThumbs();
     if (state.reviewFilter === "stacks") state.reviewFilter = "all";
+    /* after the caller finishes taking the new session in */
+    const epoch = stacksUi.epoch;
+    if (sessionId) Promise.resolve().then(function () { watchStacks(epoch); });
   }
 
   function leaveStacks() {
@@ -154,8 +158,40 @@
     }, STACKS_POLL_MS);
   }
 
-  function applyStacksBody(body) {
+  /* The count of the overview, and each photo's stack, without reading the session again. */
+  function adoptStacks(body) {
     stacksUi.data = body;
+    if (!body || body.estado !== "pronta" || !state.data) return;
+    const piles = {};
+    stacksList().forEach(function (stack) {
+      stack.fotos.forEach(function (f) {
+        piles[f.id] = { id: stack.id, escolhida: f.escolhida, tamanho: stack.fotos.length };
+      });
+    });
+    state.data.photos.forEach(function (p) { p.pilha = piles[p.id] || null; });
+    const count = stacksCount();
+    byId("ov-count-stacks").textContent = count ? " (" + formatCount(count) + ")" : "";
+  }
+
+  /* The program searches by itself when a session opens: ask until it ends. */
+  async function watchStacks(epoch) {
+    if (epoch !== stacksUi.epoch || stacksUi.closed || !state.sessionId) return;
+    let body = null;
+    try {
+      body = await requestServer(stacksPath(), "GET");
+    } catch (_err) {
+      return;  /* the filter asks again when she opens it */
+    }
+    if (epoch !== stacksUi.epoch) return;
+    if (body.estado === "calculando") {
+      setTimeout(function () { watchStacks(epoch); }, STACKS_POLL_MS);
+    } else if (!stacksActive() && !stacksUi.busy) {
+      adoptStacks(body);
+    }
+  }
+
+  function applyStacksBody(body) {
+    adoptStacks(body);
     if (body && body.estado === "calculando" && stacksActive()) scheduleStacksPoll();
     renderStacks();
   }
@@ -331,6 +367,22 @@
     return makeEl("span", text, "badge" + (extraClass ? " " + extraClass : ""));
   }
 
+  /* A stack the program could not decide: it says so and ranks no photo. */
+  function stackIsTie(stack) {
+    return (stack.fotos || []).some(function (f) { return f.motivo === STACKS_TIE_TEXT; });
+  }
+
+  function stackNotes(stack, f) {
+    const sharp = stackIsTie(stack) ? "" : sharpnessWords(f.nitidez);
+    return [sharp, lightWords(f.exposicao), eyesWords(f.olhos)].filter(Boolean).join(" · ");
+  }
+
+  /* "" when there is nothing to click: she already picked this one. */
+  function chooseWords(f) {
+    if (!f.escolhida) return "Escolher esta";
+    return f.sugerida && f.confirmada === false ? "Confirmar esta" : "";
+  }
+
   function stackPhotoItem(stack, f, card, wanted) {
     const photo = photosMap()[f.id] || { id: f.id, filename: f.id, readable: false };
     const li = makeEl("li", undefined, "stacks-photo" + (f.escolhida ? " chosen" : ""));
@@ -347,14 +399,14 @@
     if (f.escolhida) seals.appendChild(stackBadge("Escolhida", "badge-chosen"));
     li.appendChild(seals);
     if (f.sugerida && f.motivo) li.appendChild(makeEl("p", f.motivo, "stacks-reason"));
-    const notes = [sharpnessWords(f.nitidez), lightWords(f.exposicao), eyesWords(f.olhos)]
-      .filter(Boolean);
-    if (notes.length) li.appendChild(makeEl("p", notes.join(" · "), "stacks-note"));
+    const notes = stackNotes(stack, f);
+    if (notes) li.appendChild(makeEl("p", notes, "stacks-note"));
     li.appendChild(makeEl("p", approvalWords(photo), "stacks-state"));
-    if (!f.escolhida) {
-      const btn = makeEl("button", "Escolher esta", "btn btn-secondary");
+    const words = chooseWords(f);
+    if (words) {
+      const btn = makeEl("button", words, "btn btn-secondary");
       btn.setAttribute("type", "button");
-      btn.setAttribute("aria-label", "Escolher esta foto: " + photo.filename);
+      btn.setAttribute("aria-label", words + " foto: " + photo.filename);
       btn.addEventListener("click", function () { chooseInStack(stack.id, f.id); });
       li.appendChild(btn);
     }
@@ -392,6 +444,7 @@
     actions.appendChild(keep);
     head.appendChild(actions);
     card.appendChild(head);
+    if (stackIsTie(stack)) card.appendChild(makeEl("p", STACKS_TIE_TEXT, "stacks-tie"));
     const photos = makeEl("ul", undefined, "stacks-photos");
     photos.setAttribute("role", "list");
     fotos.forEach(function (f) { photos.appendChild(stackPhotoItem(stack, f, card, wanted)); });
@@ -616,10 +669,9 @@
       if (f.sugerida) seals.appendChild(stackBadge("Sugerida"));
       if (f.escolhida) seals.appendChild(stackBadge("Escolhida", "badge-chosen"));
       cmpEl(side, "state").textContent = approvalWords(photo);
-      const notes = [sharpnessWords(f.nitidez), lightWords(f.exposicao), eyesWords(f.olhos)]
-        .filter(Boolean).join(" · ");
-      cmpEl(side, "info").textContent = cmp.err[side] || notes;
-      cmpEl(side, "choose").disabled = Boolean(f.escolhida) || stacksUi.busy;
+      cmpEl(side, "info").textContent = cmp.err[side] || stackNotes(stack, f);
+      cmpEl(side, "choose").textContent = chooseWords(f) || "Escolher esta";
+      cmpEl(side, "choose").disabled = !chooseWords(f) || stacksUi.busy;
       const blocked = !photo.readable;
       cmpEl(side, "review").disabled = blocked;
       cmpEl(side, "review").textContent = photo.left_out ? "Voltar a gravar" : "Não gravar";

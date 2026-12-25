@@ -373,8 +373,23 @@
     if (undo) await libHide(undo, false);
   });
 
+  /* AVISO-JPG-BEGIN: said after opening and again beside the button that records */
+  function smallJpegRender() {
+    const count = Number((state.data || {}).jpg_pequenos) || 0;
+    const text = count ? (count === 1
+      ? "1 foto veio com o JPG bem menor que o NEF."
+      : formatCount(count) + " fotos vieram com o JPG bem menor que o NEF.")
+      + " O programa usa o JPG: confira se o tamanho serve antes de entregar." : "";
+    for (const id of ["small-jpg-notice", "small-jpg-export-notice"]) {
+      byId(id).textContent = text;
+      byId(id).classList.toggle("hidden", !count);
+    }
+  }
+  /* AVISO-JPG-END */
+
   /* Where she is: sent a moment after she stops, one at a time, never twice, never a word. */
   function placeWatch() {
+    smallJpegRender();  /* AVISO-JPG: drawn with every screen, also before a step is chosen */
     if (!authKey || !state.sessionId || !state.data || placeUi.arriving) return;
     if (state.currentStep === 1) return;  /* the list of ensaios is not a place to come back to */
     const step = state.currentStep === 4 ? "4" : "2";

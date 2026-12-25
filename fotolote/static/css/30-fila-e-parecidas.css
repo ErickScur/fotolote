@@ -315,6 +315,11 @@
   color: var(--muted);
 }
 
+.stacks-tie {
+  margin: 0 0 8px;
+  font-weight: 600;
+}
+
 .stacks-state {
   font-weight: 600;
 }

@@ -3310,8 +3310,8 @@ const stackBody = (over = {}) => ({
 });
 async function openStacks(h, body = stackBody(), handler) {
   stackPhotos(h);
+  await settle(); /* F49: the question asked when the session opens is not the filter's */
   h.stacks(handler || (async () => ({ status: 200, body })));
-  await settle();
   await h.step.emit("click");
   await settle();
   await h.filter("stacks").emit("click");
@@ -3374,6 +3374,8 @@ test("F11: it also stops polling when switching ensaio and when the program clos
     body: stackBody({ estado: "calculando", feitas: 1, total: 10, pilhas: [] }),
   }));
   assert.equal(h.pendingTimers(), 1);
+  /* F49: the new session asks once about its own search, here already over */
+  h.stacks(async () => ({ status: 200, body: stackBody() }));
   h.el("folder-input").value = "/fotos";
   await h.el("folder-form").emit("submit");
   await settle();

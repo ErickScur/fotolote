@@ -3122,6 +3122,7 @@ def test_f11_stack_routes_require_the_token(make_server, tmp_path):
 
 def test_f11_stacks_start_empty_with_plain_text_and_default_criteria(make_server, tmp_path):
     server = make_server()
+    server.stacks.prepare = lambda rev: None  # F49: here nothing was searched yet
     sid, _ = open_burst_folder(server, tmp_path)
     code, body = call(server, f"/api/sessions/{sid}/stacks")
     assert code == 200
@@ -3171,6 +3172,7 @@ def test_f11_end_to_end_build_choose_keep_all_and_state(make_server, tmp_path):
         "olhos",
         "sugerida",
         "escolhida",
+        "confirmada",
         "motivo",
     }
     assert sum(f["escolhida"] for f in first["fotos"]) == 1
@@ -4902,6 +4904,8 @@ def test_f36_http_preview_apply_reuse_conflict(make_server, tmp_path):
 # F34-BEGIN: copy of the adjustments, inspection, restore, preview space
 def f34_open(make_server, tmp_path, **kwargs):
     server = make_server(**kwargs)
+    # these tests query the database without waiting: nothing else may be writing to it
+    server.stacks.prepare = lambda rev: None
     sid, source = open_approved(server, tmp_path, approve=False)
     dest = tmp_path / "copias"
     dest.mkdir()

@@ -34,7 +34,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from photoqa.core import guarded_warnings
 
-from . import develop, geometry, tone
+from . import color, develop, geometry, tone
 from .inventory import digest
 from .preview import _deepest_existing, validate_outside_source
 from .session import load_session
@@ -193,6 +193,11 @@ class ExportControl:
 def item_key(sha256, revision_id, engine, profile, color_space, copyright, creator):
     parts = [sha256, int(revision_id), engine, profile, color_space, copyright, creator]
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def engine_version(kind):
+    """The version of what records a file of `kind`; a NEF has its own (see `color`)."""
+    return color.NEF_VERSION if kind == "nef" else ENGINE_VERSION
 
 
 def clean_text(value, limit):
@@ -363,7 +368,7 @@ def _key_for(plan_item, profile, color_space, copyright_text, creator):
     return item_key(
         plan_item["sha256"],
         plan_item["recipe_revision_id"],
-        ENGINE_VERSION,
+        engine_version(plan_item["kind"]),
         profile,
         color_space,
         copyright_text,
@@ -526,15 +531,7 @@ def load_full_linear(path, kind):
         with rawpy.imread(str(path)) as raw:
             if raw.sizes.raw_height * raw.sizes.raw_width > develop.MAX_PIXELS:
                 raise ValueError("Dimensões fora do limite")
-            rgb = raw.postprocess(
-                half_size=False,
-                use_camera_wb=True,
-                use_auto_wb=False,
-                no_auto_bright=True,
-                output_bps=16,
-                gamma=(1, 1),
-                output_color=rawpy.ColorSpace.sRGB,
-            )
+            rgb = raw.postprocess(**color.nef_params(half_size=False))
         linear = np.clip(rgb.astype(np.float32) / 65535, 0.0, 1.0)
         del rgb
     else:
@@ -1181,12 +1178,22 @@ def _adopt_published(rev, dest):
                     )
 
 
+def _own_reservations(rev, dest):
+    """name -> item holding it: the empty files we created here that are still as we left them."""
+    return {
+        _fold(item["output_name"]): item
+        for item in rev.export_reservations(_equivalent_destinations(rev, dest))
+        if _is_our_reservation(dest / item["output_name"], item["reservation_ident"])
+    }
+
+
 def _resolve_names(rev, job_id, dest, plan, params):
     """Create/find one item row per planned photo, keeping names stable and never reusing ours."""
     _adopt_published(rev, dest)
     owned = rev.export_destination_owned(_equivalent_destinations(rev, dest))
     existing = {(i["source_id"], i["item_key"]): i for i in rev.export_items(job_id)}
     taken = owned | set(plan["all_names"]) | {_fold(i["output_name"]) for i in existing.values()}
+    reserved = _own_reservations(rev, dest)
     rows = {}
     for item in plan["items"]:
         key = _key_for(item, *params)
@@ -1195,9 +1202,14 @@ def _resolve_names(rev, job_id, dest, plan, params):
         if not known and _fold(name) in owned:  # an earlier export of ours owns the plain name
             name = _revision_name(name, item["recipe_revision_id"], key, taken)
             taken.add(_fold(name))
-        rows[item["source_id"]] = rev.export_ensure_item(
-            job_id, item["source_id"], item["recipe_revision_id"], key, name
-        )
+        ensure = (job_id, item["source_id"], item["recipe_revision_id"], key, name)
+        row = rev.export_ensure_item(*ensure)
+        # reserved under another key (recipe or version changed): the same file, not a stranger
+        held = reserved.pop(_fold(row["output_name"]), None)
+        if held is not None and held["id"] != row["id"]:
+            rev.export_take_reservation(held["id"], row["id"])
+            row = rev.export_ensure_item(*ensure)
+        rows[item["source_id"]] = row
     return rows
 
 
@@ -1774,7 +1786,7 @@ def left_behind(rev):
             if params not in keys:
                 keys[params] = {
                     r["id"]: item_key(
-                        r["sha256"], r["current_revision_id"], ENGINE_VERSION, *params
+                        r["sha256"], r["current_revision_id"], engine_version(r["kind"]), *params
                     )
                     for r in readable
                 }
@@ -1839,7 +1851,7 @@ def summarize(rev, job_id=None, behind=None):
     for row in rows:
         if params and row["readable"]:
             current_keys[row["id"]] = item_key(
-                row["sha256"], row["current_revision_id"], ENGINE_VERSION, *params
+                row["sha256"], row["current_revision_id"], engine_version(row["kind"]), *params
             )
         if not row["readable"]:
             counts["failed"] += 1

@@ -265,6 +265,7 @@
         <section id="selection-panel" class="hidden" aria-label="Fotos escolhidas">
           <h2>Confira as fotos</h2>
           <p id="selection-count" role="status"></p>
+          <p id="selection-left-out" class="entry-notice hidden" role="status"></p>
           <div id="selection-grid" class="selection-grid"></div>
           <button type="button" id="selection-prev" class="btn btn-secondary">Página anterior</button>
           <button type="button" id="selection-next" class="btn btn-secondary">Próxima página</button>
@@ -314,6 +315,9 @@
               <span class="stat-label">Falhas de leitura</span>
             </div>
           </div>
+          <!-- AVISO-JPG-BEGIN -->
+          <p id="small-jpg-notice" class="entry-notice hidden" role="status"></p>
+          <!-- AVISO-JPG-END -->
           <p id="export-done-notice" class="export-done-notice hidden">
             Sua última gravação de fotos prontas terminou.
             <button type="button" id="btn-export-view-result" class="btn btn-secondary">Ver resultado da gravação</button>
@@ -1114,6 +1118,9 @@
                 <button type="button" id="btn-export-cancel-yes" class="btn btn-warn btn-large">Sim, cancelar</button>
               </div>
             </div>
+            <!-- AVISO-JPG-BEGIN -->
+            <p id="small-jpg-export-notice" class="entry-notice hidden" role="status"></p>
+            <!-- AVISO-JPG-END -->
             <p id="export-start-hint" class="helper-text" role="status" aria-live="polite"></p>
             <button type="button" id="btn-export-check" class="btn btn-secondary btn-block">Conferir espaço</button>
             <button type="button" id="btn-export-start" class="btn btn-primary btn-large btn-block" disabled>Gravar as fotos</button>

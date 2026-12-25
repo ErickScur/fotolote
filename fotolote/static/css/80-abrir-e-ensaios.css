@@ -71,6 +71,10 @@ img.provisional {
 .selection-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 0; }
 /* F32-END */
 
+/* AVISO-ENTRADA-BEGIN: what she has to know about the files */
+.entry-notice { border: 1px solid var(--line); border-left: 4px solid var(--warn); padding: 8px 12px; }
+/* AVISO-ENTRADA-END */
+
 /* F36-BEGIN */
 #all-options { max-height: 240px; overflow: auto; }
 #all-options[open] { grid-column: 1 / -1; }

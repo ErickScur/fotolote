@@ -121,6 +121,8 @@
     byId("folder-form").classList.add("hidden");
     byId("selection-panel").classList.remove("hidden");
     byId("selection-count").textContent = view.total + " fotos escolhidas";
+    byId("selection-left-out").textContent = view.fora || "";  /* NAO-ACEITOS */
+    byId("selection-left-out").classList.toggle("hidden", !view.fora);
     const grid = byId("selection-grid");
     grid.replaceChildren();
     for (const item of view.itens) {

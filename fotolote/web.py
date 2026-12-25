@@ -43,6 +43,7 @@ from . import (
 )
 from . import queue as fila
 from .color import SRGB
+from .selection import SelectionRefused
 
 STATIC_DIR = frozen.static_dir()
 # SCREEN-PARTS-BEGIN: the script and the sheet of the screen are kept in parts and served whole.
@@ -658,7 +659,10 @@ class ExportManager:
         _, rows = rev.export_plan_rows()
         current = {
             row["id"]: export.item_key(
-                row["sha256"], row["current_revision_id"], export.ENGINE_VERSION, *params
+                row["sha256"],
+                row["current_revision_id"],
+                export.engine_version(row["kind"]),
+                *params,
             )
             for row in rows
             if row["readable"] and row["approval_status"] != "review"
@@ -1064,7 +1068,8 @@ class OpenJobManager:
             return
         except Exception as exc:  # noqa: BLE001 - never expose paths or tracebacks
             applog.log_event("abertura_falhou", erro=type(exc).__name__)
-            text = str(exc) if isinstance(exc, session.DatabaseTooNew) else OPEN_FAILED_TEXT
+            written = (session.DatabaseTooNew, SelectionRefused)  # sentences made for her
+            text = str(exc) if isinstance(exc, written) else OPEN_FAILED_TEXT
             with self._lock:
                 job.finish("falhou", self.clock(), error=text)
             return
@@ -1195,7 +1200,7 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         }
         self.queue_timeout = export_join_seconds
         self.relinks = archive.RelinkManager(is_busy=self.busy_reason, cache_dir=self.cache_dir)
-        self.stacks = session.StackManager()
+        self.stacks = session.StackManager(busy=self.recording)
         # F31-BEGIN
         self.regroups = regroup.RegroupManager()
         # F31-END
@@ -1248,6 +1253,7 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
             rev.touch()
         except sqlite3.Error as exc:  # opening never fails because of the date of last use
             applog.log_event("ultimo_uso_falhou", erro=type(exc).__name__)
+        self.stacks.prepare(rev)  # F49: look-alikes ready without a click
 
     def current_session_id(self):
         with self._lock:
@@ -1301,7 +1307,9 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
             self._sessions[created.session_id] = created
             if current:
                 self._latest_session_id = created.session_id
-            return True
+        if current:
+            self.stacks.prepare(created)  # F49: look-alikes ready without a click
+        return True
 
     # F34-BEGIN: a restored session enters the server only once it is whole
     def create_hidden_session(self, source_dir, **scope):
@@ -1329,6 +1337,17 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         return created
 
     # SERVIDOR-RAPIDO-END
+
+    def recording(self):
+        """True while photos are being recorded: the look-alike preparation waits (F49)."""
+        with self.exports._lock:
+            runs = list(self.exports._runs.values())
+        if any(self.exports._is_alive(run) for run in runs):
+            return True
+        try:
+            return any(e["state"] == "gravando" for e in self.queue.store.all_entries())
+        except (OSError, sqlite3.Error):
+            return False
 
     def busy_reason(self, rev=None):
         """Plain text when a recording runs or waits (for `rev`, or anywhere when None)."""
@@ -1708,7 +1727,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                     return
                 roots = {Path(p).parent.resolve() for p in files}
                 if len(roots) != 1:
-                    raise ValueError("Escolha fotos de uma única pasta.")
+                    raise SelectionRefused("Escolha fotos de uma única pasta.")
                 root = roots.pop()
                 self.server.check_source(root)
                 view = self.server.selections.start(root, [Path(p).name for p in files], "arquivos")
@@ -2046,6 +2065,8 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         except session.OriginMissing as refused:  # L05: the photo folder is out of reach
             self._send_json(400, {"erro": str(refused)})
         except session.DatabaseTooNew as refused:  # F33
+            self._send_json(400, {"erro": str(refused)})
+        except SelectionRefused as refused:  # written for her, never with a path
             self._send_json(400, {"erro": str(refused)})
         except HANDLED_API_ERRORS as failure:
             if not self._save_failure(path, failure):

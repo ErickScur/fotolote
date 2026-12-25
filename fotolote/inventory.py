@@ -67,24 +67,31 @@ READ_ERRORS = (
 )
 
 
+# Cut-NEF check. In doubt the photo opens; the slack was not measured on a real NEF.
+NEF_SLACK = 4096  # bytes that may be missing from the sensor data
+UNKNOWN = 0xFFFFFFFF  # an offset or length that says nothing
+
+
 def _data_end(image):
-    """Where the image data of a NEF ends, by the offsets its directories declare."""
+    """Where the largest image of the SubIFDs (the sensor) ends; 0 when nothing tells.
+
+    What cannot be read is left out, never a refusal. Run with `UserWarning` ignored.
+    """
     image.fp.seek(0)
     header = image.fp.read(8)
-    directories = [image.tag_v2]
+    largest = (0, 0)  # (bytes, end)
     for offset in image.tag_v2.get(330, ()):  # SubIFDs: the preview and the sensor
-        directory = TiffImagePlugin.ImageFileDirectory_v2(header)
-        image.fp.seek(offset)
-        directory.load(image.fp)
-        directories.append(directory)
-    return max(
-        (
-            start + length
-            for directory in directories
-            for start, length in zip(directory.get(273, ()), directory.get(279, ()), strict=False)
-        ),
-        default=0,
-    )
+        try:
+            directory = TiffImagePlugin.ImageFileDirectory_v2(header)
+            image.fp.seek(offset)
+            directory.load(image.fp)
+            strips = list(zip(directory.get(273, ()), directory.get(279, ()), strict=False))
+            if strips and not any(UNKNOWN in strip for strip in strips):
+                size = sum(length for _, length in strips)
+                largest = max(largest, (size, max(start + length for start, length in strips)))
+        except Exception:  # noqa: BLE001, S112 - a broken directory is not proof of a cut file
+            continue
+    return largest[1]
 
 
 def check_nef(path):
@@ -93,7 +100,8 @@ def check_nef(path):
         if image.format != "TIFF" or "NIKON" not in str(image.getexif().get(271)).upper():
             raise ValueError("NEF inválido")
         info = metadata(image)
-        if _data_end(image) > path.stat().st_size:  # LibRaw opens a cut file in silence
+    with guarded_warnings("ignore"), Image.open(path) as image:  # LibRaw opens a cut file
+        if _data_end(image) > path.stat().st_size + NEF_SLACK:  # ...in silence
             raise ValueError("NEF incompleto")
     with rawpy.imread(str(path)) as raw:
         if not (raw.sizes.raw_width and raw.sizes.raw_height):

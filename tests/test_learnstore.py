@@ -74,8 +74,8 @@ def table_set(db):
 
 def test_a_new_database_is_schema_12_with_the_learning_tables(tmp_path):
     rev = open_one(tmp_path, folder(tmp_path))
-    assert session.SCHEMA_VERSION == 12
-    assert query(rev.db_path, "PRAGMA user_version") == [(12,)]
+    assert session.SCHEMA_VERSION == 13
+    assert query(rev.db_path, "PRAGMA user_version") == [(13,)]
     assert set(TABLES) <= table_set(rev.db_path)
     for table in TABLES:
         assert query(rev.db_path, f"PRAGMA foreign_key_list({table})") == [], table
@@ -91,7 +91,7 @@ def test_every_version_migrates_to_12_keeping_every_row(tmp_path, version):
     db, sid = old_db(tmp_path, version)
     before = snapshot(db)
     assert [i["id"] for i in session.list_library(db)] == [sid]
-    assert query(db, "PRAGMA user_version") == [(12,)]
+    assert query(db, "PRAGMA user_version") == [(13,)]
     assert set(TABLES) <= table_set(db)
     assert_kept(db, before)
     backup = db.with_name(f"{db.name}.v{version}.bak")
@@ -124,7 +124,7 @@ def test_a_process_killed_inside_the_step_to_12_leaves_a_database_that_migrates(
     )
     assert child(code, db).returncode == 9
     assert [i["id"] for i in session.list_library(db)] == [sid]
-    assert query(db, "PRAGMA user_version") == [(12,)]
+    assert query(db, "PRAGMA user_version") == [(13,)]
     assert_kept(db, before)
 
 
@@ -139,7 +139,7 @@ def test_a_newer_database_and_an_older_program_leave_the_file_as_it_is(tmp_path,
     monkeypatch.undo()
     assert hashlib.sha256(db.read_bytes()).hexdigest() == digest
     with closing(sqlite3.connect(db)) as conn:
-        conn.execute("PRAGMA user_version = 13")
+        conn.execute("PRAGMA user_version = 14")
         conn.commit()
     digest = hashlib.sha256(db.read_bytes()).hexdigest()
     with pytest.raises(session.DatabaseTooNew):

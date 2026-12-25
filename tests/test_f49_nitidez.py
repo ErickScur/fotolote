@@ -3,6 +3,8 @@
 import itertools
 
 import numpy as np
+import pytest
+from PIL import Image
 from test_session import open_stack_session, two_fake_stacks
 
 from fotolote import stacks
@@ -165,3 +167,41 @@ def test_a_stack_without_a_suggestion_is_stored_and_read_back_by_the_session(tmp
     assert not any(f["sugerida"] or f["escolhida"] for f in fotos)
     assert {f["motivo"] for f in fotos} == {stacks.REASON_TIE}
     rev.close()
+
+
+TEXTURES = {
+    "forte": ((2, 4, 16, 64), (14, 14, 18, 22)),
+    "suave": ((3, 8, 32, 128), (6, 10, 20, 30)),
+}
+
+
+def textured(seed, texture, w=1504, h=1000):
+    """Detail all over the frame: no block is plain, so the plainest ones are texture too."""
+    rng = np.random.default_rng(seed)
+    out = np.full((h, w), 115.0, np.float32)
+    for step, amplitude in zip(*TEXTURES[texture]):
+        cells = rng.standard_normal((h // step + 2, w // step + 2)).astype(np.float32) * amplitude
+        out += np.asarray(Image.fromarray(cells).resize((w, h), Image.BICUBIC))
+    return (np.clip(out, 0, 255) / 255) ** 2.2
+
+
+@pytest.mark.parametrize("texture", sorted(TEXTURES))
+@pytest.mark.parametrize("share", (0.12, 0.25, 0.4))
+@pytest.mark.parametrize("where", ("miolo", "borda"))
+def test_a_frame_never_wins_because_part_of_it_is_blurred(texture, share, where):
+    for seed in range(4):
+        base = textured(seed, texture)
+        h, w = (int(n * share**0.5) for n in base.shape)
+        top, left = (base.shape[0] - h) // 2, (base.shape[1] - w) // 2
+        patch = (slice(top, top + h), slice(left, left + w))
+        soft = blur(base, 2.0)
+        if where == "miolo":
+            part = base.copy()
+            part[patch] = soft[patch]
+        else:  # the symmetric swap: only the patch stays sharp
+            part = soft.copy()
+            part[patch] = base[patch]
+        frames = [photo("part", shot(part)), photo("whole", shot(base))]
+        flat = frames[0]["signature"]
+        frames = [{**p, "signature": flat} for p in frames]
+        assert suggested(frames) in ([], ["whole"]), seed

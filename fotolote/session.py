@@ -39,7 +39,7 @@ from . import (
 )
 from .preview import validate_outside_source
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 LENS_NOTE = {
     "ligada": False,
     "texto": "Correção de lente desligada: não há perfil confiável para esta lente.",
@@ -751,6 +751,18 @@ def _step_v11_to_v12(conn):
 # F09-END
 
 
+# AVISO-JPG-BEGIN: what opening the session found that she has to know before delivering
+ENTRY_NOTICES_SQL = """CREATE TABLE IF NOT EXISTS entry_notices (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id), small_jpegs INTEGER NOT NULL)"""
+
+
+def _step_v12_to_v13(conn):
+    conn.execute(ENTRY_NOTICES_SQL)
+
+
+# AVISO-JPG-END
+
+
 # Each step upgrades the schema from `key` to `key + 1`; add one step per new SCHEMA_VERSION.
 MIGRATIONS = {
     1: _step_v1_to_v2,
@@ -764,6 +776,7 @@ MIGRATIONS = {
     9: _step_v9_to_v10,
     10: _step_v10_to_v11,  # F33
     11: _step_v11_to_v12,  # F09
+    12: _step_v12_to_v13,  # F48
 }
 
 
@@ -909,6 +922,8 @@ def _create_database(conn):
             _step_v10_to_v11(conn)
         if SCHEMA_VERSION >= 12:
             _step_v11_to_v12(conn)
+        if SCHEMA_VERSION >= 13:
+            _step_v12_to_v13(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         conn.commit()
     except BaseException:
@@ -1566,6 +1581,9 @@ class ReviewSession:
                 "ORDER BY CASE WHEN s.group_id IS NULL THEN 1 ELSE 0 END ASC, s.position ASC",
                 (self.session_id,),
             ).fetchall()
+            notice = self._conn.execute(  # AVISO-JPG
+                "SELECT small_jpegs FROM entry_notices WHERE session_id = ?", (self.session_id,)
+            ).fetchone()
             undo_count = self._conn.execute(
                 "SELECT COUNT(*) FROM undo_entries WHERE session_id = ?",
                 (self.session_id,),
@@ -1730,6 +1748,7 @@ class ReviewSession:
                 "active_seconds": active_seconds,
                 "groups": groups_out,
                 "photos": photos,
+                **({"jpg_pequenos": notice[0]} if notice else {}),  # AVISO-JPG
             }
 
     def source_status(self):
@@ -1839,9 +1858,10 @@ class ReviewSession:
         ]
         decided = _decisions(records)
         found = self._conn.execute(
-            "SELECT source_id, sha256, measures_json FROM learning_bases "
-            "WHERE session_id = ? AND engine = ?",
-            (self.session_id, engine),
+            "SELECT b.source_id, b.sha256, b.measures_json FROM learning_bases b "
+            "JOIN sources s ON s.id = b.source_id "
+            f"WHERE b.session_id = ? AND {learnstore.CURRENT_BASE}",
+            (self.session_id, *learnstore.engines(engine)),
         ).fetchall()
         bases = {r["source_id"]: r for r in found}
         seen = {
@@ -4816,10 +4836,69 @@ class ReviewSession:
         noun = "grupo" if count == 1 else "grupos"
         return f"Encontrei {count} {noun} de fotos parecidas ({photos} fotos)."
 
-    def replace_stacks(self, result, criteria):
-        """Replace every stack in one transaction; manual choices of unchanged stacks survive."""
+    def stack_outdated(self):
+        """True while no search of this measure (STACK_MEASURE) was ever stored."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT criteria_json FROM stack_state WHERE session_id = ?", (self.session_id,)
+            ).fetchone()
+        return row is None or json.loads(row[0]).get("medida") != STACK_MEASURE
+
+    def chosen_by_her(self):
+        """Ids whose place in a stack holds a decision of hers (a pick, or "manter todas")."""
+        with self._lock:
+            out = set()
+            for members, keep_all, hers in self._stack_choices():
+                out |= members if keep_all else hers
+            return out
+
+    def _stack_choices(self):
+        """[(members, keep_all, hers)] of the stored stacks. "hers" is what she picked herself:
+        chosen = 2, a choice other than the suggestion, or (stored by the older programme, which
+        wrote 1 for everything) a stack she clicked, as told by the undo history.
+        """
+        clicked = set()
+        if self.stack_outdated():
+            clicked = {
+                json.loads(r[0]).get("stack_id")
+                for r in self._conn.execute(
+                    "SELECT snapshot_json FROM undo_entries "
+                    "WHERE session_id = ? AND action_type = 'stack'",
+                    (self.session_id,),
+                )
+            }
+        old = {}
+        for row in self._conn.execute(
+            "SELECT m.stack_id, m.source_id, m.chosen, m.suggested, k.keep_all "
+            "FROM stack_members m JOIN stacks k ON k.id = m.stack_id "
+            "WHERE m.session_id = ?",
+            (self.session_id,),
+        ):
+            members, _, hers = old.setdefault(row["stack_id"], (set(), row["keep_all"], set()))
+            members.add(row["source_id"])
+            if row["chosen"] and (
+                row["chosen"] != 1 or not row["suggested"] or row["stack_id"] in clicked
+            ):
+                hers.add(row["source_id"])
+        return list(old.values())
+
+    @contextmanager
+    def _no_waiting(self, wait):
+        """With `wait` False, a database locked elsewhere fails at once instead of waiting."""
+        if wait:
+            yield
+            return
+        before = self._conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        self._conn.execute("PRAGMA busy_timeout = 0")
+        try:
+            yield
+        finally:
+            self._conn.execute(f"PRAGMA busy_timeout = {int(before)}")
+
+    def replace_stacks(self, result, criteria, *, wait=True):
+        """Replace every stack in one transaction; what she chose follows the photos."""
         clean = clean_stack_criteria(criteria)
-        with self._lock, self._conn:
+        with self._lock, self._no_waiting(wait), self._conn:
             self._session_row()
             known = {
                 r[0]
@@ -4827,18 +4906,7 @@ class ReviewSession:
                     "SELECT id FROM sources WHERE session_id = ?", (self.session_id,)
                 )
             }
-            old = {}
-            for row in self._conn.execute(
-                "SELECT m.stack_id, m.source_id, m.chosen, m.suggested, k.keep_all "
-                "FROM stack_members m JOIN stacks k ON k.id = m.stack_id "
-                "WHERE m.session_id = ?",
-                (self.session_id,),
-            ):
-                entry = old.setdefault(row["stack_id"], {"keep_all": row["keep_all"]})
-                if row["chosen"]:
-                    entry["chosen"] = row["source_id"]
-                if row["suggested"]:
-                    entry["suggested"] = row["source_id"]
+            old = self._stack_choices()
             planned, seen = [], set()
             for item in result:
                 members = item["members"]
@@ -4855,11 +4923,9 @@ class ReviewSession:
                 ids = [m["id"] for m in item["members"]]
                 stack_id = stack_id_for(self.session_id, ids)
                 suggested = next((m["id"] for m in item["members"] if m.get("sugerida")), None)
-                previous = old.get(stack_id, {})
-                chosen, keep_all = suggested, int(previous.get("keep_all", 0))
-                manual = previous.get("chosen")
-                if manual is not None and manual != previous.get("suggested"):
-                    chosen = manual
+                keep_all = int(any(keep and members & set(ids) for members, keep, _ in old))
+                hers = {i for _, _, picked in old for i in picked} & set(ids)
+                chosen = dict.fromkeys(hers, STACK_CONFIRMED) or {suggested: 1}
                 self._conn.execute(
                     "INSERT INTO stacks (id, session_id, group_id, position, keep_all) "
                     "VALUES (?, ?, ?, ?, ?)",
@@ -4883,7 +4949,7 @@ class ReviewSession:
                             exposure,
                             eyes,
                             int(m["id"] == suggested),
-                            int(m["id"] == chosen),
+                            chosen.get(m["id"], 0),
                             str(m.get("motivo") or "")[:200],
                         ),
                     )
@@ -4891,7 +4957,11 @@ class ReviewSession:
                 "INSERT INTO stack_state (session_id, criteria_json, built_at) VALUES (?, ?, ?) "
                 "ON CONFLICT(session_id) DO UPDATE SET criteria_json = excluded.criteria_json, "
                 "built_at = excluded.built_at",
-                (self.session_id, json.dumps(clean, sort_keys=True), _now_iso()),
+                (
+                    self.session_id,
+                    json.dumps({**clean, "medida": STACK_MEASURE}, sort_keys=True),
+                    _now_iso(),
+                ),
             )
 
     def get_stacks(self):
@@ -4936,6 +5006,7 @@ class ReviewSession:
                             "olhos": r["eyes"],
                             "sugerida": bool(r["suggested"]),
                             "escolhida": bool(r["chosen"]) and not keep,
+                            "confirmada": r["chosen"] == STACK_CONFIRMED and not keep,
                             "motivo": r["reason"],
                         }
                         for r in rows
@@ -4957,18 +5028,18 @@ class ReviewSession:
         ).fetchone()
         if row is None:
             raise StackNotFound(STACK_NOT_FOUND_TEXT)
-        chosen = [
-            r[0]
-            for r in self._conn.execute(
-                "SELECT source_id FROM stack_members WHERE stack_id = ? AND chosen = 1",
+        chosen = dict(
+            self._conn.execute(
+                "SELECT source_id, chosen FROM stack_members WHERE stack_id = ? AND chosen != 0",
                 (stack_id,),
-            )
-        ]
+            ).fetchall()
+        )
         return {
             "scope": "stack",
             "stack_id": stack_id,
             "keep_all": int(row["keep_all"]),
-            "chosen": chosen,
+            "chosen": list(chosen),
+            "confirmed": [i for i, value in chosen.items() if value == STACK_CONFIRMED],
         }
 
     def _restore_stack(self, snapshot):
@@ -4983,9 +5054,10 @@ class ReviewSession:
         )
         self._conn.execute("UPDATE stack_members SET chosen = 0 WHERE stack_id = ?", (stack_id,))
         for source_id in snapshot["chosen"]:
+            value = STACK_CONFIRMED if source_id in snapshot.get("confirmed", ()) else 1
             self._conn.execute(
-                "UPDATE stack_members SET chosen = 1 WHERE stack_id = ? AND source_id = ?",
-                (stack_id, source_id),
+                "UPDATE stack_members SET chosen = ? WHERE stack_id = ? AND source_id = ?",
+                (value, stack_id, source_id),
             )
 
     def choose_in_stack(self, stack_id, source_id):
@@ -5001,12 +5073,13 @@ class ReviewSession:
             ).fetchone()
             if member is None:
                 raise ValueError(STACK_FOREIGN_TEXT)
-            if snapshot["chosen"] != [source_id] or snapshot["keep_all"]:
+            already = snapshot["chosen"] == snapshot["confirmed"] == [source_id]
+            if not already or snapshot["keep_all"]:
                 with self._conn:
                     self._push_undo("stack", snapshot)
                     self._conn.execute(
-                        "UPDATE stack_members SET chosen = (source_id = ?) WHERE stack_id = ?",
-                        (source_id, stack_id),
+                        "UPDATE stack_members SET chosen = ? * (source_id = ?) WHERE stack_id = ?",
+                        (STACK_CONFIRMED, source_id, stack_id),
                     )
                     self._conn.execute("UPDATE stacks SET keep_all = 0 WHERE id = ?", (stack_id,))
             return self.get_stacks()
@@ -6298,6 +6371,31 @@ class ReviewSession:
             ).fetchall()
             return {r["output_name"].casefold() for r in rows if r["destination"] in wanted}
 
+    def export_reservations(self, destinations):
+        """Names this session reserved in these destinations and never finished."""
+        wanted = {str(d) for d in destinations}
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT i.id, i.output_name, i.reservation_ident, j.destination "
+                "FROM export_items i JOIN export_jobs j ON j.id = i.job_id "
+                "WHERE j.session_id = ? AND i.reservation_state IS NOT NULL "
+                "AND i.reservation_ident IS NOT NULL AND i.output_sha256 IS NULL",
+                (self.session_id,),
+            ).fetchall()
+            return [dict(r) for r in rows if r["destination"] in wanted]
+
+    def export_take_reservation(self, from_id, to_id):
+        """The item `to_id` inherits the reserved name of `from_id`, which leaves."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE export_items SET (output_name, reservation_state, reservation_ident, "
+                "temp_name) = (SELECT o.output_name, o.reservation_state, o.reservation_ident, "
+                "COALESCE(export_items.temp_name, o.temp_name) FROM export_items o "
+                "WHERE o.id = ?) WHERE id = ?",
+                (from_id, to_id),
+            )
+            self._conn.execute("DELETE FROM export_items WHERE id = ?", (from_id,))
+
     def export_check_current(self, source_id):
         """Fresh approval/revision of a source, for re-checking just before promotion."""
         with self._lock:
@@ -6489,12 +6587,23 @@ STACKS_FAILED_TEXT = "Não consegui procurar fotos parecidas. Tente de novo."
 STACKS_RUNNING_TEXT = "Ainda estou procurando fotos parecidas. Aguarde terminar."
 STACKS_SEARCHING_TEXT = "Procurando fotos parecidas..."
 STACKS_NEVER_TEXT = "Ainda não procurei fotos parecidas."
+STACKS_FOLDER_TEXT = (
+    "Não encontrei a pasta das fotos. Ligue o disco ou devolva a pasta e tente de novo."
+)
+STACK_UNSURE = {"sugerida": False, "motivo": stacks.REASON_TIE}
+STACK_LOST_READS = 3  # this many photos in a row that do not open: the folder is away
 STACK_THUMB = 256  # long side of the one thumbnail read per photo
+STACK_READERS = 1  # photos read at once, by all the searches together (F49: memory)
+STACK_PAUSE_SECONDS = 0.5  # how often a search waiting for a recording looks again
+STACK_MEASURE = 3  # stored with the stacks: an older search is redone when the session opens
+STACK_CONFIRMED = 2  # stack_members.chosen of a photo she picked; 1 is the mere suggestion
 
 
 class _StackRun:
-    def __init__(self, total):
+    def __init__(self, total, auto=False):
+        self.auto = auto  # started by the programme: pauses while recording
         self.state, self.done, self.total = "calculando", 0, total
+        self.misses, self.away = 0, False  # reads failed in a row; the photos are gone
         self.stop = threading.Event()
         self.thread = None
 
@@ -6502,10 +6611,13 @@ class _StackRun:
 class StackManager:
     """One background look-alike search per session; reads files outside the session lock."""
 
-    def __init__(self, reader=None):
+    def __init__(self, reader=None, busy=None):
         self._reader = reader
+        self._busy = busy  # True while something is being recorded
         self._lock = threading.RLock()
         self._runs = {}
+        self._slots = threading.Semaphore(STACK_READERS)
+        self._notes = {}  # numbers of each photo (a few KB), never the pictures
 
     def status(self, rev):
         with self._lock:
@@ -6526,7 +6638,8 @@ class StackManager:
         if info["estado"] == "calculando":
             text = STACKS_SEARCHING_TEXT
         elif info["estado"] == "falhou":
-            text = STACKS_FAILED_TEXT
+            run = self._runs.get(rev.session_id)
+            text = STACKS_FOLDER_TEXT if run is not None and run.away else STACKS_FAILED_TEXT
         elif info["estado"] == "nenhuma":
             text = STACKS_NEVER_TEXT
         stored.pop("construida")
@@ -6538,64 +6651,215 @@ class StackManager:
         with self._lock:
             current = self._runs.get(rev.session_id)
             if current is not None and current.state == "calculando":
-                raise ValueError(STACKS_RUNNING_TEXT)
-            run = _StackRun(len(data["rows"]))
-            run.thread = threading.Thread(
-                target=self._work,
-                args=(rev, run, data, clean),
-                name=f"fotolote-stacks-{rev.session_id}",
-                daemon=True,
-            )
-            self._runs[rev.session_id] = run
-            run.thread.start()
+                if not current.auto:
+                    raise ValueError(STACKS_RUNNING_TEXT)
+                current.stop.set()  # what she asks for takes the place of the preparation
+            self._start(rev, data, clean)
         return self.status(rev)
 
-    def _read(self, path, kind):
-        reader = self._reader or features.linear_thumbnail
-        return reader(path, kind, STACK_THUMB)
-
-    def _measure(self, rev, row, source_dir, criteria):
+    def prepare(self, rev):
+        """Search in the background when the session opens, unless already done. Never raises."""
         try:
-            if self._reader is None and STACK_THUMB == 256:  # SESSAO-RAPIDA: kept in memory
-                thumb = rev._thumb_for(source_dir, row)
-            else:
-                thumb = self._read(source_dir / row["rel_path"], row["kind"])
-        except Exception:  # noqa: BLE001 - a photo that does not open is simply not stacked
+            with self._lock:
+                for sid, run in list(self._runs.items()):  # the other session was left
+                    if sid != rev.session_id and run.auto and run.state == "calculando":
+                        run.stop.set()
+                        del self._runs[sid]
+                current = self._runs.get(rev.session_id)
+                if current is not None and current.state == "calculando":
+                    return
+            if not rev.stack_outdated():
+                return
+            criteria = clean_stack_criteria(rev.get_stacks()["criterios"])
+            data = rev.stack_inputs()
+            with self._lock:
+                current = self._runs.get(rev.session_id)
+                if current is None or current.state != "calculando":
+                    self._start(rev, data, criteria, auto=True)
+        except Exception as exc:  # noqa: BLE001 - opening never fails because of this
+            applog.log_event("pilhas_falhou", erro=type(exc).__name__)
+
+    def _start(self, rev, data, criteria, auto=False):
+        run = _StackRun(len(data["rows"]), auto)
+        run.thread = threading.Thread(
+            target=self._work,
+            args=(rev, run, data, criteria),
+            name=f"fotolote-stacks-{rev.session_id}",
+            daemon=True,
+        )
+        self._runs[rev.session_id] = run
+        run.thread.start()
+
+    def _turn(self, run):
+        """Wait for one of the reading slots; False when the search was stopped."""
+        while not run.stop.is_set():
+            if run.auto and self._busy is not None and self._busy():
+                run.stop.wait(STACK_PAUSE_SECONDS)
+            elif self._slots.acquire(timeout=0.1):
+                return True
+        return False
+
+    def _read(self, path, kind, size=STACK_THUMB):
+        reader = self._reader or features.linear_thumbnail
+        return reader(path, kind, size)
+
+    def _key(self, rev, row, source_dir):
+        try:
+            stamp = _ThumbStore.stamp(source_dir / row["rel_path"])
+        except OSError:
             return None
-        box = None
-        if criteria["nitidez"]:
-            found = alerts.detect_faces(thumb, rev._detector)["boxes"]
-            if found:
-                box = max(found, key=lambda b: b["w"] * b["h"])
+        return (rev.session_id, row["id"], row["sha256"], stamp)
+
+    def _heard(self, run, source_dir, ok):
+        """Keep count of the reads that fail, to tell one bad photo from a folder that left."""
+        with self._lock:
+            run.misses = 0 if ok else run.misses + 1
+            if not ok and (run.misses >= STACK_LOST_READS or not source_dir.is_dir()):
+                run.away = True
+
+    def _measure(self, rev, run, row, source_dir):
+        """Numbers of the 256 px thumbnail, kept; None when stopped or the photo does not open."""
+        key = self._key(rev, row, source_dir)
+        notes = self._notes.get(key)
+        if notes is None:
+            if run.away or not self._turn(run):
+                return None
+            try:
+                if self._reader is None:  # SESSAO-RAPIDA: kept in memory
+                    thumb = rev._thumb_for(source_dir, row)
+                else:
+                    thumb = self._read(source_dir / row["rel_path"], row["kind"])
+                found = alerts.detect_faces(thumb, rev._detector)["boxes"]
+                box = max(found, key=lambda b: b["w"] * b["h"]) if found else None
+                notes = {"box": box, "large": None, "small": stacks.measure(thumb, box)}
+                self._heard(run, source_dir, True)
+            except Exception:  # noqa: BLE001 - a photo that does not open is simply not stacked
+                self._heard(run, source_dir, False)
+                return None
+            finally:
+                self._slots.release()
+            if key is not None:
+                self._notes[key] = notes
         return {
             "id": row["id"],
             "group_id": row["group_id"],
             "camera": row["camera"],
             "capture_epoch": row["capture_epoch"],
             "eyes": stacks.EYES_UNAVAILABLE,  # no detector with eye points: never invented
-            **stacks.measure(thumb, box),
+            "notes": notes,
+            **notes["small"],
         }
+
+    def _closer(self, run, row, source_dir, item):
+        """F49: a photo of a sequence, read again in half size; False when it does not open."""
+        notes = item["notes"]
+        if notes["large"] is None:
+            if run.away or not self._turn(run):
+                return False
+            try:
+                path = source_dir / row["rel_path"]
+                half = max((max(inventory.dimensions(path)) + 1) // 2, STACK_THUMB)
+                notes["large"] = stacks.focus(self._read(path, row["kind"], half), notes["box"])
+                self._heard(run, source_dir, True)
+            except Exception:  # noqa: BLE001 - same as a photo that does not open
+                self._heard(run, source_dir, False)
+                return False
+            finally:
+                self._slots.release()
+        item.update(notes["large"])
+        return True
+
+    def _photos(self, rev, run, data):
+        """(measured photos, ids of the ones that did not open). Progress: half each pass.
+
+        A photo that opened only as a thumbnail is in both: its burst is grouped, not judged.
+        """
+        rows, source_dir = data["rows"], data["source_dir"]
+        total, seen = len(rows), [0]
+
+        def step(start, share, count):
+            with self._lock:
+                seen[0] += 1
+                run.done = start + share * seen[0] // count
+
+        def one(row):
+            item = self._measure(rev, run, row, source_dir)
+            step(0, total // 2, total)
+            return item
+
+        with ThreadPoolExecutor(max_workers=STACK_READERS) as pool:
+            measured = list(pool.map(one, rows))
+            photos = {item["id"]: item for item in measured if item is not None}
+            by_id = {row["id"]: row for row in rows}
+            again = [i for ids in stacks.sequences(photos.values()) for i in ids]
+            seen[0] = 0
+
+            def two(source_id):
+                ok = self._closer(run, by_id[source_id], source_dir, photos[source_id])
+                step(total // 2, total - total // 2, len(again))
+                return None if ok else source_id
+
+            failed = {i for i in pool.map(two, again) if i is not None}
+        with self._lock:
+            run.done = total
+        failed |= {row["id"] for row in rows if row["id"] not in photos}
+        return list(photos.values()), failed
+
+    @staticmethod
+    def _kept(rev, result, need, order):
+        """`result`, but the stored stacks holding a photo of `need` stay, without suggestion."""
+        if not need:
+            return result
+        held = [
+            {"group_id": s["group_id"], "members": [{**f, **STACK_UNSURE} for f in s["fotos"]]}
+            for s in rev.get_stacks()["pilhas"]
+            if any(f["id"] in need for f in s["fotos"])
+        ]
+        taken = {m["id"] for item in held for m in item["members"]}
+        for item in result:
+            left = [m for m in item["members"] if m["id"] not in taken]
+            if len(left) < len(item["members"]):
+                left = [{**m, **STACK_UNSURE} for m in left]
+            if len(left) >= 2:
+                held.append({**item, "members": left})
+        return sorted(held, key=lambda item: min(order.get(m["id"], 0) for m in item["members"]))
+
+    def _store(self, rev, run, result, criteria, failed, order):
+        while True:
+            with self._lock, rev._lock:
+                if run.stop.is_set():
+                    return
+                need = set(failed)  # a photo that does not open: its burst is not compared
+                if run.auto:  # nobody asked for this search: it never drops what she chose
+                    stacked = {m["id"] for item in result for m in item["members"]}
+                    need |= rev.chosen_by_her() - stacked
+                try:  # the preparation never keeps the session waiting for the database
+                    kept = self._kept(rev, result, need, order)
+                    rev.replace_stacks(kept, criteria, wait=not run.auto)
+                except sqlite3.OperationalError as exc:
+                    if not run.auto or "locked" not in str(exc):
+                        raise
+                else:
+                    run.state = "pronta"
+                    return
+            run.stop.wait(STACK_PAUSE_SECONDS)
 
     def _work(self, rev, run, data, criteria):
         try:
-
-            def one(row):  # SESSAO-RAPIDA: the photos are measured side by side
-                if run.stop.is_set():
-                    return None
-                item = self._measure(rev, row, data["source_dir"], criteria)
-                with self._lock:
-                    run.done += 1
-                return item
-
-            photos = [item for item in _parallel(one, data["rows"]) if item is not None]
+            photos, failed = self._photos(rev, run, data)
             if run.stop.is_set():
                 return
+            if run.away or (failed and len(failed) == len(data["rows"])):
+                run.away = True  # a partial result is never stored: the next opening redoes it
+                with self._lock:
+                    run.state = "falhou"
+                return
+            order = {row["id"]: n for n, row in enumerate(data["rows"])}
             result = stacks.build(photos, criteria)
-            with self._lock:
-                if run.stop.is_set():
-                    return
-                rev.replace_stacks(result, criteria)
-                run.state = "pronta"
+            for item in result:  # a burst with a photo not read again is not judged
+                if any(m["id"] in failed for m in item["members"]):
+                    item["members"] = [{**m, **STACK_UNSURE} for m in item["members"]]
+            self._store(rev, run, result, criteria, failed, order)
         except Exception as exc:  # noqa: BLE001 - never expose paths or tracebacks
             with self._lock:
                 if not run.stop.is_set():
@@ -6821,6 +7085,7 @@ def create_session(
             },
             cancel,
         )
+    small_jpegs = opening.count_small_jpegs(source_root, manifest["pairs"], edited, cancel)
     opening.stop_if(cancel)
 
     conn = _open_db(db_path)
@@ -6845,6 +7110,8 @@ def create_session(
             )
 
             conn.execute("UPDATE sessions SET source_mode = ? WHERE id = ?", (mode, session_id))
+            if small_jpegs:  # AVISO-JPG
+                conn.execute("INSERT INTO entry_notices VALUES (?, ?)", (session_id, small_jpegs))
             _write_place(conn, session_id)  # F33: a new session is the last one used
             if incomplete:  # F34: hidden until a restore puts its decisions in
                 conn.execute(

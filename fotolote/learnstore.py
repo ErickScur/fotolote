@@ -10,7 +10,7 @@ import time
 from contextlib import closing
 from datetime import UTC, datetime
 
-from . import applog, groups, learning, tone
+from . import applog, color, groups, learning, tone
 
 # Schema 12. No foreign keys: a restore deletes rows of `sources`, and `_drop_decisions_of`
 # removes these too.
@@ -48,6 +48,8 @@ SCHEMA_SQL = (
     "CREATE INDEX IF NOT EXISTS learning_applied_by_session ON learning_applied (session_id)",
     "CREATE INDEX IF NOT EXISTS photo_views_by_session ON photo_views (session_id)",
 )
+# a base `b` of the photo `s` measured as it is measured today; the values are `engines(engine)`
+CURRENT_BASE = "b.engine = CASE s.kind WHEN 'nef' THEN ? ELSE ? END"
 # tables whose rows belong to one photo
 PHOTO_TABLES = ("learning_bases", "learning_applied", "photo_views")
 
@@ -81,8 +83,17 @@ def _dumps(value):
     return json.dumps(value, sort_keys=True, allow_nan=False)
 
 
+def engines(engine):
+    """What the `engine` column holds for a NEF and for a JPEG: the NEF also names its
+    development, so that bases measured with another one are never mixed in."""
+    return f"{engine}+{color.NEF_VERSION}", engine
+
+
 def save_base(conn, source_id, session_id, sha256, engine, measures, base):
     """Measurements and pure automatic proposal of one photo; `measures` already cleaned."""
+    found = conn.execute("SELECT kind FROM sources WHERE id = ?", (source_id,)).fetchone()
+    nef, jpeg = engines(engine)
+    engine = nef if found is not None and found[0] == "nef" else jpeg
     conn.execute(
         "INSERT OR REPLACE INTO learning_bases "
         "(source_id, session_id, sha256, engine, measures_json, base_json) "
@@ -166,8 +177,8 @@ def _revisions(conn, engine, session_id):
         "SELECT r.source_id, r.revision_number, r.id, r.author, r.controls_json, r.created_at "
         "FROM sources s JOIN learning_bases b ON b.source_id = s.id "
         "JOIN recipe_revisions r ON r.source_id = s.id "
-        "WHERE s.session_id = ? AND b.engine = ?",
-        (session_id, engine),
+        f"WHERE s.session_id = ? AND {CURRENT_BASE}",
+        (session_id, *engines(engine)),
     ).fetchall():
         found.setdefault(source, []).append((number, rev_id, author, text))
         actions[rev_id] = f"{author} {created}"
@@ -234,9 +245,9 @@ def _session_records(conn, engine, session_id):
         "FROM sources s JOIN learning_bases b ON b.source_id = s.id AND b.sha256 = s.sha256 "
         "JOIN sessions x ON x.id = s.session_id "
         "LEFT JOIN library l ON l.session_id = s.session_id "
-        "WHERE s.session_id = ? AND b.engine = ? AND s.readable = 1 "
+        f"WHERE s.session_id = ? AND {CURRENT_BASE} AND s.readable = 1 "
         "AND s.group_id IS NOT NULL AND COALESCE(l.incomplete, 0) = 0 ORDER BY b.source_id",
-        (session_id, engine),
+        (session_id, *engines(engine)),
     ).fetchall()
     if not photos:
         return []
@@ -343,10 +354,10 @@ def pending_sessions(conn, engine):
         "SELECT x.id FROM sessions x LEFT JOIN library l ON l.session_id = x.id "
         "WHERE COALESCE(l.incomplete, 0) = 0 AND EXISTS ("
         "SELECT 1 FROM sources s LEFT JOIN learning_bases b "
-        "ON b.source_id = s.id AND b.engine = ? AND b.sha256 = s.sha256 "
+        f"ON b.source_id = s.id AND {CURRENT_BASE} AND b.sha256 = s.sha256 "
         "WHERE s.session_id = x.id AND s.readable = 1 AND s.group_id IS NOT NULL "
         "AND b.source_id IS NULL) ORDER BY x.created_at DESC",
-        (engine,),
+        engines(engine),
     ).fetchall()
     return [row[0] for row in found]
 

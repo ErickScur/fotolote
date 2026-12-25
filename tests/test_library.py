@@ -159,7 +159,7 @@ def test_every_version_migrates_to_v12_keeping_every_row(tmp_path, version):
     db, sid, _ = old_database(tmp_path, version)
     before = snapshot(db)
     items = session.list_library(db)
-    assert query(db, "PRAGMA user_version") == [(12,)]
+    assert query(db, "PRAGMA user_version") == [(13,)]
     assert_kept(db, before)
     assert [i["id"] for i in items] == [sid] and items[0]["total"] == 3
     row = query(db, "SELECT last_used_at, saved_at, changes, hidden, incomplete FROM library")[0]
@@ -217,7 +217,7 @@ def test_a_process_killed_inside_the_migration_leaves_a_database_that_migrates(t
     done = child(KILL_IN_MIGRATION, db)
     assert done.returncode == 9, done.stderr
     assert [i["id"] for i in session.list_library(db)] == [sid]
-    assert query(db, "PRAGMA user_version") == [(12,)]
+    assert query(db, "PRAGMA user_version") == [(13,)]
     assert_kept(db, before)
 
 
@@ -226,7 +226,7 @@ def test_a_newer_database_is_refused_without_changing_a_byte(tmp_path):
     db = rev.db_path
     rev.close()
     with closing(sqlite3.connect(db)) as conn:
-        conn.execute("PRAGMA user_version = 13")
+        conn.execute("PRAGMA user_version = 14")
         conn.commit()
     before = hashlib.sha256(db.read_bytes()).hexdigest()
     with pytest.raises(session.DatabaseTooNew):
@@ -916,7 +916,7 @@ def test_m1_a_process_killed_while_creating_leaves_a_usable_database(tmp_path):
     db = tmp_path / "db" / "s.sqlite"
     assert child(KILL_IN_CREATION, db).returncode == 9
     assert session.list_library(db) == []
-    assert query(db, "PRAGMA user_version") == [(12,)]
+    assert query(db, "PRAGMA user_version") == [(13,)]
 
 
 def test_m1_two_processes_create_the_same_new_database(tmp_path):
@@ -936,7 +936,7 @@ def test_m1_two_processes_create_the_same_new_database(tmp_path):
         ]
         errors = [p.communicate(timeout=60)[1] for p in running]
         assert [p.returncode for p in running] == [0, 0, 0], errors
-        assert query(db, "PRAGMA user_version") == [(12,)]
+        assert query(db, "PRAGMA user_version") == [(13,)]
 
 
 def half_created(tmp_path):
@@ -953,7 +953,7 @@ def half_created(tmp_path):
 def test_m1_a_half_created_database_without_sessions_is_completed(tmp_path):
     db = half_created(tmp_path)
     assert session.list_library(db) == []
-    assert query(db, "PRAGMA user_version") == [(12,)]
+    assert query(db, "PRAGMA user_version") == [(13,)]
     rev = open_one(tmp_path, folder(tmp_path), db=db)
     assert session.list_library(db)[0]["id"] == rev.session_id
 

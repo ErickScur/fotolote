@@ -510,7 +510,7 @@ def _build(rev):
     """The decisions of a session as a plain dict: no absolute paths, no complete EXIF."""
     from datetime import datetime
 
-    from . import export
+    from . import color, export
 
     with rev.consistent_read():  # F34: decisions, scope and counter of the same instant
         source_dir, groups, rows = rev.decisions_snapshot()
@@ -554,7 +554,11 @@ def _build(rev):
         if any("detail" in photo["controles"] for photo in photos)
         else SCHEMA_VERSION,
         "criado_em": datetime.now().astimezone().isoformat(timespec="seconds"),
-        "motor": {"nome": "fotolote-export", "versao": export.ENGINE_VERSION},
+        "motor": {
+            "nome": "fotolote-export",
+            "versao": export.ENGINE_VERSION,
+            "versao_nef": color.NEF_VERSION,
+        },
         "ensaio": {"nome": source_dir.name},
         "fotos": photos,
         "grupos": [
@@ -698,6 +702,7 @@ def validate_document(document):
     if type(motor) is not dict:
         raise ValueError(NOT_AN_ARCHIVE_TEXT)
     engine = _text(motor.get("versao"), 64)
+    nef_engine = _text(motor.get("versao_nef"), 64, optional=True)  # absent before F48
     raw_photos, raw_groups = document.get("fotos"), document.get("grupos")
     if type(raw_photos) is not list or type(raw_groups) is not list:
         raise ValueError(NOT_AN_ARCHIVE_TEXT)
@@ -775,6 +780,7 @@ def validate_document(document):
         scope = {"modo": scope["modo"], "membros": names}
     return {
         "motor": engine,
+        "motor_nef": nef_engine,
         "fotos": photos,
         "grupos": groups,
         "escopo": scope,
@@ -804,9 +810,13 @@ def _shown_date(raw):
 
 
 def engine_warning(document):
-    from . import export
+    from . import color, export
 
-    return None if document["motor"] == export.ENGINE_VERSION else ENGINE_WARNING
+    same = document["motor"] == export.ENGINE_VERSION and (
+        document["motor_nef"] == color.NEF_VERSION
+        or all(photo["tipo"] != "nef" for photo in document["fotos"])
+    )
+    return None if same else ENGINE_WARNING
 
 
 def scope_warning(document):
