@@ -11,7 +11,7 @@ Leitura de entrada para executores (25/12/2026). Fichas e [decisões](DECISIONS.
 | Abrir | Lista "Seus ensaios"; pasta ou fotos escolhidas; par NEF+JPG vira uma foto; andamento e Parar | F01, F28, F32, F33 | `inventory`, `opening`, `selection`, `folderpicker`, `session` |
 | Editar sozinho | Proposta pela luz do assunto, suavizada no grupo, proteção de estouro; "Refazer" só nas não tocadas | F04, F21, F22 | `features`, `tone`, `autoadjust` |
 | Editar à mão | 3 etapas (Fotos, Editar, Gravar); grade e bancada; Modelos, Luz, Cor, Detalhe, Corte; gravação automática; Desfazer; antes/depois e 100% | F23, F25, F26, F29, F30, F37 | `preview`, `presets`, `geometry`, `detail`, `static/` |
-| Escolher | "Não gravar (X)"; fotos parecidas com sugestão; "Falhas de leitura" | F11, F26, F35 | `stacks`, `session` |
+| Escolher | "Não gravar (X)"; fotos parecidas preparadas ao abrir, com sugestão só quando há diferença clara; "Falhas de leitura" | F11, F26, F35 | `stacks`, `session` |
 | Grupos e massa | Grupos de luz, dividir, juntar parecidos com prévia; aplicar ao grupo, seleção ou todas (copiar ou adaptar) | F03, F25, F31, F36 | `groups`, `regroup` |
 | Aprender | Aprende correções em 6 controles, só ativa com prova; oferta no ensaio aberto | F09 | `learning`, `learnstore`, `learner` |
 | Gravar | Toda legível não excluída; até 4 destinos (Pen Drive, Banlek, Prova, Impressão); fila; pausa e retomada | F06, F12, F13 | `export`, `queue`, `power` |
@@ -27,7 +27,7 @@ Fichas antigas descrevem coisas retiradas: aprovação, avisos de qualidade, amo
 |---|---|---|
 | I1 | Originais somente leitura; nada é escrito na pasta das fotos | AGENTS, D02, F06 |
 | I2 | Nunca sobrescrever saída ou arquivo alheio; regravação cria `_r<rev>` | F06, `export` |
-| I3 | Saída sem `os.link` (FAT32/exFAT): temporário exclusivo e validar antes de promover | F06, D14 |
+| I3 | Saída sem `os.link` (FAT32/exFAT): temporário exclusivo, validar antes de promover e renomear sem sobrescrever; reserva vazia só onde o sistema não oferece isso e no destino Banlek | F06, D14 |
 | I4 | Limpeza só apaga arquivos de nome reservado do programa | F05, F20 |
 | I5 | Sem aprovação: grava toda foto legível não excluída | D18, F26 |
 | I6 | Sem avisos estéticos, notas ou selos; só Falhas de leitura | F35 |
@@ -35,7 +35,7 @@ Fichas antigas descrevem coisas retiradas: aprovação, avisos de qualidade, amo
 | I8 | Receita antiga gera pixels idênticos; novidade é bloco opcional | F07, F29, D26 |
 | I9 | `ENGINE_VERSION` não muda sem intenção: entregas voltam a "a gravar" | `export`, D26 |
 | I10 | Editar `tone`, `detail`, `geometry`, `color`, `features`, `autoadjust`, `presets` ou `develop` muda a assinatura do QA e invalida prova aberta | D31, `photoqa/engine.py` |
-| I11 | Banco no esquema 12: migração com cópia conferida, um único autor por lote; banco mais novo é recusado | `session`, D40 |
+| I11 | Banco no esquema 13: migração com cópia conferida, um único autor por lote; banco mais novo é recusado | `session`, D45 |
 | I12 | Servidor só em `127.0.0.1`, token por processo; única rede externa é a atualização pela Release, desligável | D17, `web`, `update` |
 | I13 | Sem EXIF completo, caminho ou nome de pessoa em log, erro, diagnóstico ou cópia; o repositório é público; sem telemetria nem upload | AGENTS |
 | I14 | Par NEF+JPG usa o JPG; o outro arquivo nem é lido | D20, D-P4 |

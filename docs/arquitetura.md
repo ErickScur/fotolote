@@ -115,7 +115,7 @@ A tela só recebe `/static/app.js` e `/static/styles.css` (rota fixa em `do_GET`
 | Ler foto fora de `ReviewSession._lock` e reconferir | `_warm_thumbs`, `_adapt_plan`, `_unchanged_since` |
 | Carga por sessão; rascunhos em fila própria | `_load_locks`, `DraftTurns` |
 | Trava por arquivo; NEF nativo serializado | `ProxyCache._key_locks`, `_native_decoding` |
-| Uma instância do programa | `launcher.acquire_lock` |
+| Uma instância do programa; `fotolote.vivo` só se solta quando o processo termina | `launcher.acquire_lock`, `launcher.hold_instance` |
 
 A ordem global entre travas não está documentada.
 

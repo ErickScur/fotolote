@@ -13,7 +13,7 @@ Texto de [DECISIONS](DECISIONS.md) até 24/12/2026, sem cortes. Não é fonte do
 | D11 e D15, "4 passos" | A tela tem 3 etapas desde a F26; nenhuma decisão registra a troca |
 | D15, F09 congelada | D24 (F09 entra no L11) |
 | D24, reconhecimento de pessoas no L11 | D34 (vai para a F42, em lote próprio) |
-| D26, "o banco continua no esquema 11" | D40 (esquema 12) |
+| D26, "o banco continua no esquema 11" | D40 (esquema 12), depois D45 (esquema 13) |
 | "Ainda pendentes com a fotógrafa", amostra "antes de F05" | A F05 foi entregue; a amostra continua pendente |
 
 ## Texto anterior
@@ -169,3 +169,15 @@ Decisões tomadas durante a execução autônoma, para a pessoa responsável rev
 |---|---|---|---|
 | D43 | Aprovada | Decisão da pessoa responsável em 24/12/2026: o próximo lote, [L13](agentic/lotes/L13.md), reúne as melhorias, o desempenho e as correções da [pesquisa](pesquisa/oportunidades-2026-12.md), e os lotes seguintes são ordenados pelo resultado, não pela facilidade. O reconhecimento de pessoas (F42) passa para o L23. Não autoriza desenvolver | Ao fim de cada lote |
 | D44 | Proposta | [Ordem de L14 a L24](roadmap.md), por ganho estimado. As estimativas não foram medidas; as condições que mudam a ordem estão escritas no roadmap | Quando um ensaio dela for cronometrado por etapa |
+
+### Execução do L13 · 25/12/2026
+
+| ID | Estado | Decisão e motivo | Quando rever |
+|---|---|---|---|
+| D45 | Aprovada com o lote | Banco no esquema 13 (`entry_notices`), único do L13. A F48 guarda os avisos da entrada. Migração com cópia conferida, sem mudar linha existente | — |
+| D46 | Aprovada com o lote | A versão da revelação do NEF é separada da do JPG: mudar uma não devolve a outra a "a gravar". NEF já entregue pode voltar a "a gravar"; JPG não muda (decisão 3 do L13) | Ao trocar o motor do NEF (F71) |
+| D47 | Aprovada com o lote | Parecidas: sem diferença clara, sem sugestão; confirmar vale como escolha dela. Sugerir a foto errada custa mais que calar. Em sintéticas parcialmente borradas, 235 erros viraram nenhum e 321 casos de 432 ficaram calados | Com as 50 rajadas reais dela |
+| D48 | Aceita com limite | Miniaturas ficam em precisão inteira; a meia precisão reprovou. Mudou 18 de 3000 propostas, até 0,5 EV. A meta de memória da F47 não foi atingida e depende do dono | Quando se souber a memória do notebook dela |
+| D49 | Tomada na execução | Arquivo vazio na entrega só é retirado com identidade confirmada; na dúvida, avisa o nome. Nunca apagar arquivo alheio vale mais que limpar sozinho | Depois do teste em pen drive e no Banlek |
+| D50 | Tomada na execução | Gravação pausada de uma passada anterior só informa: não entra em Continuar nem trava a nova. A revisão mostrou a pausa antiga impedindo a gravação atual e gravando em destino que ela não pediu | Se ela sentir falta de retomar a antiga com um clique |
+| D51 | Tomada na execução | Parecidas são preparadas com uma leitura por vez. Pico de 1,3 GB contra 1,8 com duas; 300 fotos em 30,5 s contra 17 | Quando se souber a memória do notebook dela |

@@ -63,7 +63,7 @@ O responsável confirmou que o MVP está aprovado e em uso pela fotógrafa. O re
 
 ## Roadmap de 24/12/2026
 
-Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). Lote aberto: [L13](agentic/lotes/L13.md), com F43 a F50 e F75, em execução desde 25/12/2026. As demais seguem a [ordem do roadmap](roadmap.md).
+Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13](agentic/lotes/L13.md) fechou em 25/12/2026: F43 a F46, F48 a F50 e F75 em validação; a F47 segue em execução, à espera da decisão sobre memória. As demais seguem a [ordem do roadmap](roadmap.md).
 
 | ID | Entrega | Depende de | Estado |
 |---|---|---|---|
@@ -74,7 +74,7 @@ Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). Lote a
 | [F47](features/F47.md) | Ensaio de 2 mil fotos sem susto | F43, F46 | Em execução |
 | [F48](features/F48.md) | Entrada que avisa e não perde foto | F43, F44, F46 | Em validação |
 | [F49](features/F49.md) | Parecidas com sugestão confiável | F11, F47, F48 | Em validação |
-| [F50](features/F50.md) | Defeitos antigos anotados nas fichas | F45, F47, F48, F49 | Em execução |
+| [F50](features/F50.md) | Defeitos antigos anotados nas fichas | F45, F47, F48, F49 | Em validação |
 | [F51](features/F51.md) | Escolher fotos só com o teclado | F11, F46, F49 | Proposta |
 | [F52](features/F52.md) | Ajustar com menos gestos | F36, F46 | Proposta |
 | [F53](features/F53.md) | Medir onde o automático erra | F39, F40, F43 | Proposta |

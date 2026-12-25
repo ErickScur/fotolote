@@ -48,11 +48,18 @@ Uma linha por decisão. Motivo, evidência e condição de revisão estão no [h
 | D37 | Aprende contra a edição que ela viu | Aprovada com o lote |
 | D38 | Oferta não toca foto aberta, ajustada, copiada, com modelo, fora ou gravada | Aprovada com o lote |
 | D39 | `learning.py` fora da assinatura do QA | Aprovada com o lote |
-| D40 | Banco no esquema 12; o aprendizado em fundo não cria nem migra | Aprovada com o lote |
+| D40 | Banco no esquema 12 (hoje 13, D45); o aprendizado em fundo não cria nem migra | Aprovada com o lote |
 | D41 | Contraluz sem alvo mais claro nem sombra extra (L12) | Aceita com limite |
 | D42 | Calor, Pretos e sombras gerais não mudam no automático; ficam para o aprendizado | Aprovada com o lote |
 | D43 | L13 é o próximo (não autoriza desenvolver); F42 vai para o L23 | Aprovada |
 | D44 | [Ordem de L14 a L24](roadmap.md) por ganho estimado, não medido | Proposta |
+| D45 | Banco no esquema 13 (`entry_notices`), único do L13 | Aprovada com o lote |
+| D46 | A versão da revelação do NEF é separada da do JPG: mudar uma não devolve a outra a "a gravar" | Aprovada com o lote |
+| D47 | Parecidas: sem diferença clara, sem sugestão; confirmar vale como escolha dela | Aprovada com o lote |
+| D48 | Miniaturas ficam em precisão inteira; a meia precisão reprovou | Aceita com limite |
+| D49 | Arquivo vazio na entrega só é retirado com identidade confirmada; na dúvida, avisa o nome | Tomada na execução |
+| D50 | Gravação pausada de uma passada anterior só informa: não entra em Continuar nem trava a nova | Tomada na execução |
+| D51 | Parecidas são preparadas com uma leitura por vez | Tomada na execução |
 
 ## Perguntas abertas
 

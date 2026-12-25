@@ -12,6 +12,9 @@ Só o que muda como se trabalha. O que virou regra, teste ou comando sai daqui. 
 | Combinar funções compartilhadas antes de dois executores: arquivos separados ainda quebram por dependência | L10 | Ondas |
 | Executor com muitos itens de reparo pula o teste primeiro. Até três por agente | L04, L05 | Reparo |
 | Usar o programa de verdade no navegador achou defeito que a suíte não viu em L06, L08, L09 e L11 | Várias | Tela |
+| Conserto pode apagar o único sinal que ela tinha: ao corrigir a contagem "0 de 300", sumiu o aviso de gravar de novo. Perguntar o que a tela errada ainda informava | L13 | Reparo |
+| Frase que manda fazer algo só entra depois de alguém seguir o conselho e ver que resolve | L13 | Tela |
+| Item de defeitos antigos rende mais que o previsto: a F50 pediu quatro frentes e três usos da tela. Dividir em duas fichas | L13 | Plano |
 
 ## Como fechar uma lição
 
