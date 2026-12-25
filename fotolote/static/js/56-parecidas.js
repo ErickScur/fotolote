@@ -753,7 +753,16 @@
   function compareDecision(side) {
     const photo = photosMap()[stacksUi.cmp[side]];
     if (!photo || !photo.readable || !state.sessionId) return;
-    sendLeftOut(photo, !photo.left_out);
+    const out = !photo.left_out;
+    const stackId = stacksUi.cmp.stackId;
+    sendLeftOut(photo, out, function () {
+      const cmp = stacksUi.cmp;
+      if (!cmp.open || cmp.stackId !== stackId || cmp[cmpOther(side)] === photo.id) return;
+      cmp[side] = photo.id;
+      setCompareActive(side);
+      renderStacksCompare();
+    });
+    if (out) stepCompareSide(side, 1);
   }
 
   function compareChoose(side) {
@@ -784,7 +793,7 @@
       setCompareZoom(cmp.view.zoom - STACKS_ZOOM_STEP);
     } else if (key.toLowerCase() === "x") {
       ev.preventDefault();
-      compareDecision(cmp.active);
+      if (!ev.repeat) compareDecision(cmp.active);
     }
   }
 

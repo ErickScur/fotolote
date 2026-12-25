@@ -405,7 +405,10 @@
     }
     if (lower === "x") {
       ev.preventDefault();
-      if (sel.ids.size) ovLeaveSelected(); else toggleLeaveOutCurrent();
+      if (ev.repeat) return true;  /* a key held down counts once */
+      /* One photo goes the way of the open one: it does not spend an undo of many. */
+      if (sel.ids.size > 1) ovLeaveSelected();
+      else toggleLeaveOutCurrent(sel.ids.values().next().value);
     }
     return true;
   }
@@ -563,21 +566,62 @@
   }
   /* F35-END */
 
-  async function performUndo() {
-    autosaveFlush();
-    await autosaveIdle();
-    if (!state.sessionId || !state.data || !state.data.summary.can_undo || exportInFlight()) {
+  /* A photo that came back (or left again) is shown to her, or at least named. */
+  function undoShow(was) {
+    const map = photosMap();
+    const changed = screenOrder().filter(function (id) {
+      return map[id] && was.has(id) && Boolean(map[id].left_out) !== was.get(id);
+    });
+    if (!changed.length) {
+      showBanner("Última alteração desfeita.");
       return;
     }
+    const photo = map[changed[0]];
+    if (state.currentStep === 2 && !crop.open && !applyUi.busy
+        && (!ovGridActive() || ovShows(photo))) {
+      showPhoto(photo.id);
+    }
+    showBanner("Última alteração desfeita: " + photo.filename
+      + (changed.length > 1 ? " e mais " + formatCount(changed.length - 1) : "")
+      + (photo.left_out ? " fora da gravação." : " de volta à gravação."));
+  }
+
+  function undoRefused() {
+    const warned = leftOutWarned();
+    const text = (warned ? leftOutFailed.text : "A marcação anterior não foi guardada.")
+      + " Nada foi desfeito.";
+    if (warned) leftOutFailed.text = text;
+    showBanner(text);
+  }
+
+  /* Takes its turn in the same line as her other keys: what she pressed after it goes after. */
+  async function performUndo() {
+    autosaveFlush();
+    const sid = state.sessionId;
+    if (!sid || !state.data || exportInFlight()) return;
+    const before = lineLast && !lineLast.done ? lineLast : null;
+    const job = lineAdd({ undo: true });
     try {
-      const updated = await requestServer(
-        "/api/sessions/" + encodeURIComponent(state.sessionId) + "/undo",
-        "POST",
-        {}
-      );
-      ingestSessionState(updated);
+      const done = await autosaveAfter(async function () {
+        if (!lineTake(job) || sid !== state.sessionId) return;
+        if (before && before.failed) {
+          undoRefused();
+          return;
+        }
+        if (!state.data.summary.can_undo || exportInFlight()) return;
+        const was = new Map(state.data.photos.map(function (p) {
+          return [p.id, Boolean(p.left_out)];
+        }));
+        const updated = await requestServer(
+          "/api/sessions/" + encodeURIComponent(sid) + "/undo", "POST", {}, lineKept({})
+        );
+        return { was: was, updated: updated };
+      });
+      /* Runs before the next in the line starts, and no longer counts as a save on its way. */
+      if (!done || sid !== state.sessionId) return;
+      ingestSessionState(done.updated);
       afterUndoStacks();
-      showBanner("Última alteração desfeita.");
+      undoShow(done.was);
     } catch (err) {
       showBanner(err.message);
     }

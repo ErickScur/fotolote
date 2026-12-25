@@ -169,6 +169,7 @@ test("one photo left out on the bench: the screen is the one of the whole state"
   await settle();
   assert.equal(h.el("btn-undo").disabled, true);
   await h.key("x");
+  await h.key("ArrowLeft"); /* F51: X walked on */
   await later();
   assert.equal(h.el("btn-leave-out").textContent, "Voltar a gravar (X)");
   assert.equal(h.el("btn-undo").disabled, false);
@@ -232,6 +233,7 @@ test("a control moved while the mark is on its way keeps its value and is saved"
   await cellOf(h, "p3").emit("dblclick");
   await settle();
   await h.key("x");
+  await h.key("ArrowLeft"); /* F51: X walked on */
   await slide(h, "shadows", 40); /* moved and let go before the answer */
   gate.resolve();
   await later();
@@ -277,6 +279,7 @@ test("a control still held is saved on its own photo when she leaves later", asy
   await cellOf(h, "p3").emit("dblclick");
   await settle();
   await h.key("x");
+  await h.key("ArrowLeft"); /* F51: X walked on */
   await move(h, 25);
   gate.resolve();
   await later();
@@ -330,7 +333,7 @@ test("X, arrow, X before the first answer marks the two photos she was looking a
   const gate = deferred();
   const sent = [];
   const h = await server(marking(gate, sent));
-  for (const key of ["x", "ArrowLeft", "x", "ArrowLeft"]) await h.key(key);
+  for (const key of ["x", "ArrowLeft", "ArrowLeft", "x"]) await h.key(key);
   gate.resolve();
   await later();
   assert.deepEqual(sent, [["p3", true], ["p2", true]]);
@@ -341,7 +344,9 @@ test("X twice before the answer marks both times: the screen had not changed", a
   const sent = [];
   const h = await server(marking(gate, sent));
   await h.key("x");
+  await h.key("ArrowLeft");
   await h.key("x");
+  await h.key("ArrowLeft");
   gate.resolve();
   await later();
   assert.deepEqual(sent, [["p3", true], ["p3", true]]);
@@ -375,6 +380,7 @@ test("Voltar a seguir o grupo after X goes for that photo, with its new revision
     },
   }), "p2");
   await h.key("x");
+  await h.key("ArrowLeft"); /* F51: X walked on */
   h.el("btn-follow-group").emit("click");
   await settle();
   await h.key("ArrowLeft");
@@ -397,7 +403,7 @@ test("an adjustment let go while the mark is on its way stays in the picture", a
 });
 
 for (const [what, start, act] of [
-  ["one photo", "p3", (h) => h.key("x")],
+  ["one photo", "p3", async (h) => { await h.key("x"); await h.key("ArrowLeft"); }],
   ["several photos", null, async (h) => {
     await cellClick(h, "p2");
     await cellClick(h, "p3", { shiftKey: true });

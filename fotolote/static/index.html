@@ -390,7 +390,7 @@
             <input id="ov-size" type="range" min="110" max="260" step="10" value="160">
           </label>
           <button type="button" id="btn-ov-redo-auto" class="btn btn-quiet" title="O programa calcula de novo a edição das fotos em que você ainda não mexeu. As outras ficam como estão.">Refazer a edição automática das fotos sem ajuste à mão</button>
-          <span class="ov-help" title="Clique marca uma foto. Shift ou Ctrl (⌘ no Mac) com clique marca várias. Dois cliques, Enter ou a tecla E abrem a foto. As setas andam pela grade. Ctrl+A marca todas.">Clique: marcar · Shift ou Ctrl + clique: várias · Dois cliques ou Enter: abrir · Setas: andar</span>
+          <span class="ov-help" title="Clique marca uma foto. Shift ou Ctrl (⌘ no Mac) com clique marca várias. Dois cliques, Enter ou a tecla E abrem a foto. As setas andam pela grade. X tira da gravação e passa à próxima; numa foto que está fora, devolve. Ctrl+Z desfaz. Ctrl+A marca todas.">Clique: marcar · Shift ou Ctrl + clique: várias · Dois cliques ou Enter: abrir · Setas: andar · X: não gravar e seguir</span>
         </div>
       </section>
       <!-- VISAO-GERAL-FIM -->
@@ -438,7 +438,7 @@
             </div>
             <div class="viewer-controls">
               <button type="button" id="btn-crop-open-bar" class="btn btn-secondary" aria-pressed="false" title="Corta e gira a foto aberta (tecla R)">Cortar e girar (R)</button>
-              <button type="button" id="btn-leave-out" class="btn btn-quiet" aria-pressed="false" title="Deixa esta foto fora da gravação (tecla X). Ela continua aqui e você pode voltar atrás.">Não gravar (X)</button>
+              <button type="button" id="btn-leave-out" class="btn btn-quiet" aria-pressed="false" title="Tira esta foto da gravação e passa à próxima (tecla X); numa foto que está fora, devolve. Ctrl+Z desfaz.">Não gravar (X)</button>
               <button type="button" id="btn-toggle-compare" class="btn btn-secondary" title="Mostra a foto original e a foto com ajustes (tecla Espaço)">
                 Antes / Depois (Espaço)
               </button>
@@ -827,7 +827,7 @@
                 <button type="button" id="stacks-zoom-fit" class="btn btn-secondary">Ajustar</button>
               </div>
             </div>
-            <p class="helper-text">Setas trocam a foto do lado ativo · Tab troca de lado · + e − mudam a ampliação · X deixa a foto fora da gravação · Esc fecha. Ao arrastar uma foto, a outra acompanha.</p>
+            <p class="helper-text">Setas trocam a foto do lado ativo · Tab troca de lado · + e − mudam a ampliação · X tira a foto do lado ativo e passa à próxima; numa foto que está fora, devolve · Esc fecha. Ao arrastar uma foto, a outra acompanha.</p>
             <div class="stacks-sides">
             <div id="stacks-cmp-left" class="stacks-side" role="group" aria-label="Foto da esquerda">
               <div class="stacks-side-head">
@@ -1185,7 +1185,7 @@
           <span class="film-mark film-mark-single"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-pencil"/></svg></span> ajuste só dela
           <span class="film-mark film-mark-out"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-close"/></svg></span> fora da gravação
         </span>
-        <span class="filmstrip-help" title="No Mac, use ⌘Z para desfazer. Shift ou Ctrl com clique marca várias fotos na tira.">Setas ← → trocam de foto · Espaço: antes e depois · R: cortar e girar · X: não gravar · G: grade · Ctrl+Z: desfazer</span>
+        <span class="filmstrip-help" title="No Mac, use ⌘Z para desfazer. Shift ou Ctrl com clique marca várias fotos na tira.">Setas ← → trocam de foto · Espaço: antes e depois · R: cortar e girar · X: não gravar e seguir · G: grade · Ctrl+Z: desfazer</span>
       </div>
       <div id="filmstrip" class="filmstrip" role="listbox" tabindex="0" aria-label="Fotos. Use as setas para trocar de foto." aria-orientation="horizontal">
         <div id="filmstrip-track" class="filmstrip-track"></div>

@@ -273,49 +273,240 @@
     button.disabled = !photo || !photo.readable;
   }
 
-  async function sendLeftOut(photo, out) {
-    if (!photo || !photo.readable || !state.sessionId) return;
-    const sid = state.sessionId;
-    try {
-      let same = false;
-      let readAgain = false;
-      await autosaveAfter(async function () {
-        const now = photosMap()[photo.id] || photo;
-        const res = await requestServer(
-          "/api/sessions/" + encodeURIComponent(sid)
-          + "/photos/" + encodeURIComponent(photo.id) + "/left-out",
-          "POST",
-          { fora: out, recipe_revision_id: now.recipe_revision_id },
-          { queued: true }
-        );
-        leftOutAdopt(sid, res);
-        same = res.mudou === false;
-        if (same) readAgain = await leftOutReadAgain(sid, [photo.id], out);
-      });
-      if (readAgain) showBanner("Nada mudou: esta foto já estava assim no programa.");
-      if (same) return;
-      showBanner(out
-        ? "Esta foto ficou fora da gravação. Use X de novo para voltar a gravar."
-        : "Esta foto voltou para a gravação.");
-    } catch (err) {
-      showBanner(err.message);
+  /* TRIAGEM-BEGIN: she picks with the keyboard. X and the arrows walk through the same
+     function, in the order of the screen; no X is dropped without a word. */
+  function screenOrder() {
+    const ids = [];
+    state.data.groups.forEach(function (g) { ids.push.apply(ids, g.member_ids); });
+    const grouped = new Set(ids);
+    state.data.photos.forEach(function (p) { if (!grouped.has(p.id)) ids.push(p.id); });
+    return ids;
+  }
+
+  /* What is in the line of the saves and has not left the page yet, in the order of her keys:
+     the page, closing, sends it. `lineLast` tells Ctrl+Z whether the decision before it, still
+     on its way when she pressed, was kept. */
+  const line = [];
+  let lineLast = null;
+  const leftOutPending = new Map();  /* one photo on its way out of the list, or back to it */
+
+  function lineAdd(job) {
+    line.push(job);
+    return job;
+  }
+
+  /* True when it is still here to be sent by who asks. */
+  function lineTake(job) {
+    const at = line.indexOf(job);
+    if (at >= 0) line.splice(at, 1);
+    return at >= 0;
+  }
+
+  /* A large list does not fit in a request that outlives the page. */
+  function lineKept(body) {
+    return { queued: true, keepalive: JSON.stringify(body).length < 30000 };
+  }
+
+  function lineLeave() {
+    const jobs = [];
+    line.splice(0).forEach(function (job) {
+      if (job.undo) jobs.pop();  /* a Ctrl+Z not sent takes back the decision not sent */
+      else jobs.push(job);
+    });
+    jobs.forEach(function (job) {
+      fetch(job.path, {
+        method: "POST",
+        keepalive: lineKept(job.body).keepalive,
+        headers: { "X-Fotolote-Token": authKey, "Content-Type": "application/json" },
+        body: JSON.stringify(job.body),
+      }).catch(function () { /* the page is closing: there is nobody left to tell */ });
+    });
+  }
+
+  window.addEventListener("pagehide", lineLeave);
+
+  const HIDDEN_X = "O filtro esconde esta foto, então o X não fez nada. Escolha uma da lista.";
+
+  /* Whether the filters of the grid show this photo. */
+  function ovShows(photo) {
+    if (ov.group && photo.group_id !== ov.group) return false;
+    if (ov.filter === "fora") {
+      const way = leftOutPending.get(photo.id);
+      return way ? way.out : Boolean(photo.left_out);
+    }
+    return ov.filter !== "falhas" || needsAttention(photo);
+  }
+
+  /* The next photo she can open from `fromId`, or null at the end of the ensaio. */
+  function photoBeside(fromId, delta) {
+    if (state.currentStep !== 2) {
+      const seq = stepPhotoSequence();
+      const at = seq.indexOf(fromId);
+      return seq[at < 0 ? 0 : at + delta] || null;
+    }
+    const order = screenOrder();
+    const map = photosMap();
+    const grid = ovGridActive();
+    for (let i = order.indexOf(fromId) + delta; i >= 0 && i < order.length; i += delta) {
+      const photo = map[order[i]];
+      if (photo && photo.readable && (!grid || ovShows(photo))) return photo.id;
+    }
+    return null;
+  }
+
+  /* Selects the photo and brings it into sight, in the grid or on the bench. */
+  function showPhoto(id) {
+    selCollapse(id);
+    if (!ovGridActive()) {
+      selectPhoto(id);
+      return;
+    }
+    const map = photosMap();
+    const at = screenOrder().filter(function (other) {
+      return map[other] && ovShows(map[other]);
+    }).indexOf(id);
+    if (at >= 0) ovReveal(at);
+    ovSetActive(id);
+  }
+
+  /* `send`, when given, goes after the place to go is known and before the screen leaves.
+     `leaving`: the photo goes out of the filtered list, so another one has to take its place. */
+  function walkFrom(fromId, delta, send, leaving) {
+    const target = photoBeside(fromId, delta)
+      || (leaving ? photoBeside(fromId, -delta) : fromId);
+    if (send) send();
+    if (navLocked()) return;
+    if (target) {
+      showPhoto(target);
+      return;
+    }
+    sel.ids = new Set();
+    sel.anchor = null;
+    ovRepaintSelection();
+  }
+
+  /* The last warning of photos not changed: while it is on the screen, no good news of
+     another photo covers it. */
+  let leftOutFailed = null;
+
+  function leftOutWarned() {
+    return Boolean(leftOutFailed)
+      && byId("status-banner").textContent === leftOutFailed.text;
+  }
+
+  function leftOutSaid(photo, text) {
+    if (leftOutWarned() && leftOutFailed.ids.indexOf(photo.id) < 0) return;
+    showBanner(text);
+  }
+
+  function leftOutRefused(photo, out, why, back) {
+    if (!leftOutWarned() || leftOutFailed.out !== out) {
+      if (back) back();  /* to the first one; the others are named */
+      leftOutFailed = { out: out, ids: [], names: [], text: "" };
+    }
+    leftOutFailed.ids.push(photo.id);
+    leftOutFailed.names.push(photo.filename);
+    const names = leftOutFailed.names;
+    const said = names.slice(0, 3).join(", ")
+      + (names.length > 3 ? " e mais " + formatCount(names.length - 3) : "");
+    leftOutFailed.text = (out ? "Continua indo para a gravação: " : "Continua fora da gravação: ")
+      + said + ". " + why;
+    showBanner(leftOutFailed.text);
+  }
+
+  function leftOutReturn(id) {
+    if (state.currentStep !== 2 || crop.open || applyUi.busy || sel.ids.size > 1) return;
+    const photo = photosMap()[id];
+    if (!photo || (ovGridActive() && !ovShows(photo))) return;
+    const unsaved = auto.failed.get(id);  /* read first: opening the photo tries it again */
+    showPhoto(id);
+    /* Back on a photo whose adjustment was not kept: the screen shows what she had done. */
+    if (unsaved && !ovGridActive()) {
+      populateSliders(autosaveMerge(photo.controls || {}, unsaved));
+      scheduleDraftPreview();
+      draftRelease();
     }
   }
 
-  async function toggleLeaveOutCurrent() {
-    if (stacksMode()) return;
-    /* The photo and the sense are the ones on the screen when she pressed: she may walk on. */
-    const photo = visibleStepPhoto();
-    if (!photo || !photo.readable) return;
+  /* Takes its turn among the saves at once, in the order of her keys. */
+  async function sendLeftOut(photo, out, back) {
+    if (!photo || !photo.readable || !state.sessionId) return;
     const sid = state.sessionId;
-    const out = !photo.left_out;
-    autosaveFlush();
-    await autosaveIdle();
-    if (sid !== state.sessionId) return;
-    const blocked = alertsHoldMessage() || autosaveHoldMessage(photo.id);
-    if (blocked) { showBanner(blocked); return; }  /* an unsaved adjustment must not be lost */
-    await sendLeftOut(photo, out);
+    const here = function () { return sid === state.sessionId; };
+    const path = "/api/sessions/" + encodeURIComponent(sid)
+      + "/photos/" + encodeURIComponent(photo.id) + "/left-out";
+    const job = lineAdd({ path: path, body: { fora: out } });
+    const mark = lineLast = { done: false, failed: false };
+    const way = { out: out };
+    leftOutPending.set(photo.id, way);
+    try {
+      let same = false;
+      let blocked = "";
+      let gone = false;
+      await autosaveAfter(async function () {
+        try {
+          /* an adjustment of this photo that was not kept must not be lost */
+          blocked = here() ? alertsHoldMessage() || autosaveHoldMessage(photo.id) : "";
+          gone = !lineTake(job);  /* the closing page sent it */
+          mark.failed = Boolean(blocked);
+          if (blocked || gone) return;
+          const now = (here() && photosMap()[photo.id]) || photo;
+          const body = { fora: out, recipe_revision_id: now.recipe_revision_id };
+          const res = await requestServer(path, "POST", body, lineKept(body));
+          leftOutAdopt(sid, res);
+          same = res.mudou === false;
+          if (same) await leftOutReadAgain(sid, [photo.id], out);
+        } catch (err) {
+          mark.failed = !err.saved;
+          throw err;
+        } finally {
+          mark.done = true;
+          if (leftOutPending.get(photo.id) === way) leftOutPending.delete(photo.id);
+        }
+      });
+      if (gone) return;
+      if (blocked) {
+        leftOutRefused(photo, out, blocked, back);
+        return;
+      }
+      leftOutSaid(photo, same
+        ? "Nada mudou: " + photo.filename + " já estava assim no programa."
+        : photo.filename + (out
+          ? " ficou fora da gravação. Ctrl+Z desfaz."
+          : " voltou para a gravação."));
+    } catch (err) {
+      if (err.saved) {
+        leftOutSaid(photo, err.message);
+        return;
+      }
+      leftOutRefused(photo, out, err.message, here() ? back : null);
+    }
   }
+
+  /* One photo: the one on the screen, or the only one marked. Which photo and which sense
+     are what she sees at the key; the photo that goes out gives way to the next one. */
+  async function toggleLeaveOutCurrent(pickedId) {
+    if (stacksMode()) return;
+    const photo = pickedId ? photosMap()[pickedId] : visibleStepPhoto();
+    if (!photo) return;
+    if (ovGridActive() && !ovShows(photo)) {
+      showBanner(HIDDEN_X);
+      return;
+    }
+    if (!photo.readable) {
+      showBanner("Esta foto não foi lida, então não entra na gravação.");
+      return;
+    }
+    const out = !photo.left_out;
+    const send = function () {
+      autosaveFlush();
+      sendLeftOut(photo, out, function () { leftOutReturn(photo.id); });
+    };
+    /* Put back under "Fora da gravação", it leaves the list: she moves on there too. */
+    const leaving = !out && ovGridActive() && ov.filter === "fora";
+    if (out || leaving) walkFrom(photo.id, 1, send, leaving); else send();
+  }
+  /* TRIAGEM-END */
 
   /* "Voltar a seguir o grupo": the photo gets the next "Aplicar a este grupo" again. */
   async function followGroupAgain() {
@@ -485,14 +676,10 @@
   }
 
   function navigateRelative(delta) {
-    const seq = stepPhotoSequence();
-    if (!seq.length || navLocked()) {
+    if (!stepPhotoSequence().length || navLocked()) {
       return;
     }
-    const idx = seq.indexOf(state.selectedPhotoId);
-    const nextIdx = idx < 0 ? 0 : Math.min(Math.max(idx + delta, 0), seq.length - 1);
-    selCollapse(seq[nextIdx]);
-    selectPhoto(seq[nextIdx]);
+    walkFrom(state.selectedPhotoId, delta);
   }
 
   function navigateToEdge(last) {

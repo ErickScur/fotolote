@@ -225,6 +225,7 @@
       navigateToEdge(ev.key === "End");
     } else if (ev.key.toLowerCase() === "x" && state.currentStep === 2) {
       ev.preventDefault();
+      if (ev.repeat) return;  /* a key held down counts once */
       if (sel.ids.size > 1) ovLeaveSelected(); else toggleLeaveOutCurrent();
     }
   });
