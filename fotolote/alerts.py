@@ -275,7 +275,17 @@ FACE_FIX_MAX_EV = 1.5  # largest Exposure raise the one-click fix may propose
 WHITE_FIX_STEP = 0.25
 WHITE_FIX_EV_STEP = 0.1
 WHITE_FIX_MAX_EV = 1.0  # largest Exposure cut the one-click fix may propose
-LIGHT_KEYS = ("exposure_ev", "shadows", "highlights", "whites", "blacks", "temperature", "bw", "wb")
+LIGHT_KEYS = (
+    "exposure_ev",
+    "shadows",
+    "highlights",
+    "whites",
+    "blacks",
+    "temperature",
+    "bw",
+    "wb",
+    *tone.OPTIONAL,
+)
 UNKNOWN_ALERT_TEXT = "Aviso desconhecido."
 DISMISS_HINT = 'clique em "Está bom assim"'
 RETRY_READ_LABEL = "Tentar ler de novo"  # the button the read-failure card offers
@@ -344,6 +354,9 @@ CHANGE_LABELS = (
     ("whites", "Brancos"),
     ("blacks", "Pretos"),
     ("temperature", "Temperatura"),
+    ("contrast", "Contraste"),
+    ("tint", "Matiz"),
+    ("vibrance", "Vibração"),
 )
 
 
@@ -575,7 +588,7 @@ def suggest_fix(
         if reference_controls is None:
             return None
         reference = tone.normalize_controls(reference_controls)
-        candidate = {**base, **{key: reference[key] for key in LIGHT_KEYS}}
+        candidate = {**base, **{key: reference.get(key, 0.0) for key in LIGHT_KEYS}}
         if candidate == base or state.try_(candidate) is None:
             return None
         checked = state.confirm(candidate, lambda after, before: True)

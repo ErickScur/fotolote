@@ -308,7 +308,7 @@ def rule(**changes):
 
 
 BAD_CONFIGS = [
-    {"b": {"modelo": {**recipe(0.5), "versao": 3}, "intensidade": 1.0}},
+    {"b": {"modelo": {**recipe(0.5), "versao": 4}, "intensidade": 1.0}},
     {"b": {"modelo": recipe(9.0), "intensidade": 1.0}},
     {"b": {"modelo": recipe(0.5), "intensidade": 1.5}},
     {"c": [rule(modelo={**recipe(0.5), "modelo": {"nome": "x", "controles": {"vinheta": {}}}})]},

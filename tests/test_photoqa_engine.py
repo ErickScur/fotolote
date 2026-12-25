@@ -210,7 +210,7 @@ def test_recipe_validation_and_resolution():
     for bad in (
         recipe(exposure_ev={"op": "definir", "valor": 9}),
         recipe(magia={"op": "definir", "valor": 0}),
-        {**recipe(), "versao": 3},
+        {**recipe(), "versao": 4},
         None,
     ):
         with pytest.raises(QAError):

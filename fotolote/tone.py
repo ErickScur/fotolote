@@ -55,6 +55,18 @@ FIT_SHADOWS_STEP = 0.1
 CLIP_LEVEL = 0.98
 MANUAL_EV_LIMIT = 3.0
 TEMP_EV = 0.35
+# F56: Contraste, Matiz e Vibração; manual only, absent when zero
+TINT_EV = 0.25  # positive is magenta
+CONTRAST_K = 0.6  # below 1.0 the curve stays monotonic over the whole range
+OPTIONAL = ("contrast", "tint", "vibrance")
+WHITE_POINT_SIDE = 5  # pixels of the median around the clicked point
+WHITE_POINT_DARK_LUMA = 0.01
+WHITE_POINT_BLOWN = "Este ponto está estourado, sem cor para medir. Clique em outro branco."
+WHITE_POINT_DARK = "Este ponto é escuro demais para medir a cor. Clique em algo mais claro."
+WHITE_POINT_STRONG = (
+    "Este ponto tem cor forte demais para servir de branco. Clique em algo branco ou cinza."
+)
+WHITE_POINT_BAD = "Clique em um ponto dentro da foto."
 REVIEW_UNLIT = "sem área iluminada mensurável"
 REVIEW_EXTREME = "ganho extremo"
 REVIEW_UNCERTAIN = "assunto pequeno, conferir a luz"
@@ -208,6 +220,10 @@ def normalize_controls(controls):
     geo = geometry.normalize(controls.get("geometry"))
     if geo is not None:  # absent when neutral: old recipes keep their exact shape
         result["geometry"] = geo
+    for key in OPTIONAL:  # F56: absent when zero, the same rule
+        value = r4(clamp(_finite_number(controls.get(key, 0.0)), -1.0, 1.0))
+        if value != 0.0:
+            result[key] = value
     block = normalize_detail(controls.get("detail"))
     if block is not None:  # absent when all automatic: the same rule
         result["detail"] = block
@@ -485,7 +501,7 @@ def scale(x, factor):
 
 
 def _toned(linear, controls):
-    """White balance, temperature, Exposure and curve: everything before the spatial filters."""
+    """White balance, temperature, tint, Exposure, curve and contrast: before the filters."""
     x = np.asarray(linear, dtype=np.float32) * np.asarray(controls["wb"]["gains"], np.float32)
     temperature = float(controls.get("temperature", 0.0))
     if temperature != 0.0:
@@ -494,6 +510,11 @@ def _toned(linear, controls):
             dtype=np.float32,
         )
         x = x * temp_gains
+    tint = float(controls.get("tint", 0.0))
+    if tint != 0.0:  # F56: green down and red and blue up, the light of grey kept
+        side = 2 ** (TINT_EV * tint)
+        gains = np.array([side, 2 ** (-TINT_EV * tint), side], dtype=np.float32)
+        x = x * (gains / np.float32(gains @ LUMA))
     x = x * np.float32(2 ** controls["exposure_ev"])
     y = x @ LUMA
     whites = float(controls.get("whites", 0.0))
@@ -505,6 +526,12 @@ def _toned(linear, controls):
         whites=whites,
         blacks=blacks,
     )
+    contrast = float(controls.get("contrast", 0.0))
+    if contrast != 0.0:  # F56: an S on the perceived level; ends and middle stay
+        p = np.clip(ratio, 0, 1) ** np.float32(1 / 2.2)
+        p = p + np.float32(CONTRAST_K * contrast) * p * (1 - p) * (2 * p - 1)
+        # above 1 the curve is left as it is: cutting there would jump at the first touch
+        ratio = np.where(ratio < 1, np.clip(p, 0, 1) ** np.float32(2.2), ratio)
     return scale(x, (ratio / np.maximum(y, 1e-6)).astype(np.float32))
 
 
@@ -528,10 +555,35 @@ def apply(linear, controls):
         y = x @ LUMA
         delta = controls["sharpen"] * np.clip(y - blur(y, 1.0), -0.05, 0.05)
         x = scale(x, ((y + delta) / np.maximum(y, 1e-6)).astype(np.float32))
+    vibrance = float(controls.get("vibrance", 0.0))
+    if vibrance != 0.0 and not controls.get("bw", False):  # F56: less where already saturated
+        high = x.max(axis=-1)
+        saturation = np.clip((high - x.min(axis=-1)) / np.maximum(high, 1e-6), 0, 1)
+        y = (x @ LUMA)[..., None]
+        x = y + (x - y) * (1 + np.float32(vibrance) * (1 - saturation))[..., None]
     if controls.get("bw", False):
         mono = x @ LUMA
         x = np.stack([mono, mono, mono], axis=-1)
     return np.clip(x, 0, 1).astype(np.float32)
+
+
+def white_point(rgb, wb_gains):
+    """Temperature and Tint that turn this captured colour grey, by the model of `_toned`."""
+    rgb = np.asarray(rgb, dtype=np.float64)
+    if rgb.max() >= CLIP_LEVEL:
+        raise ValueError(WHITE_POINT_BLOWN)
+    if rgb @ LUMA < WHITE_POINT_DARK_LUMA:
+        raise ValueError(WHITE_POINT_DARK)
+    if rgb.min() <= 0:  # a channel with nothing: no gain can bring it up to the others
+        raise ValueError(WHITE_POINT_STRONG)
+    red, green, blue = (float(v) for v in rgb * np.asarray(wb_gains, dtype=np.float64))
+    wanted = (
+        math.log2(blue / red) / (2 * TEMP_EV),
+        math.log2(green / math.sqrt(red * blue)) / (2 * TINT_EV),
+    )
+    temperature, tint = (r4(clamp(v, -1.0, 1.0)) for v in wanted)
+    limited = any(abs(v) > 1.0 + 1e-4 for v in wanted)
+    return {"temperature": temperature, "tint": tint, "limitado": limited}
 
 
 def recipe(item, group, doc, engine, proposal):

@@ -8,7 +8,10 @@ from test_web import assert_plain_error, call, l05, l05_state, make_server  # no
 
 from fotolote import session, tone
 
-LIMIT_KEYS = "Somar só vale para Exposição, Realces, Sombras, Brancos, Pretos e Temperatura."
+LIMIT_KEYS = (
+    "Somar só vale para Exposição, Realces, Sombras, Brancos, Pretos, Temperatura, "
+    "Contraste, Matiz e Vibração."
+)
 EMPTY = "Escolha o que somar antes de continuar."
 ZERO = "Nada para somar: a mudança está em zero."
 RANGE = "A mudança pedida passa da faixa do controle."

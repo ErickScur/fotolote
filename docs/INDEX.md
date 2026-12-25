@@ -78,9 +78,9 @@ Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13
 | [F51](features/F51.md) | Escolher fotos só com o teclado | F11, F46, F49 | Em validação |
 | [F52](features/F52.md) | Ajustar com menos gestos | F36, F46 | Em validação |
 | [F53](features/F53.md) | Medir onde o automático erra | F39, F40, F43 | Em execução |
-| [F54](features/F54.md) | Igualar a sequência foto a foto | F31 | Aprovada |
+| [F54](features/F54.md) | Igualar a sequência foto a foto | F31 | Em execução |
 | [F55](features/F55.md) | Acertar poucas fotos e o resto acompanhar | F09, F53 | Proposta |
-| [F56](features/F56.md) | Contraste, matiz e vibração | F10 | Aprovada |
+| [F56](features/F56.md) | Contraste, matiz e vibração | F10 | Em execução |
 | [F57](features/F57.md) | Estouro, pretos e sombras no automático | F22, F53 | Proposta |
 | [F58](features/F58.md) | Luz certa pelo rosto | F22, F53 | Proposta |
 | [F59](features/F59.md) | Conferir rostos sem dar zoom | F49, F58 | Proposta |
@@ -100,6 +100,6 @@ Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13
 | [F73](features/F73.md) | Outras câmeras | F48, F72 | Proposta |
 | [F74](features/F74.md) | Outras plataformas e fluxos | F13, F72 | Proposta |
 | [F75](features/F75.md) | Tela em partes para trabalho em paralelo | — | Em validação |
-| [F76](features/F76.md) | Modelos dela | F10, F09 | Aprovada |
+| [F76](features/F76.md) | Modelos dela | F10, F09 | Em execução |
 
 **Marcos anteriores (histórico; a ordem atual está no [roadmap](roadmap.md))** — F02 decide o motor base. **MVP rápido no Windows 11**: `F05 → F06 → F08` (UI simples em 4 passos, exportação Pen Drive/Banlek e ícone por duplo clique, sem esperar F07). **Onda 2**: `F10`, `F13`, `F12` e `F20`. **Sob demanda**: `F07`, `F11`, `F14`, `F16`. **Congeladas (`Hipótese`)**: `F15`, `F17`, `F18`, `F19`. A aprovação de cada marco depende da [avaliação](qa/protocolo.md). [L03](agentic/lotes/L03.md) entregou F05 e F06, ambas em validação. [L04](agentic/lotes/L04.md) entregou em 20/12/2026 F08, F10, F13, F12, F20, F07, F21 e F11, todas em validação, sem ficha pulada. O aceite humano é feito ao final com fotos reais e pode reabrir qualquer ficha. [L05](agentic/lotes/L05.md) respondeu em 20/12/2026 a dois testes reais com F22 a F26, todas em validação, e preparou a F27.

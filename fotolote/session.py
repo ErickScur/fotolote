@@ -26,6 +26,7 @@ from . import (
     alerts,
     applog,
     autoadjust,
+    even,
     features,
     geometry,
     groups,
@@ -343,10 +344,13 @@ AUTOSAVE_AUTHOR = "individual-auto"
 AUTOSAVE_WINDOW = 10.0  # seconds between saves of one photo that still merge into one undo step
 AUTOSAVE_KEY_MAX = 40
 SELECTION_AUTHOR = "selecao"
+PLANNED_MODES = ("somar", "igualar")  # selection modes that only apply a previewed plan
+EVEN_COUNTS = ("sequencias", "sem_sequencia", "luz_diferente", "fora")  # F54
 # F52: the controls "somar" may move, each with the end of its range on both sides
 SUM_LIMITS = {
     "exposure_ev": tone.MANUAL_EV_LIMIT,
     **dict.fromkeys(("highlights", "shadows", "whites", "blacks", "temperature"), 1.0),
+    **dict.fromkeys(tone.OPTIONAL, 1.0),  # F56
 }
 FIX_AUTHOR = "correcao-aviso"
 THUMB_MEMORY = 6  # linear thumbnails kept in memory for the photo being worked on
@@ -447,6 +451,7 @@ WORK_PLAIN = {"preparando": "Preparando…", "gravando": "Gravando as mudanças�
 WORK_KINDS = {  # what the screen calls it, and why another long work is refused
     "refazer": ("Refazendo a edição automática", "O programa está refazendo a edição automática"),
     "adaptar": ("Ajustando as fotos selecionadas", "O programa está adaptando fotos"),
+    "igualar": ("Igualando as fotos selecionadas", "O programa está igualando fotos"),
     "todas": ("Aplicando a todas as fotos", "O programa está aplicando ajustes às fotos"),
 }
 
@@ -3669,9 +3674,9 @@ class ReviewSession:
 
                 def as_saved(candidate):  # the controls a save of this candidate would store
                     delta = {
-                        key: candidate[key]
+                        key: candidate.get(key, 0.0)
                         for key in alerts.LIGHT_KEYS
-                        if candidate[key] != existing[key]
+                        if candidate.get(key, 0.0) != existing.get(key, 0.0)
                     }
                     return _merge_controls_for_photo(existing, delta, row["iso"])
 
@@ -3948,7 +3953,8 @@ class ReviewSession:
             raise ReviewRefused("Escolha o que somar antes de continuar.")
         if set(controls) - set(SUM_LIMITS):
             raise ReviewRefused(
-                "Somar só vale para Exposição, Realces, Sombras, Brancos, Pretos e Temperatura."
+                "Somar só vale para Exposição, Realces, Sombras, Brancos, Pretos, Temperatura, "
+                "Contraste, Matiz e Vibração."
             )
         for key, value in controls.items():
             if type(value) not in (int, float) or (
@@ -3967,19 +3973,26 @@ class ReviewSession:
     ):
         """Under the lock: check the request and copy the rows the calculation will read.
 
-        `sums` also accepts the "somar" mode, which only the selection routes offer (F52).
+        `sums` also accepts "somar" (F52) and "igualar" (F54), which only the selection routes
+        offer.
         """
         if not isinstance(source_ids, list) or not source_ids:
             raise ReviewRefused("Selecione ao menos uma foto.")
         adding = sums and mode == "somar"
-        if not adding and mode not in APPLY_MODES:
+        evening = sums and mode == "igualar"
+        referenced = not (adding or evening)
+        if referenced and mode not in APPLY_MODES:
             raise ReviewRefused("Modo de aplicação inválido.")
         if adding:  # no reference; "Só esta foto" is included and keeps its mark (I7)
             controls = self._selection_sum(controls)
             reference_source_id, include_exceptions = None, True
+        if evening:  # nothing to choose: "Só esta foto" counts in the median and stays
+            if controls is not None or reference_source_id is not None:
+                raise ReviewRefused(BAD_REQUEST_TEXT)
+            controls, include_exceptions = {}, False
         if not isinstance(include_exceptions, bool):
             raise ReviewRefused(BAD_REQUEST_TEXT)
-        if controls is not None and not adding:
+        if controls is not None and referenced:
             try:
                 if type(controls) is not dict:
                     raise ValueError
@@ -3998,13 +4011,22 @@ class ReviewSession:
         }
         ids = self._checked_ids(source_ids, by_id, "Selecione ao menos uma foto.")
         ref_row = by_id.get(reference_source_id) if isinstance(reference_source_id, str) else None
-        if not adding and (ref_row is None or not ref_row["readable"]):
+        if referenced and (ref_row is None or not ref_row["readable"]):
             raise ReviewRefused(BAD_REFERENCE_TEXT)
         if controls is None:  # the reference as it is saved: its light, never its geometry
             saved = tone.normalize_controls(self._existing_controls(ref_row))
-            controls = {key: saved[key] for key in alerts.LIGHT_KEYS if key != "wb"}
+            controls = {key: saved.get(key, 0.0) for key in alerts.LIGHT_KEYS if key != "wb"}
         self._require_origin()
         rows = [by_id[i] for i in ids if by_id[i]["readable"]]
+        unreadable = len(ids) - len(rows)
+        even_prep, state = {}, []
+        if evening:
+            even_prep = self._even_prepare([by_id[i] for i in ids])
+            rows = [r for r in rows if r["id"] not in even_prep["left_out"]]
+            # any change in a marked photo moves the median: the previewed plan is then old
+            state = [
+                [by_id[i]["current_revision_id"], by_id[i]["is_exception"]] for i in sorted(ids)
+            ] + [sorted(even_prep["left_out"])]
         return {
             "sess": sess,
             "mode": mode,
@@ -4013,7 +4035,8 @@ class ReviewSession:
             "rows": rows,
             "include": include_exceptions,
             "selected": len(ids),
-            "ignored": len(ids) - len(rows),
+            "ignored": unreadable,
+            **even_prep,
             "kept": [] if include_exceptions else [r["id"] for r in rows if r["is_exception"]],
             # what makes a previewed plan reusable: the same request on the same reference
             "signature": json.dumps(
@@ -4024,6 +4047,7 @@ class ReviewSession:
                     ref_row and ref_row["id"],
                     ref_row and ref_row["current_revision_id"],
                     include_exceptions,
+                    state,
                 ],
                 sort_keys=True,
             ),
@@ -4032,8 +4056,10 @@ class ReviewSession:
     def _selection_compute(self, prep, work=None):
         """Outside the lock: read the photos and work out every target. Writes nothing."""
         rows, controls, include = prep["rows"], prep["controls"], prep["include"]
-        unread = 0
-        if prep["mode"] == "adaptar":
+        unread, extra = 0, {}
+        if prep["mode"] == "igualar":
+            targets, unread, extra = self._even_targets(prep, work)
+        elif prep["mode"] == "adaptar":
             try:
                 targets = self._adapt_targets(
                     prep["sess"],
@@ -4055,12 +4081,14 @@ class ReviewSession:
                 before = tone.normalize_controls(existing)
                 wanted, clipped = controls, False
                 if prep["mode"] == "somar":
-                    raw = {k: tone.r4(before[k] + v) for k, v in controls.items()}
+                    raw = {k: tone.r4(before.get(k, 0.0) + v) for k, v in controls.items()}
                     wanted = {
                         k: tone.clamp(v, -SUM_LIMITS[k], SUM_LIMITS[k]) for k, v in raw.items()
                     }
                     clipped = wanted != raw
-                if prep["mode"] == "somar" and all(before[k] == v for k, v in wanted.items()):
+                if prep["mode"] == "somar" and all(
+                    before.get(k, 0.0) == v for k, v in wanted.items()
+                ):
                     merged = before  # already at the end of the range: nothing to write
                 else:
                     merged = _merge_controls_for_photo(existing, wanted, row["iso"])
@@ -4082,7 +4110,130 @@ class ReviewSession:
             "signature": prep["signature"],
             "targets": targets,
             "ignored": prep["ignored"] + unread,
+            **extra,
         }
+
+    # IGUALAR-BEGIN: F54
+    def _even_prepare(self, marked):
+        """Under the lock: what "igualar" reads besides the rows."""
+        left = {
+            r[0]
+            for r in self._conn.execute(
+                "SELECT source_id FROM approvals WHERE session_id = ? AND status = ?",
+                (self.session_id, LEFT_OUT),
+            )
+        }
+        return {"marked": marked, "left_out": left}
+
+    def _even_targets(self, prep, work=None):
+        """Outside the lock: (targets, photos not read now, counts) of "igualar"."""
+        source_dir = prep["sess"]["source_dir"]
+        eligible = {r["id"] for r in prep["rows"]}
+        runs = even.sequences(
+            [
+                {
+                    "row": r,
+                    "camera": r["camera"],
+                    "capture_epoch": _capture_epoch(r["capture"]),
+                    "rel_path": r["rel_path"],
+                }
+                for r in prep["marked"]
+            ]
+        )
+        runs = [[m["row"] for m in run if m["row"]["id"] in eligible] for run in runs]
+        work = _Work() if work is None else work
+        long = [r for run in runs if len(run) >= even.MIN_SEQUENCE for r in run]
+        work.begin("editando", len(long) + sum(not r["is_exception"] for r in long))
+
+        def picture(row):
+            """(thumbnail as framed, controls without the manual filters), or None."""
+            existing = self._existing_controls(row)
+            try:
+                thumb = self._thumb_for(source_dir, row)
+                thumb = geometry.apply(thumb, existing.get("geometry"))
+            except Exception:  # noqa: BLE001 - an unreadable photo is skipped, never fatal
+                return None
+            return thumb, tone.without_detail(tone.normalize_controls(existing))
+
+        def read(row):
+            got = picture(row)
+            return None if got is None else even.measure(*got)
+
+        def target(item):
+            row, medida, wanted = item
+            existing = self._existing_controls(row)
+            before = tone.normalize_controls(existing)
+            merged, limit = before, False
+            if wanted is not None and wanted["segment"] is not None:
+                got = picture(row)
+                if got is None:
+                    return None
+                ev, temperature, limit = even.solve(*got, medida, wanted)
+                incoming = {"exposure_ev": ev, "temperature": temperature}
+                if any(before[k] != v for k, v in incoming.items()):
+                    merged = _merge_controls_for_photo(existing, incoming, row["iso"])
+            return {
+                "row": row,
+                "merged": merged,
+                "changed": merged != before,
+                "medida": None,
+                "no_limite": limit,
+                "alerts": None,
+            }
+
+        jobs, unread, found, short, odd = [], 0, 0, 0, 0
+        for run in runs:
+            if len(run) < even.MIN_SEQUENCE:
+                wanted = [None] * len(run)
+                short += len(run)
+                jobs += [(r, None, None) for r in run if not r["is_exception"]]
+                continue
+            read_run = [
+                (r, m) for r, m in zip(run, _parallel(work.each(read), run), strict=True) if m
+            ]
+            unread += len(run) - len(read_run)
+            wanted = even.targets([m for _, m in read_run])
+            segments = set()
+            for (row, medida), goal in zip(read_run, wanted, strict=True):
+                if goal is None:
+                    odd += 1
+                elif goal["segment"] is None:
+                    short += 1
+                else:
+                    segments.add(goal["segment"])
+                if not row["is_exception"]:
+                    jobs.append((row, medida, goal))
+            found += len(segments)
+        solved = work.each(target)  # Stop holds here too
+        done = _parallel(lambda job: target(job) if job[1] is None else solved(job), jobs)
+        unread += sum(1 for t in done if t is None)
+        counts = {
+            "sequencias": found,
+            "sem_sequencia": short,
+            "luz_diferente": odd,
+            "fora": len(prep["left_out"] & {r["id"] for r in prep["marked"]}),
+        }
+        return [t for t in done if t is not None], unread, counts
+
+    @staticmethod
+    def _even_text(plan):
+        text = ""
+        if plan["sem_sequencia"] == 1:
+            text += " 1 foto não faz parte de uma sequência de 3."
+        elif plan["sem_sequencia"]:
+            text += f" {_count_pt(plan['sem_sequencia'])} fotos não fazem parte de sequências de 3."
+        if plan["luz_diferente"] == 1:
+            text += " 1 foto com luz ou enquadramento diferente ficou de fora."
+        elif plan["luz_diferente"]:
+            odd = _count_pt(plan["luz_diferente"])
+            text += f" {odd} fotos com luz ou enquadramento diferente ficaram de fora."
+        if plan["fora"] == 1:
+            text += " 1 foto fora da entrega não entra."
+        elif plan["fora"]:
+            text += f" {_count_pt(plan['fora'])} fotos fora da entrega não entram."
+        return text
+
+    # IGUALAR-END
 
     def _selection_alerts(self, plan, work=None):
         """Outside the lock: alerts of what a copy will change; unreadable photos leave the plan."""
@@ -4155,7 +4306,7 @@ class ReviewSession:
             plan["ignored"],
         )
         clipped = 0
-        if plan["mode"] == "somar":
+        if plan["mode"] in PLANNED_MODES:
             clipped = sum(1 for t in plan["targets"] if t["no_limite"])
         if applied:
             if count == 0:
@@ -4186,6 +4337,8 @@ class ReviewSession:
                 + ("voltaram" if applied else "voltam")
                 + " a ficar sem aprovação."
             )
+        if plan["mode"] == "igualar":
+            text += ReviewSession._even_text(plan)
         if ignored == 1:
             text += " 1 foto não pôde ser lida e ficou de fora."
         elif ignored:
@@ -4214,8 +4367,10 @@ class ReviewSession:
                 measures.pop() if len(measures) == 1 else ("mista" if measures else "centro")
             )
             body["no_limite"] = limit
-        elif plan["mode"] == "somar":
+        elif plan["mode"] in PLANNED_MODES:
             body["no_limite"] = sum(1 for t in plan["targets"] if t["no_limite"])
+        if plan["mode"] == "igualar":
+            body.update({k: plan[k] for k in EVEN_COUNTS})
         body["texto"] = self._selection_text(plan, limit, applied)
         return body
 
@@ -4233,7 +4388,7 @@ class ReviewSession:
         The answer carries `plano`: hand it to `apply_selection_controls` (same request) and
         the photos are not read a second time.
         """
-        with self._tracked("adaptar" if mode == "adaptar" else None) as work:
+        with self._tracked(mode if mode in ("adaptar", "igualar") else None) as work:
             with self._lock:
                 prep = self._selection_prepare(
                     source_ids, controls, mode, reference_source_id, include_exceptions, sums=True
@@ -4269,11 +4424,12 @@ class ReviewSession:
 
         Mode "somar" (F52) adds differences to each photo instead: no reference, "Só esta foto"
         included, and the plan is required, since adding twice is not the same as once.
+        Mode "igualar" (F54) brings each burst to its own median and also requires the plan.
         """
         if plan_token is not None and not isinstance(plan_token, str):
             raise ReviewRefused(BAD_REQUEST_TEXT)
-        adapting = not _all_plan and mode == "adaptar"
-        slot = nullcontext(_work) if _work else self._tracked("adaptar" if adapting else None)
+        long = not _all_plan and mode in ("adaptar", "igualar")
+        slot = nullcontext(_work) if _work else self._tracked(mode if long else None)
         with slot as work:  # taken before the plan is spent
             with self._lock:
                 prep = (
@@ -4288,23 +4444,24 @@ class ReviewSession:
                         sums=True,
                     )
                 )
-                adding = prep["mode"] == "somar"
-                if adding and plan_token is None:
-                    raise ReviewRefused("Confira o alcance antes de somar.")
+                planned = prep["mode"] in PLANNED_MODES
+                verb = prep["mode"]
+                if planned and plan_token is None:
+                    raise ReviewRefused(f"Confira o alcance antes de {verb}.")
                 saved = self.__dict__.get("_plans", {}).get(plan_token)
                 plan = _all_plan or (
                     None if plan_token is None else self._take_plan(plan_token, prep["signature"])
                 )
-                if adding and plan is None:
+                if planned and plan is None:
                     raise ReviewRefused(
-                        "Esse alcance não vale mais. Confira de novo antes de somar."
+                        f"Esse alcance não vale mais. Confira de novo antes de {verb}."
                     )
             try:
                 return self._selection_write(prep, plan, _all_plan, work)
             except opening.OpenCancelled:
                 return dict(STOPPED_ACTION)
             except sqlite3.Error:  # F33: nothing was written: trying again uses the same plan
-                if adding:
+                if planned:
                     with self._lock:
                         self.__dict__["_plans"][plan_token] = saved
                 raise
@@ -4323,6 +4480,11 @@ class ReviewSession:
             plan = self._selection_current(plan)
             changed = [t for t in plan["targets"] if t["changed"]]
             adapting = plan["mode"] == "adaptar"
+            # F76: read before writing, since the reference may be one of the targets
+            ref = prep.get("ref_row")
+            from_program = "model" in plan or (
+                ref is not None and learnstore.from_program(self._conn, ref["id"])
+            )
             if changed:
                 snapshot = self._capture_snapshot()
                 now = _now_iso()
@@ -4339,9 +4501,12 @@ class ReviewSession:
                                     sid, tone.neutral(), "modelo_base"
                                 ),
                             }
-                        rev_id = self._insert_revision(
-                            sid, t["merged"], ADAPT_AUTHOR if adapting else SELECTION_AUTHOR
-                        )
+                        author = ADAPT_AUTHOR if adapting else SELECTION_AUTHOR
+                        if plan["mode"] == "igualar":
+                            author = even.EVEN_AUTHOR
+                        elif from_program:
+                            author = learnstore.MODEL  # never learned as her own choice
+                        rev_id = self._insert_revision(sid, t["merged"], author)
                         self._conn.execute(
                             "UPDATE sources SET current_revision_id = ?, alerts_json = ?, "
                             "detector_status = ? WHERE id = ?",
@@ -5608,11 +5773,98 @@ class ReviewSession:
             }
             return {"modelos": models, "sugestoes": suggestions}
 
-    def save_preset(self, nome, cena, controles):
-        """Save the controls currently on screen as a new user model."""
-        model = presets.from_controls(nome, cena, controles)
+    def save_preset(self, nome, cena, controles, source_id=None):
+        """Save the controls on screen as a new user model. With the photo they are on
+        (`source_id`), only what differs from its automatic edit is kept (F76)."""
         with self._lock:
+            if source_id is None:
+                model = presets.from_controls(nome, cena, controles)
+            else:
+                automatic, iso = self._automatic_controls(source_id)
+                model = presets.from_changes(nome, cena, automatic, controles, iso)
             return self._insert_model(model, self._models())
+
+    def _automatic_controls(self, source_id):
+        """(what the program alone gave the photo, its ISO): the latest automatic or "igualar"
+        revision not undone; after a restore, which keeps none, the automatic measured again."""
+        row = None
+        if isinstance(source_id, str):
+            row = self._conn.execute(
+                "SELECT s.iso, c.revision_number FROM sources s "
+                "JOIN recipe_revisions c ON c.id = s.current_revision_id "
+                "WHERE s.session_id = ? AND s.id = ? AND s.readable = 1",
+                (self.session_id, source_id),
+            ).fetchone()
+        if row is None:
+            raise presets.PresetError("Escolha uma foto válida para salvar o modelo.")
+        found = self._conn.execute(
+            "SELECT r.controls_json FROM recipe_revisions r "
+            "LEFT JOIN learning_applied a ON a.revision_id = r.id "
+            "WHERE r.source_id = ? AND r.author IN (?, ?) AND r.revision_number <= ? "
+            "AND COALESCE(a.kind, '') != ? ORDER BY r.revision_number DESC LIMIT 1",
+            (
+                source_id,
+                AUTOMATIC_AUTHOR,
+                even.EVEN_AUTHOR,
+                row["revision_number"],
+                learnstore.UNDONE,
+            ),
+        ).fetchone()
+        if found is not None:
+            return json.loads(found[0]), row["iso"]
+        base = self._conn.execute(
+            "SELECT base_json FROM learning_bases WHERE source_id = ?", (source_id,)
+        ).fetchone()
+        if base is None:
+            raise presets.PresetError(
+                "O ajuste automático desta foto ainda está sendo calculado. Tente daqui a pouco."
+            )
+        values = json.loads(base[0])
+        denoise, sharpen = tone.noise(row["iso"], values["exposure_ev"])
+        values = {**tone.neutral(), **values, "denoise": denoise, "sharpen": sharpen}
+        return values, row["iso"]
+
+    def update_preset(self, preset_id, nome=None, cena=None, controles=None, source_id=None):
+        """Rename or redo one of her models; photos already adjusted by it stay as they are.
+        `controles` are the ones on screen for the photo `source_id`, as in `save_preset`."""
+        with self._lock:
+            model = self._model(preset_id)
+            if model["de_fabrica"]:
+                raise presets.PresetError("Os modelos de fábrica não podem ser mudados.")
+            if nome is None and cena is None and controles is None:
+                raise presets.PresetError("Nada para mudar neste modelo.")
+            changes = {
+                "nome": model["nome"] if nome is None else nome,
+                "cena": model["cena"] if cena is None else cena,
+                "revisao": model["revisao"] + 1,
+            }
+            if controles is not None:
+                automatic, iso = self._automatic_controls(source_id)
+                made = presets.from_changes(
+                    changes["nome"], changes["cena"], automatic, controles, iso
+                )["controles"]
+                for name, item in model["controles"].items():  # what adapts keeps adapting
+                    if item["op"] == "adaptar" and made.get(name, {}).get("op") != "definir":
+                        made[name] = item
+                changes["controles"] = made
+            new = presets.validate({**model, **changes})
+            taken = {m["nome"].casefold() for m in self._models() if m["id"] != preset_id}
+            if new["nome"].casefold() in taken:
+                raise presets.PresetError("Já existe um modelo com esse nome.")
+            stored = {key: new[key] for key in ("controles", "sugestao")}
+            with self._conn:
+                self._conn.execute(
+                    "UPDATE presets SET name = ?, scene = ?, revision = ?, model_json = ? "
+                    "WHERE id = ?",
+                    (
+                        new["nome"],
+                        new["cena"],
+                        new["revisao"],
+                        json.dumps(stored, sort_keys=True, ensure_ascii=False),
+                        preset_id,
+                    ),
+                )
+            return self._model(preset_id)
 
     def duplicate_preset(self, preset_id, nome):
         with self._lock:

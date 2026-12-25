@@ -11,6 +11,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 
 from . import applog, color, groups, learning, tone
+from .even import EVEN_AUTHOR  # F54: revisions written by the program
 
 # Schema 12. No foreign keys: a restore deletes rows of `sources`, and `_drop_decisions_of`
 # removes these too.
@@ -127,7 +128,8 @@ def forget_undone(conn, session_id, before):
         author = conn.execute(
             "SELECT author FROM recipe_revisions WHERE id = ?", (revision,)
         ).fetchone()
-        if author is None or author[0] != AUTOMATIC:
+        # F76: also what a model or "igualar" wrote: once undone it does not count
+        if author is None or author[0] not in (AUTOMATIC, MODEL, EVEN_AUTHOR):
             continue
         changed = conn.execute(
             "UPDATE learning_applied SET kind = ? WHERE revision_id = ?", (UNDONE, revision)
@@ -217,6 +219,29 @@ def _decision(history, current):
     return origin, same
 
 
+def from_program(conn, source_id):
+    """Whether the photo's current adjustments carry a model or what "igualar" did (F76)."""
+    if conn.execute(
+        "SELECT 1 FROM preset_applications WHERE source_id = ?", (source_id,)
+    ).fetchone():
+        return True
+    found = conn.execute(
+        "SELECT r.author FROM recipe_revisions r "
+        "JOIN sources s ON s.id = r.source_id "
+        "JOIN recipe_revisions c ON c.id = s.current_revision_id "
+        "LEFT JOIN learning_applied a ON a.revision_id = r.id "
+        "WHERE r.source_id = ? AND r.revision_number <= c.revision_number "
+        "AND COALESCE(a.kind, '') != ? ORDER BY r.revision_number DESC",
+        (source_id, UNDONE),
+    )
+    for (author,) in found.fetchall():
+        if author in (MODEL, EVEN_AUTHOR):
+            return True
+        if author == AUTOMATIC:  # a redone automatic edit starts clean
+            break
+    return False
+
+
 def load_records(conn, engine, session_id=None, pause=None):
     """The examples: one Record per photo that says something about what she wants.
 
@@ -286,7 +311,7 @@ def _session_records(conn, engine, session_id):
     records = []
     for source, sid, order, sha, group, camera, capture, current, measures, base in photos:
         revisions = history.get(source, [])
-        if source in excluded or any(author == MODEL for _, author, _ in revisions):
+        if source in excluded or any(a == MODEL and r not in undone for r, a, _ in revisions):
             continue
         found = _decision(revisions, current)
         if found is None:
@@ -309,6 +334,9 @@ def _session_records(conn, engine, session_id):
             )
             if shown is None:
                 continue
+            start = next(i for i, row in enumerate(revisions) if row[0] == shown[0])
+            if any(a == EVEN_AUTHOR and r not in undone for r, a, _ in revisions[start + 1 : at]):
+                continue  # F54: she was looking at what "igualar" did
             applied = json.loads(added[shown[0]]) if shown[0] in added else None
             seen = learning.controls6(json.loads(shown[1]))
             if origin == "copia":
