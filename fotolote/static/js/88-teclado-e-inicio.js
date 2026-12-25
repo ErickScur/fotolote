@@ -2,7 +2,7 @@
   const MODAL_BEHIND = ["app-top", "app-main", "queue-panel", "status-banner", "close-confirm"];
   const FOCUS_BACK_RANGES = [
     "ctrl-exposure", "ctrl-highlights", "ctrl-shadows", "ctrl-whites", "ctrl-blacks",
-    "ctrl-temperature", "ov-size",
+    "ctrl-temperature", "ctrl-contrast", "ctrl-tint", "ctrl-vibrance", "ov-size",
     "det-sharpen-amount", "det-luma-amount", "det-color-amount", "det-sharpen-radius",
     "det-sharpen-detail", "det-sharpen-mask", "det-luma-detail", "det-luma-contrast",
     "det-color-detail", "det-color-smooth",
@@ -150,6 +150,7 @@
       return;
     }
 
+    if (whiteKey(ev)) return;  /* CONTA-GOTAS: Esc gives up before anything else */
     if (sumKey(ev)) return;  /* AJUSTE-TECLA: with its bar open, Enter and Esc are its own */
 
     const focused = (ev.target && ev.target.tagName) ? ev.target.tagName.toLowerCase() : "";

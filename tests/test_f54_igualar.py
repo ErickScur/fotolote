@@ -644,3 +644,73 @@ def test_tall_and_wide_frames_are_separate_sequences(seed):
     assert still(found, ev=0.02) and sum(m is not None for m in found) == 8
     goals = even.targets([even.measure(t, tone.neutral()) for t in thumbs])
     assert len({g["segment"] for g in goals}) == 2
+
+
+# ------------------------------------- the step is the scene's: looked for in the capture
+
+
+def halves(rev, axis):
+    """Median of the last half minus the first, as her recipes show them."""
+    values = [v[axis] for v in shown(rev)]
+    middle = len(values) // 2
+    return float(np.median(values[middle:]) - np.median(values[:middle]))
+
+
+@pytest.mark.parametrize("step", [0.5, 0.8, 1.2])
+def test_a_step_the_automatic_edit_already_softened_stays(tmp_path, step):
+    source = folder(tmp_path, [(-step / 2, 0.0)] * 4 + [(step / 2, 0.0)] * 4)
+    rev = session.create_session(tmp_path / "db" / "s.sqlite", source, detector=NoFaces())
+    try:
+        before = halves(rev, 0)  # what the automatic edit left of the step
+        done = even_out(rev)
+        assert done["sequencias"] == 2
+        assert halves(rev, 0) == pytest.approx(before, abs=0.05)
+    finally:
+        rev.close()
+
+
+def test_a_colour_step_softened_by_the_temperature_stays(make_review):
+    rev = make_review([(0.0, -0.25)] * 4 + [(0.0, 0.25)] * 4)
+    for i, pid in enumerate(ids_of(rev)):
+        put(rev, pid, temperature=0.21 if i < 4 else -0.21)
+    before = halves(rev, 1)
+    assert 0 < before < even.STEP_COLOR
+    assert even_out(rev)["sequencias"] == 2
+    assert halves(rev, 1) == pytest.approx(before, abs=0.03)
+
+
+# ------------------------------------------------------------------ the sentences
+
+
+def test_photos_outside_a_burst_are_told_in_plain_words(make_review):
+    frames = alternating(6, 0.4, 0.0)
+    rev = make_review(frames, seconds=[0, 1, 2, 30, 60, 61])
+    text = preview(rev, ids_of(rev))["texto"]
+    assert "3 fotos ficaram de fora porque não estão numa rajada de 3 ou mais." in text
+    rev_ids = ids_of(rev)
+    one = preview(rev, rev_ids[:4])["texto"]
+    assert "1 foto ficou de fora porque não está numa rajada de 3 ou mais." in one
+
+
+@pytest.mark.parametrize(
+    ("count", "before", "after"),
+    [
+        (
+            5,
+            "2 fotos vão melhorar, mas não vão ficar totalmente iguais.",
+            "2 fotos melhoraram, mas não ficaram totalmente iguais.",
+        ),
+        (
+            3,
+            "1 foto vai melhorar, mas não vai ficar totalmente igual.",
+            "1 foto melhorou, mas não ficou totalmente igual.",
+        ),
+    ],
+)
+def test_the_limit_is_told_as_better_but_not_equal(make_review, count, before, after):
+    rev = make_review(alternating(count, 1.0, 0.0))  # the bright ones would need 2 EV
+    ids = ids_of(rev)
+    reach = preview(rev, ids)
+    assert before in reach["texto"] and "limite" not in reach["texto"]
+    done = apply(rev, ids, reach["plano"])
+    assert after in done["texto"] and "limite" not in done["texto"]

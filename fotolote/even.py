@@ -81,9 +81,16 @@ def measure(thumb, controls):
     controls = tone.normalize_controls(controls)
     thumb = np.asarray(thumb, dtype=np.float32)
     light, warmth, usable = _blocks(thumb, controls)
+    taken = _blocks(thumb, tone.neutral())  # as captured, before any adjustment
+    both = usable & taken[2]
+    added = [
+        float(np.median(now[both] - then[both])) if both.any() else 0.0
+        for now, then in ((light, taken[0]), (warmth, taken[1]))
+    ]
     return {
         "light": light,
         "warmth": warmth,
+        "added": added,
         "usable": usable,
         "strong": autoadjust.is_strong_cast(thumb, np.ones(thumb.shape[:2], np.float32)),
         "bw": bool(controls["bw"]),
@@ -189,7 +196,11 @@ def _even_group(medidas, group, out, first):
     while len(same) >= MIN_SEQUENCE:  # the unsure ones must not take part in the median
         levels = [changes[i][0] for i in same]
         colors = [changes[i][1] for i in same]
-        stretches = _stretches(levels, colors)
+        # A step belongs to the scene: it is looked for as captured, since the automatic
+        # edit may already have softened it. The targets stay on what is shown now.
+        stretches = _stretches(
+            *([changes[i][k] - medidas[i]["added"][k] for i in same] for k in (0, 1))
+        )
         level, color = _medians(levels, stretches), _medians(colors, stretches)
         sure = [
             i

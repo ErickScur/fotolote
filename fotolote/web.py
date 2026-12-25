@@ -71,6 +71,7 @@ SCREEN_PARTS = {
             "60-meus-ensaios.js",
             "64-abrir-pasta.js",
             "68-controles-e-modelos.js",
+            "70-meus-modelos.js",
             "72-cortar.js",
             "76-juntar-grupos.js",
             "80-zoom.js",

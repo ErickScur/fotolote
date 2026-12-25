@@ -4216,12 +4216,27 @@ class ReviewSession:
         return [t for t in done if t is not None], unread, counts
 
     @staticmethod
+    def _even_short(plan, applied):
+        """Those that move and still will not match the others."""
+        short = sum(1 for t in plan["targets"] if t["changed"] and t["no_limite"])
+        if not short:
+            return ""
+        if short == 1:
+            if applied:
+                return " 1 foto melhorou, mas não ficou totalmente igual."
+            return " 1 foto vai melhorar, mas não vai ficar totalmente igual."
+        if applied:
+            return f" {_count_pt(short)} fotos melhoraram, mas não ficaram totalmente iguais."
+        return f" {_count_pt(short)} fotos vão melhorar, mas não vão ficar totalmente iguais."
+
+    @staticmethod
     def _even_text(plan):
         text = ""
         if plan["sem_sequencia"] == 1:
-            text += " 1 foto não faz parte de uma sequência de 3."
+            text += " 1 foto ficou de fora porque não está numa rajada de 3 ou mais."
         elif plan["sem_sequencia"]:
-            text += f" {_count_pt(plan['sem_sequencia'])} fotos não fazem parte de sequências de 3."
+            alone = _count_pt(plan["sem_sequencia"])
+            text += f" {alone} fotos ficaram de fora porque não estão numa rajada de 3 ou mais."
         if plan["luz_diferente"] == 1:
             text += " 1 foto com luz ou enquadramento diferente ficou de fora."
         elif plan["luz_diferente"]:
@@ -4317,7 +4332,9 @@ class ReviewSession:
             text = "Nenhuma foto vai mudar."
         else:
             text = "1 foto vai mudar." if count == 1 else f"{_count_pt(count)} fotos vão mudar."
-        if clipped == 1:
+        if plan["mode"] == "igualar":
+            text += ReviewSession._even_short(plan, applied)
+        elif clipped == 1:
             text += " 1 foto chegou ao limite do controle."
         elif clipped:
             text += f" {_count_pt(clipped)} fotos chegaram ao limite do controle."

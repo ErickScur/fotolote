@@ -1644,7 +1644,7 @@ test("presets: the panel is a plain list, with none of the old controls left", a
   const region = html.split("<!-- MODELOS-INICIO -->")[1].split("<!-- MODELOS-FIM -->")[0];
   for (const gone of [
     "preset-options", "btn-preset-apply", "preset-scope", "Onde aplicar", "Aplicar modelo",
-    "preset-save", "Salvar ajustes atuais", "Salvar como modelo", "preset-more", "Mais opções",
+    "preset-save", "Salvar ajustes atuais", "preset-more", "Mais opções",
     "btn-preset-export", "preset-import-file", "Trazer de arquivo", "Guardar em arquivo",
     "preset-duplicate", "btn-preset-remove", "preset-star", "preset-intensity", "preset-summary",
   ])
@@ -5347,7 +5347,7 @@ test("F25: black and white, zero all and the double click on a name are saved to
   assert.deepEqual(saves(h).at(-1).body.controls, { exposure_ev: 0 });
   await h.el("btn-reset-controls").emit("click");
   await settle();
-  assert.deepEqual(saves(h).at(-1).body.controls, { exposure_ev: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, temperature: 0, bw: false });
+  assert.deepEqual(saves(h).at(-1).body.controls, { exposure_ev: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, contrast: 0, temperature: 0, tint: 0, vibrance: 0, bw: false });
   assert.equal(saves(h).at(-1).body.chave, "zerar");
 });
 
@@ -10124,7 +10124,8 @@ test("F30 tela: without Levar também, group, selection and all send exactly tod
   const group = groupRecorder(h);
   await press30(h, "btn-apply-group");
   assert.deepEqual(Object.keys(group[0].controls),
-    ["exposure_ev", "highlights", "shadows", "whites", "blacks", "temperature", "bw"]);
+    ["exposure_ev", "highlights", "shadows", "whites", "blacks", "contrast", "temperature",
+      "tint", "vibrance", "bw"]);
   assert.doesNotMatch(h.el("modal-reach-text").textContent, /Nitidez|Granulado|Pontos de cor/
   );
   await press30(h, "btn-modal-cancel");

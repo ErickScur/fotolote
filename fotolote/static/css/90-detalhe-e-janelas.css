@@ -516,3 +516,37 @@
   }
 }
 /* ALTO-CONTRASTE-END */
+
+/* MEUS-MODELOS-BEGIN: one short row under the models, the rest only when asked for */
+.model-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.model-tools .btn {
+  min-height: 30px;
+  padding: 2px 10px;
+  font-size: 13px;
+}
+
+.model-tools details[open] {
+  flex-basis: 100%;
+}
+
+.model-pick,
+#model-name {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+#model-error {
+  flex-basis: 100%;
+}
+
+#model-error:empty,
+#model-message:empty {
+  display: none;
+}
+/* MEUS-MODELOS-END */
