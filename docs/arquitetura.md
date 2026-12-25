@@ -8,7 +8,7 @@ Três pacotes: `fotolote/` (produto), `photoqa/` (QA sobre referências privadas
 
 Cada uma depende das de cima na lista (as mais puras).
 
-1. Puro: `tone`, `detail`, `geometry`, `stacks`, `color`, `autoadjust`, `presets`, `learning`
+1. Puro: `tone`, `detail`, `geometry`, `stacks`, `even`, `color`, `autoadjust`, `presets`, `learning`
 2. Leitura e medida: `inventory`, `opening`, `features`, `selection`, `groups`, `develop`
 3. Persistência e saída: `session`, `learnstore`, `preview`, `export`, `archive`, `queue`
 4. Fundo: `learner`, `regroup`, `power`, `update`
@@ -43,6 +43,7 @@ Teste: `tests/test_<módulo>.py`, salvo indicação.
 | `preview` | Cache de miniatura, prévia e detalhe | `ProxyCache`, `validate_outside_source` | |
 | `queue` | Fila de gravação | `QueueStore`, `QueueRunner` | |
 | `session` | SQLite: receitas, Desfazer, lote, biblioteca | `create_session`, `load_session`, `ReviewSession` | `session`, `library` |
+| `even` | Igualar luz e calor de uma rajada: sequências, degrau na captura, medida do quadro por blocos | `sequences`, `targets` | `f54_igualar` |
 | `stacks` | Fotos parecidas | `build`, `sharpness` | |
 | `tone` | Proposta e aplicação de tom e cor | `propose`, `fit`, `resolve`, `apply` | |
 | `web` | HTTP local | `create_server`, `ExportManager`, `OpenJobManager` | |
@@ -66,7 +67,7 @@ Tela: `tests/review_ui.test.cjs` (Node, um DOM falso `harness()`).
 - Estado: `def _build_state`; aprendizado aberto: `def adaptation_`
 - Adaptar à referência: `(F21)`; deixar fora: `F26-BEGIN`; refazer: `F22: redo`
 - Visão geral: `overview listing`; gravação de uma foto: `one photo: save`; alertas: `alerts of one photo`
-- Lote: `apply to a selection`, `F36-BEGIN`; falhas: `read failures again`
+- Lote: `apply to a selection`, `F36-BEGIN`; igualar: `IGUALAR-BEGIN`; falhas: `read failures again`
 - Pilhas: `F11: stacks`, `class StackManager`; `def merge_groups`, `def undo`
 - Modelos: `ready-made models`; corte: `straighten and crop`; fila no banco: `export (F06)`
 - Criação: `def create_session`, `def _automatic_proposals`; biblioteca: `def list_library`
@@ -79,7 +80,7 @@ Tela: `tests/review_ui.test.cjs` (Node, um DOM falso `harness()`).
 - Parecidas `STACKS-UI`; biblioteca `F33-BEGIN: "Seus`; seletor `F32-`; aplicar `F36-`, `F21-UI`
 - Modelos `PRESETS-SIMPLE`; corte `CROP-UI`; juntar `F31-`; detalhe `DETALHE-`
 - Foco `FOCUS-UI`; atualização `UPDATE-UI`; presença `PRESENCA`; partida `libStart`
-- Escolher por teclado: `walkFrom` em `js/20`; ajuste por tecla e barra de somar: `js/86`
+- Escolher por teclado: `walkFrom` em `js/20`; ajuste por tecla e barra de somar: `js/86`; modelos dela: `js/70`; conta-gotas: `whiteAsk` em `js/68`
 - Sem marca: `function requestServer`, `function scheduleDraftPreview`, `function setStep`, `renderAll`
 
 `TELA-RAPIDA`, `VIEWER-ZOOM`, `F33` e `F34` se repetem: inclua o texto após o nome.

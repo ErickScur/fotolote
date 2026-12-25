@@ -1,4 +1,4 @@
-# Pendências de F01 a F53
+# Pendências de F01 a F76
 
 Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.md); o detalhe de cada item, na ficha de origem. Destino é a ficha que cobre o item, no todo ou em parte; "sem ficha" não tem dono. Ao fechar um lote, retire o resolvido e acrescente o novo.
 
@@ -26,6 +26,9 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 | Cronometrar a escolha de um ensaio e 100 fotos com e sem as teclas | [F51](features/F51.md), [F52](features/F52.md) | sem ficha |
 | Teclas `,` `.` `-` `=` `V` no teclado dela (ABNT2), roda e touchpad | [F52](features/F52.md) | sem ficha |
 | **Antes de ela receber a versão:** ensaio antigo com NEF D7000 e D750 pela checagem, só leitura, esperando zero recusa | [F48](features/F48.md) | sem ficha |
+| Igualar em três rajadas de ginásio dela, com câmera parada e em movimento | [F54](features/F54.md) | sem ficha |
+| Contraste, Matiz, Vibração e conta-gotas em quadra verde e palco | [F56](features/F56.md) | sem ficha |
+| Festa em contraluz ainda estoura: calibrar a Exposição do modelo | [F76](features/F76.md) | [F55](features/F55.md) |
 
 ## Windows e máquina alvo
 
@@ -70,6 +73,12 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 | A ferramenta de medida não calcula o piso dela (duas edições da mesma foto) | [F53](features/F53.md) | sem ficha |
 | Banco somente leitura mostra erro em inglês | [F48](features/F48.md) | sem ficha |
 | Teste da ordem da fila caiu uma vez em centenas, causa desconhecida | [F12](features/F12.md), [F50](features/F50.md) | sem ficha |
+| Igualar quase não age com câmera em movimento ou zoom; branco estourado com zoom pode mover uma foto | [F54](features/F54.md) | sem ficha |
+| "Aplicar ao grupo" a partir de foto com modelo ou igualada ainda pode ensinar: a rota não diz de que foto veio | [F76](features/F76.md) | [F55](features/F55.md) |
+| Modelo que soma Exposição, aplicado de novo depois de outro ajuste, soma outra vez | [F76](features/F76.md) | sem ficha |
+| Duas sessões mudando o mesmo modelo perdem uma mudança; nome repetido passa com acento decomposto | [F76](features/F76.md) | sem ficha |
+| Com várias fotos no grupo, o Calor, a Matiz e a Vibração pedem rolagem no painel em 1366×768 e 1280×720 | [F56](features/F56.md) | sem ficha |
+| "Mudar nome" fica solto à direita da lista em 1366×768 | [F76](features/F76.md) | sem ficha |
 
 ## Ação do dono
 
@@ -78,8 +87,8 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 | Ligar dois fatores, regra para etiquetas `v*` e Releases imutáveis | [F27](features/F27.md) | sem ficha |
 | Autorizar e acompanhar o teste no Banlek Uploader | [F13](features/F13.md), [F45](features/F45.md) | sem ficha |
 | Aceitar ou reabrir as fichas "Em validação" | [F05](features/F05.md), [F26](features/F26.md), [F37](features/F37.md) | sem ficha |
-| **Decide o L15:** rodar `photoqa ladder` duas vezes no computador Windows, o único com os 130 pares (leitura já autorizada); a medida com 22 pares não decide | [F38](features/F38.md), [F40](features/F40.md), [F53](features/F53.md) | [F53](features/F53.md) |
+| **Decide o automático (F55 e F57):** rodar `photoqa ladder` duas vezes no computador Windows, o único com os 130 pares (leitura já autorizada); a medida com 22 pares não decide | [F38](features/F38.md), [F40](features/F40.md), [F53](features/F53.md) | [F53](features/F53.md) |
 | Dizer a memória do notebook dela e escolher a saída da F47 | [F47](features/F47.md) | [F47](features/F47.md) |
 | Sim para enviar o branch e conferir no Windows | L13 | sem ficha |
-| Palco: tolerar mais estouro ou tratar canal saturado | [F22](features/F22.md) | [F57](features/F57.md) |
+| Dizer quanto estouro ela aceita em palco e contraluz; tratar canal saturado | [F22](features/F22.md) | [F57](features/F57.md) |
 | Aprovar o reconhecimento de pessoas e a licença do modelo | [F42](features/F42.md) | sem ficha |
