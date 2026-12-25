@@ -36,7 +36,7 @@
 
   /* Draft controls of the open photo: the sliders as they are now (the turn is saved apart). */
   function draftControls() {
-    return readSliders();
+    return sumOver(readSliders());  /* AJUSTE-TECLA */
   }
 
   /* Is every corner of the rectangle on the turned picture (and the rectangle on the canvas)? */

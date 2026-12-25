@@ -486,6 +486,7 @@ function harness(opts = {}) {
       },
     },
     drafts,
+    viewports,
     downloads,
     thumbCalls,
     pendingTimers: () => livePending().filter((t) => !t.banner).length,

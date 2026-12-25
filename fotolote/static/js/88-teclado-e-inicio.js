@@ -150,6 +150,8 @@
       return;
     }
 
+    if (sumKey(ev)) return;  /* AJUSTE-TECLA: with its bar open, Enter and Esc are its own */
+
     const focused = (ev.target && ev.target.tagName) ? ev.target.tagName.toLowerCase() : "";
     if ((ev.key === " " || ev.code === "Space" || ev.key === "Enter")
         && ["button", "summary", "a", "select", "input"].indexOf(focused) >= 0) {
@@ -183,6 +185,8 @@
     if (crop.open && state.currentStep === 2) {
       return;
     }
+
+    if (nudgeKey(ev, tag)) return;  /* AJUSTE-TECLA: before the grid, which takes every key */
 
     if (ovHandleKey(ev, tag)) {
       return;

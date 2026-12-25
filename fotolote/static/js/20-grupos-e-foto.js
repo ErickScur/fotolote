@@ -108,7 +108,9 @@
       if (state.currentStep === 2) {
         const results = await Promise.all([
           previewBlob(photo, "before", signal),
-          previewBlob(photo, "after", signal),
+          sumShows(photo)  /* AJUSTE-TECLA: the open bar stays drawn */
+            ? fetchDraftImageBlob(photo.id, draftControls(), signal)
+            : previewBlob(photo, "after", signal),
         ]);
         const decoded = await Promise.all([
           decodeImage("before", "img-before", results[0], reqSeq, photo.id),
@@ -490,7 +492,7 @@
     const photo = pickedId ? photosMap()[pickedId] : visibleStepPhoto();
     if (!photo) return;
     if (ovGridActive() && !ovShows(photo)) {
-      showBanner(HIDDEN_X);
+      if (ov.total) showBanner(HIDDEN_X);  /* an empty list has nothing to choose */
       return;
     }
     if (!photo.readable) {

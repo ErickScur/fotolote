@@ -73,6 +73,7 @@ SCREEN_PARTS = {
             "76-juntar-grupos.js",
             "80-zoom.js",
             "84-detalhe.js",
+            "86-ajuste-por-tecla.js",
             "88-teclado-e-inicio.js",
         ),
     ),

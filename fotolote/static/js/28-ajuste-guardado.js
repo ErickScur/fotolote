@@ -24,7 +24,7 @@
   const DRAFT_WAIT_MS = 3000;
   const auto = {
     tail: Promise.resolve(), pending: 0, touched: null, epoch: 0, phase: "idle",
-    failed: new Map(), why: "", waiting: [], banner: "", dropped: 0,
+    failed: new Map(), why: "", waiting: [], flying: null, banner: "", dropped: 0,
     refused: new Set(),  /* refused for the photo itself: trying again changes nothing */
   };
   let draftLoading = 0;
@@ -348,9 +348,11 @@
     auto.tail = auto.tail
       .then(function () {
         auto.waiting = auto.waiting.filter(function (other) { return other !== job; });
+        auto.flying = job;
         return autosaveSend(sid, epoch, photoId, controls, key, again);
       })
       .then(function (saved) {
+        auto.flying = null;
         auto.pending -= 1;
         if (!auto.pending && auto.phase === "saving") auto.phase = "saved";
         if (!auto.pending && auto.failed.size && auto.phase === "saved") auto.phase = "failed";

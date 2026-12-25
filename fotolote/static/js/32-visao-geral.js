@@ -108,6 +108,7 @@
   }
 
   function renderSelectionBar() {
+    sumSync();  /* AJUSTE-TECLA */
     const shown = selBarShown();
     byId("selection-bar").classList.toggle("hidden", !shown);
     if (!shown) return;
