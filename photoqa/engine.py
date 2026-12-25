@@ -127,20 +127,40 @@ def apply(linear, controles):
         return tone.apply(linear, tone.normalize_controls(controles))
 
 
-def automatic(blob, fmt):
-    """The product's first edit of one photo on its own: fit, group step, fit again."""
+def first_edit(blob, fmt):
+    """One photo before the group step: its thumbnail, measurements and first fit."""
     kind = _kind(blob, fmt)
     with _decoding():
         thumb = features.linear_thumbnail(io.BytesIO(blob), kind, THUMB)
         measured = features.measure(io.BytesIO(blob), kind, thumb=thumb)
         first = tone.fit(thumb, tone.propose(measured), measured.get("iso"))
-        resolved = tone.resolve({1: first}, (), features={1: measured})[1]
-        fitted = tone.fit(thumb, resolved, measured.get("iso"))
-        return {
-            "controles": tone.normalize_controls(fitted["controls"]),
-            "medidas": measured,
-            "revisao": list(fitted["review"]),
-        }
+    return thumb, measured, first
+
+
+def group_edits(rows):
+    """The first edit of photos taken as one group, in the order of `first_edit` rows."""
+    with _decoding():
+        resolved = tone.resolve(
+            {i: first for i, (_, _, first) in enumerate(rows)},
+            (),
+            features={i: measured for i, (_, measured, _) in enumerate(rows)},
+        )
+        result = []
+        for i, (thumb, measured, _) in enumerate(rows):
+            fitted = tone.fit(thumb, resolved[i], measured.get("iso"))
+            result.append(
+                {
+                    "controles": tone.normalize_controls(fitted["controls"]),
+                    "medidas": measured,
+                    "revisao": list(fitted["review"]),
+                }
+            )
+    return result
+
+
+def automatic(blob, fmt):
+    """The product's first edit of one photo on its own: fit, group step, fit again."""
+    return group_edits([first_edit(blob, fmt)])[0]
 
 
 def _full_linear(blob, kind, max_side):
