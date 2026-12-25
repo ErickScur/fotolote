@@ -181,3 +181,11 @@ Decisões tomadas durante a execução autônoma, para a pessoa responsável rev
 | D49 | Tomada na execução | Arquivo vazio na entrega só é retirado com identidade confirmada; na dúvida, avisa o nome. Nunca apagar arquivo alheio vale mais que limpar sozinho | Depois do teste em pen drive e no Banlek |
 | D50 | Tomada na execução | Gravação pausada de uma passada anterior só informa: não entra em Continuar nem trava a nova. A revisão mostrou a pausa antiga impedindo a gravação atual e gravando em destino que ela não pediu | Se ela sentir falta de retomar a antiga com um clique |
 | D51 | Tomada na execução | Parecidas são preparadas com uma leitura por vez. Pico de 1,3 GB contra 1,8 com duas; 300 fotos em 30,5 s contra 17 | Quando se souber a memória do notebook dela |
+
+### Execução do L14 · 25/12/2026
+
+| ID | Estado | Decisão e motivo | Quando rever |
+|---|---|---|---|
+| D52 | Aprovada com o lote | X tira e avança; dois X seguidos tiram duas fotos, e Ctrl+Z volta à foto. Um estado "ainda não decidi" pediria migração e outra tela, sem mudar o que é gravado (I5) | Se ela tirar foto sem querer |
+| D53 | Aprovada com o lote | Somar inclui "Só esta foto", sem mudar a marca: quase toda foto ajustada à mão tem essa marca, e deixá-las de fora pularia justo as que ela mexeu. Somar mantém o ajuste próprio | Se ela estranhar |
+| D54 | Aprovada com o lote | Limites da F53 escritos antes da medida e arbitrários. O "remendo" entrou na execução, ainda sem dado real, porque R não enxergava retoque pequeno | Depois da medida real |

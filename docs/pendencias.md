@@ -1,4 +1,4 @@
-# Pendências de F01 a F50
+# Pendências de F01 a F53
 
 Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.md); o detalhe de cada item, na ficha de origem. Destino é a ficha que cobre o item, no todo ou em parte; "sem ficha" não tem dono. Ao fechar um lote, retire o resolvido e acrescente o novo.
 
@@ -23,6 +23,8 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 | Paleta, ícone, disposição e roteiro de dez minutos | [F37](features/F37.md) | sem ficha |
 | Coleta real de pares com consentimento; NEF real no laboratório | [F38](features/F38.md), [F39](features/F39.md), [F40](features/F40.md) | [F53](features/F53.md) |
 | Rodar a prova cega com fotos reais | [F41](features/F41.md) | sem ficha |
+| Cronometrar a escolha de um ensaio e 100 fotos com e sem as teclas | [F51](features/F51.md), [F52](features/F52.md) | sem ficha |
+| Teclas `,` `.` `-` `=` `V` no teclado dela (ABNT2), roda e touchpad | [F52](features/F52.md) | sem ficha |
 | **Antes de ela receber a versão:** ensaio antigo com NEF D7000 e D750 pela checagem, só leitura, esperando zero recusa | [F48](features/F48.md) | sem ficha |
 
 ## Windows e máquina alvo
@@ -61,6 +63,11 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 | Foto trocada com mesmo tamanho e data mostra a prévia antiga | [F50](features/F50.md) | sem ficha |
 | Aviso "foto mudou depois desta gravação" não some ao desfazer na própria etapa Gravar, só ao trocar de etapa ou recarregar | [F50](features/F50.md) | sem ficha |
 | Miniatura segue "mudou ou saiu da pasta" depois de devolver o original, até abrir a foto ou recarregar | [F50](features/F50.md) | sem ficha |
+| Somar: se a leitura falhar depois de gravar, repetir diz que as fotos "mudaram enquanto o programa calculava"; faltam testes de Desfazer com aprovação e de falha no meio da transação | [F52](features/F52.md) | sem ficha |
+| Ajuste por tecla parte do valor arredondado (+0,47 vira +0,55) | [F52](features/F52.md) | sem ficha |
+| Comparar parecidas: Ctrl+Z não leva os painéis à foto; são precisos 5 Tabs para trocar de lado ao abrir | [F51](features/F51.md) | sem ficha |
+| Pedidos `preview` e `seen` recusados (409) no console com mouse e Ctrl+Z, sem efeito visto | [F46](features/F46.md) | sem ficha |
+| A ferramenta de medida não calcula o piso dela (duas edições da mesma foto) | [F53](features/F53.md) | sem ficha |
 | Banco somente leitura mostra erro em inglês | [F48](features/F48.md) | sem ficha |
 | Teste da ordem da fila caiu uma vez em centenas, causa desconhecida | [F12](features/F12.md), [F50](features/F50.md) | sem ficha |
 
@@ -71,7 +78,7 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 | Ligar dois fatores, regra para etiquetas `v*` e Releases imutáveis | [F27](features/F27.md) | sem ficha |
 | Autorizar e acompanhar o teste no Banlek Uploader | [F13](features/F13.md), [F45](features/F45.md) | sem ficha |
 | Aceitar ou reabrir as fichas "Em validação" | [F05](features/F05.md), [F26](features/F26.md), [F37](features/F37.md) | sem ficha |
-| Autorizar releitura de pares e finais para medição | [F38](features/F38.md), [F40](features/F40.md) | [F53](features/F53.md) |
+| **Decide o L15:** autorizar releitura dos 130 pares e finais para medição | [F38](features/F38.md), [F40](features/F40.md), [F53](features/F53.md) | [F53](features/F53.md) |
 | Dizer a memória do notebook dela e escolher a saída da F47 | [F47](features/F47.md) | [F47](features/F47.md) |
 | Sim para enviar o branch e conferir no Windows | L13 | sem ficha |
 | Palco: tolerar mais estouro ou tratar canal saturado | [F22](features/F22.md) | [F57](features/F57.md) |

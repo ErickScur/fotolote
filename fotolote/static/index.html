@@ -390,7 +390,7 @@
             <input id="ov-size" type="range" min="110" max="260" step="10" value="160">
           </label>
           <button type="button" id="btn-ov-redo-auto" class="btn btn-quiet" title="O programa calcula de novo a edição das fotos em que você ainda não mexeu. As outras ficam como estão.">Refazer a edição automática das fotos sem ajuste à mão</button>
-          <span class="ov-help" title="Clique marca uma foto. Shift ou Ctrl (⌘ no Mac) com clique marca várias. Dois cliques, Enter ou a tecla E abrem a foto. As setas andam pela grade. Ctrl+A marca todas.">Clique: marcar · Shift ou Ctrl + clique: várias · Dois cliques ou Enter: abrir · Setas: andar</span>
+          <span class="ov-help" title="Clique marca uma foto. Shift ou Ctrl (⌘ no Mac) com clique marca várias. Dois cliques, Enter ou a tecla E abrem a foto. As setas andam pela grade. X tira da gravação e passa à próxima; numa foto que está fora, devolve. Ctrl+Z desfaz. Ctrl+A marca todas. Com várias marcadas, - e = somam luz a todas; vírgula e ponto escolhem o controle.">Clique: marcar · Shift ou Ctrl + clique: várias · Dois cliques ou Enter: abrir · Setas: andar · X: não gravar e seguir · Várias marcadas: - = , . ajustam</span>
         </div>
       </section>
       <!-- VISAO-GERAL-FIM -->
@@ -438,7 +438,7 @@
             </div>
             <div class="viewer-controls">
               <button type="button" id="btn-crop-open-bar" class="btn btn-secondary" aria-pressed="false" title="Corta e gira a foto aberta (tecla R)">Cortar e girar (R)</button>
-              <button type="button" id="btn-leave-out" class="btn btn-quiet" aria-pressed="false" title="Deixa esta foto fora da gravação (tecla X). Ela continua aqui e você pode voltar atrás.">Não gravar (X)</button>
+              <button type="button" id="btn-leave-out" class="btn btn-quiet" aria-pressed="false" title="Tira esta foto da gravação e passa à próxima (tecla X); numa foto que está fora, devolve. Ctrl+Z desfaz.">Não gravar (X)</button>
               <button type="button" id="btn-toggle-compare" class="btn btn-secondary" title="Mostra a foto original e a foto com ajustes (tecla Espaço)">
                 Antes / Depois (Espaço)
               </button>
@@ -529,29 +529,30 @@
             <details id="sec-light" class="panel-section" open>
               <summary>Luz</summary>
               <div class="section-body">
+                <p class="helper-text keys-hint" title="Vírgula e ponto escolhem o controle; - e = mudam (com Shift, mais); V repete a foto anterior. Shift + roda sobre a foto também muda.">Teclas: , . escolhem · - = mudam · V repete</p>
                 <div class="sliders-stack">
                   <div class="slider-field">
-                    <label for="ctrl-exposure" id="lbl-exposure" title="Duplo clique no nome volta este controle ao zero">Exposição</label>
+                    <label for="ctrl-exposure" id="lbl-exposure" title="Teclas: , . escolhem o controle; - = mudam. Duplo clique no nome volta ao zero">Exposição</label>
                     <input id="ctrl-exposure" type="range" min="-3" max="3" step="0.05" value="0">
                     <output id="out-exposure" for="ctrl-exposure">0.00</output>
                   </div>
                   <div class="slider-field">
-                    <label for="ctrl-highlights" id="lbl-highlights" title="Duplo clique no nome volta este controle ao zero">Realces</label>
+                    <label for="ctrl-highlights" id="lbl-highlights" title="Teclas: , . escolhem o controle; - = mudam. Duplo clique no nome volta ao zero">Realces</label>
                     <input id="ctrl-highlights" type="range" min="-100" max="100" step="1" value="0">
                     <output id="out-highlights" for="ctrl-highlights">0</output>
                   </div>
                   <div class="slider-field">
-                    <label for="ctrl-shadows" id="lbl-shadows" title="Duplo clique no nome volta este controle ao zero">Sombras</label>
+                    <label for="ctrl-shadows" id="lbl-shadows" title="Teclas: , . escolhem o controle; - = mudam. Duplo clique no nome volta ao zero">Sombras</label>
                     <input id="ctrl-shadows" type="range" min="-100" max="100" step="1" value="0">
                     <output id="out-shadows" for="ctrl-shadows">0</output>
                   </div>
                   <div class="slider-field">
-                    <label for="ctrl-whites" id="lbl-whites" title="Duplo clique no nome volta este controle ao zero">Brancos</label>
+                    <label for="ctrl-whites" id="lbl-whites" title="Teclas: , . escolhem o controle; - = mudam. Duplo clique no nome volta ao zero">Brancos</label>
                     <input id="ctrl-whites" type="range" min="-100" max="100" step="1" value="0">
                     <output id="out-whites" for="ctrl-whites">0</output>
                   </div>
                   <div class="slider-field">
-                    <label for="ctrl-blacks" id="lbl-blacks" title="Duplo clique no nome volta este controle ao zero">Pretos</label>
+                    <label for="ctrl-blacks" id="lbl-blacks" title="Teclas: , . escolhem o controle; - = mudam. Duplo clique no nome volta ao zero">Pretos</label>
                     <input id="ctrl-blacks" type="range" min="-100" max="100" step="1" value="0">
                     <output id="out-blacks" for="ctrl-blacks">0</output>
                   </div>
@@ -564,7 +565,7 @@
               <div class="section-body">
                 <div class="sliders-stack">
                   <div class="slider-field">
-                    <label for="ctrl-temperature" id="lbl-temperature" title="Duplo clique no nome volta este controle ao zero">Temperatura (Calor)</label>
+                    <label for="ctrl-temperature" id="lbl-temperature" title="Teclas: , . escolhem o controle; - = mudam. Duplo clique no nome volta ao zero">Temperatura (Calor)</label>
                     <input id="ctrl-temperature" class="temperature-track" type="range" min="-100" max="100" step="1" value="0" aria-describedby="temperature-scale">
                     <output id="out-temperature" for="ctrl-temperature">0 relativo</output>
                     <span id="temperature-scale" class="temperature-scale" aria-hidden="true"><span>Frio · azul</span><span>Quente · amarelo</span></span>
@@ -827,7 +828,7 @@
                 <button type="button" id="stacks-zoom-fit" class="btn btn-secondary">Ajustar</button>
               </div>
             </div>
-            <p class="helper-text">Setas trocam a foto do lado ativo · Tab troca de lado · + e − mudam a ampliação · X deixa a foto fora da gravação · Esc fecha. Ao arrastar uma foto, a outra acompanha.</p>
+            <p class="helper-text">Setas trocam a foto do lado ativo · Tab troca de lado · + e − mudam a ampliação · X tira a foto do lado ativo e passa à próxima; numa foto que está fora, devolve · Esc fecha. Ao arrastar uma foto, a outra acompanha.</p>
             <div class="stacks-sides">
             <div id="stacks-cmp-left" class="stacks-side" role="group" aria-label="Foto da esquerda">
               <div class="stacks-side-head">
@@ -1147,6 +1148,15 @@
       <button type="button" id="btn-long-work-stop" class="btn btn-secondary">Parar</button>
     </section>
     <!-- ANDAMENTO-LONGO-END -->
+    <!-- AJUSTE-TECLA-BEGIN: o que será somado às fotos marcadas -->
+    <section id="sum-bar" class="sum-bar hidden" aria-label="Somar às fotos marcadas">
+      <strong id="sum-text"></strong>
+      <span id="sum-reach" role="status" aria-live="polite"></span>
+      <span class="sum-keys">- = mudam o valor; , . trocam o controle</span>
+      <button type="button" id="btn-sum-apply" class="btn btn-primary">Aplicar (Enter)</button>
+      <button type="button" id="btn-sum-cancel" class="btn btn-quiet">Cancelar (Esc)</button>
+    </section>
+    <!-- AJUSTE-TECLA-END -->
     <section id="selection-bar" class="selection-bar hidden" aria-label="Fotos selecionadas">
       <strong id="sel-count" role="status" aria-live="polite"></strong>
       <span id="sel-source" class="sel-source"></span>
@@ -1168,6 +1178,7 @@
         <li><span class="film-mark film-mark-ref" aria-hidden="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-star"/></svg></span> Foto de referência do grupo</li>
         <li><span class="film-mark film-mark-single" aria-hidden="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-pencil"/></svg></span> Tem ajuste só dela</li>
         <li><span class="film-mark film-mark-out" aria-hidden="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-close"/></svg></span> Fora da gravação: não será gravada</li>
+        <li>Teclas: , . escolhem o controle; - = mudam; V repete a foto anterior</li>
       </ul>
     </div>
     <!-- TIRA DE FOTOS (passos 2 e 3) -->
@@ -1185,7 +1196,7 @@
           <span class="film-mark film-mark-single"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-pencil"/></svg></span> ajuste só dela
           <span class="film-mark film-mark-out"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-close"/></svg></span> fora da gravação
         </span>
-        <span class="filmstrip-help" title="No Mac, use ⌘Z para desfazer. Shift ou Ctrl com clique marca várias fotos na tira.">Setas ← → trocam de foto · Espaço: antes e depois · R: cortar e girar · X: não gravar · G: grade · Ctrl+Z: desfazer</span>
+        <span class="filmstrip-help" title="No Mac, use ⌘Z para desfazer. Shift ou Ctrl com clique marca várias fotos na tira.">Setas ← → trocam de foto · Espaço: antes e depois · R: cortar e girar · - = , . : ajustar · X: não gravar e seguir · G: grade · Ctrl+Z: desfazer</span>
       </div>
       <div id="filmstrip" class="filmstrip" role="listbox" tabindex="0" aria-label="Fotos. Use as setas para trocar de foto." aria-orientation="horizontal">
         <div id="filmstrip-track" class="filmstrip-track"></div>

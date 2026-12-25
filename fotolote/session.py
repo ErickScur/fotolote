@@ -343,6 +343,11 @@ AUTOSAVE_AUTHOR = "individual-auto"
 AUTOSAVE_WINDOW = 10.0  # seconds between saves of one photo that still merge into one undo step
 AUTOSAVE_KEY_MAX = 40
 SELECTION_AUTHOR = "selecao"
+# F52: the controls "somar" may move, each with the end of its range on both sides
+SUM_LIMITS = {
+    "exposure_ev": tone.MANUAL_EV_LIMIT,
+    **dict.fromkeys(("highlights", "shadows", "whites", "blacks", "temperature"), 1.0),
+}
 FIX_AUTHOR = "correcao-aviso"
 THUMB_MEMORY = 6  # linear thumbnails kept in memory for the photo being worked on
 SCOPED_UNDO = ("photo", "approvals", "dismissal")
@@ -3936,17 +3941,45 @@ class ReviewSession:
 
     # ------------------------------------------------------------------ apply to a selection
 
+    @staticmethod
+    def _selection_sum(controls):
+        """The differences of a "somar" request, checked; those that round to zero are dropped."""
+        if type(controls) is not dict or not controls:
+            raise ReviewRefused("Escolha o que somar antes de continuar.")
+        if set(controls) - set(SUM_LIMITS):
+            raise ReviewRefused(
+                "Somar só vale para Exposição, Realces, Sombras, Brancos, Pretos e Temperatura."
+            )
+        for key, value in controls.items():
+            if type(value) not in (int, float) or (
+                type(value) is float and not math.isfinite(value)
+            ):
+                raise ReviewRefused(BAD_CONTROLS_TEXT)
+            if abs(value) > SUM_LIMITS[key]:
+                raise ReviewRefused("A mudança pedida passa da faixa do controle.")
+        deltas = {key: tone.r4(value) for key, value in controls.items() if tone.r4(value)}
+        if not deltas:
+            raise ReviewRefused("Nada para somar: a mudança está em zero.")
+        return deltas
+
     def _selection_prepare(
-        self, source_ids, controls, mode, reference_source_id, include_exceptions
+        self, source_ids, controls, mode, reference_source_id, include_exceptions, *, sums=False
     ):
-        """Under the lock: check the request and copy the rows the calculation will read."""
+        """Under the lock: check the request and copy the rows the calculation will read.
+
+        `sums` also accepts the "somar" mode, which only the selection routes offer (F52).
+        """
         if not isinstance(source_ids, list) or not source_ids:
             raise ReviewRefused("Selecione ao menos uma foto.")
-        if mode not in APPLY_MODES:
+        adding = sums and mode == "somar"
+        if not adding and mode not in APPLY_MODES:
             raise ReviewRefused("Modo de aplicação inválido.")
+        if adding:  # no reference; "Só esta foto" is included and keeps its mark (I7)
+            controls = self._selection_sum(controls)
+            reference_source_id, include_exceptions = None, True
         if not isinstance(include_exceptions, bool):
             raise ReviewRefused(BAD_REQUEST_TEXT)
-        if controls is not None:
+        if controls is not None and not adding:
             try:
                 if type(controls) is not dict:
                     raise ValueError
@@ -3965,7 +3998,7 @@ class ReviewSession:
         }
         ids = self._checked_ids(source_ids, by_id, "Selecione ao menos uma foto.")
         ref_row = by_id.get(reference_source_id) if isinstance(reference_source_id, str) else None
-        if ref_row is None or not ref_row["readable"]:
+        if not adding and (ref_row is None or not ref_row["readable"]):
             raise ReviewRefused(BAD_REFERENCE_TEXT)
         if controls is None:  # the reference as it is saved: its light, never its geometry
             saved = tone.normalize_controls(self._existing_controls(ref_row))
@@ -3988,8 +4021,8 @@ class ReviewSession:
                     ids,
                     controls,
                     mode,
-                    ref_row["id"],
-                    ref_row["current_revision_id"],
+                    ref_row and ref_row["id"],
+                    ref_row and ref_row["current_revision_id"],
                     include_exceptions,
                 ],
                 sort_keys=True,
@@ -4019,14 +4052,25 @@ class ReviewSession:
                 if row["is_exception"] and not include:
                     continue
                 existing = self._existing_controls(row)
-                merged = _merge_controls_for_photo(existing, controls, row["iso"])
+                before = tone.normalize_controls(existing)
+                wanted, clipped = controls, False
+                if prep["mode"] == "somar":
+                    raw = {k: tone.r4(before[k] + v) for k, v in controls.items()}
+                    wanted = {
+                        k: tone.clamp(v, -SUM_LIMITS[k], SUM_LIMITS[k]) for k, v in raw.items()
+                    }
+                    clipped = wanted != raw
+                if prep["mode"] == "somar" and all(before[k] == v for k, v in wanted.items()):
+                    merged = before  # already at the end of the range: nothing to write
+                else:
+                    merged = _merge_controls_for_photo(existing, wanted, row["iso"])
                 targets.append(
                     {
                         "row": row,
                         "merged": merged,
-                        "changed": merged != tone.normalize_controls(existing),
+                        "changed": merged != before,
                         "medida": None,
-                        "no_limite": False,
+                        "no_limite": clipped,
                         "alerts": None,
                     }
                 )
@@ -4110,6 +4154,9 @@ class ReviewSession:
             plan["losing"],
             plan["ignored"],
         )
+        clipped = 0
+        if plan["mode"] == "somar":
+            clipped = sum(1 for t in plan["targets"] if t["no_limite"])
         if applied:
             if count == 0:
                 text = "Nenhuma foto precisou mudar."
@@ -4119,6 +4166,10 @@ class ReviewSession:
             text = "Nenhuma foto vai mudar."
         else:
             text = "1 foto vai mudar." if count == 1 else f"{_count_pt(count)} fotos vão mudar."
+        if clipped == 1:
+            text += " 1 foto chegou ao limite do controle."
+        elif clipped:
+            text += f" {_count_pt(clipped)} fotos chegaram ao limite do controle."
         if kept == 1:
             text += " 1 foto com ajuste próprio " + (
                 "ficou como estava." if applied else "fica como está."
@@ -4163,6 +4214,8 @@ class ReviewSession:
                 measures.pop() if len(measures) == 1 else ("mista" if measures else "centro")
             )
             body["no_limite"] = limit
+        elif plan["mode"] == "somar":
+            body["no_limite"] = sum(1 for t in plan["targets"] if t["no_limite"])
         body["texto"] = self._selection_text(plan, limit, applied)
         return body
 
@@ -4183,7 +4236,7 @@ class ReviewSession:
         with self._tracked("adaptar" if mode == "adaptar" else None) as work:
             with self._lock:
                 prep = self._selection_prepare(
-                    source_ids, controls, mode, reference_source_id, include_exceptions
+                    source_ids, controls, mode, reference_source_id, include_exceptions, sums=True
                 )
             try:
                 plan = self._selection_compute(prep, work)  # reads the photos: never under the lock
@@ -4213,6 +4266,9 @@ class ReviewSession:
         The photos are read outside the lock; one that changed meanwhile, or that cannot be
         read right now, is left exactly as it is and counted. `plan_token` (the `plano` of a
         preview of this same request) reuses that calculation.
+
+        Mode "somar" (F52) adds differences to each photo instead: no reference, "Só esta foto"
+        included, and the plan is required, since adding twice is not the same as once.
         """
         if plan_token is not None and not isinstance(plan_token, str):
             raise ReviewRefused(BAD_REQUEST_TEXT)
@@ -4224,16 +4280,34 @@ class ReviewSession:
                     _all_plan["request"]
                     if _all_plan
                     else self._selection_prepare(
-                        source_ids, controls, mode, reference_source_id, include_exceptions
+                        source_ids,
+                        controls,
+                        mode,
+                        reference_source_id,
+                        include_exceptions,
+                        sums=True,
                     )
                 )
+                adding = prep["mode"] == "somar"
+                if adding and plan_token is None:
+                    raise ReviewRefused("Confira o alcance antes de somar.")
+                saved = self.__dict__.get("_plans", {}).get(plan_token)
                 plan = _all_plan or (
                     None if plan_token is None else self._take_plan(plan_token, prep["signature"])
                 )
+                if adding and plan is None:
+                    raise ReviewRefused(
+                        "Esse alcance não vale mais. Confira de novo antes de somar."
+                    )
             try:
                 return self._selection_write(prep, plan, _all_plan, work)
             except opening.OpenCancelled:
                 return dict(STOPPED_ACTION)
+            except sqlite3.Error:  # F33: nothing was written: trying again uses the same plan
+                if adding:
+                    with self._lock:
+                        self.__dict__["_plans"][plan_token] = saved
+                raise
 
     def _selection_write(self, prep, plan, _all_plan, work):
         """The calculation, when not previewed, and the writing of `apply_selection_controls`."""

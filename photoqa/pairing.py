@@ -820,11 +820,11 @@ def camera_family(blob):
         return "desconhecida"
 
 
-def control_distances(before_blob, before_fmt, after_blob, controls, *, max_pixels=MAX_PIXELS):
-    """Median delta E 76 to the final for each recipe applied to the original.
+def prepare_pair(before_blob, before_fmt, after_blob, *, max_pixels=MAX_PIXELS):
+    """Read and align one pair, before any recipe. Raises PendingPair when not comparable.
 
-    Same alignment, usable area and local-edit mask as `measure_pair`; detail controls are off
-    because they cannot be judged on thumbnails. Raises PendingPair when not comparable.
+    `base` is the whole original, `box` the part of it the final shows, `original` that part on
+    the common `grid` and `target` the final on the same grid.
     """
     before_image, _ = adapt_reference(before_blob, before_fmt, max_pixels=max_pixels)
     after_image, _ = adapt_reference(after_blob, "JPEG", max_pixels=max_pixels)
@@ -843,7 +843,19 @@ def control_distances(before_blob, before_fmt, after_blob, controls, *, max_pixe
         longest = max(box[2] - box[0], box[3] - box[1])
         grid = _fit_size(after_image.size, min(WORK, round(longest)))
         target = _resize(final, grid)
-    original = _resize(base, grid, box)
+    return {
+        "base": base,
+        "box": box,
+        "grid": grid,
+        "original": _resize(base, grid, box),
+        "target": target,
+        "pb": black_and_white,
+        "geometria": geometry,
+    }
+
+
+def local_mask(original, target):
+    """(usable area, blocks set apart as local edits); raises PendingPair when unfit."""
     usable = _usable(original, target)
     if usable.mean() < MIN_VALID:
         raise PendingPair("area_valida_insuficiente")
@@ -852,6 +864,19 @@ def control_distances(before_blob, before_fmt, after_blob, controls, *, max_pixe
         raise PendingPair("edicao_local_extensa")
     if share > LOCAL_SHAPE_LIMIT:  # as in measure_pair: the edge of a retouch leaks
         local = _box_sum(local, _block_size(local.shape)) > 0
+    return usable, local
+
+
+def control_distances(before_blob, before_fmt, after_blob, controls, *, max_pixels=MAX_PIXELS):
+    """Median delta E 76 to the final for each recipe applied to the original.
+
+    Same alignment, usable area and local-edit mask as `measure_pair`; detail controls are off
+    because they cannot be judged on thumbnails. Raises PendingPair when not comparable.
+    """
+    pair = prepare_pair(before_blob, before_fmt, after_blob, max_pixels=max_pixels)
+    base, box, grid, target = (pair[name] for name in ("base", "box", "grid", "target"))
+    black_and_white = pair["pb"]
+    usable, local = local_mask(pair["original"], target)
     shared = usable & ~local
     pictures = {}
     for name, values in controls.items():

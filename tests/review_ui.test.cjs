@@ -486,6 +486,7 @@ function harness(opts = {}) {
       },
     },
     drafts,
+    viewports,
     downloads,
     thumbCalls,
     pendingTimers: () => livePending().filter((t) => !t.banner).length,
@@ -591,6 +592,7 @@ test("X leaves the open photo out with its revision, and a second X puts it back
   assert.equal(h.el("btn-leave-out").textContent, "Não gravar (X)");
   await h.key("x");
   assert.deepEqual(srv.of(/photos\/p1\/left-out$/)[0].body, { fora: true, recipe_revision_id: 1 });
+  await h.key("ArrowLeft"); /* F51: X walked on to the next photo */
   assert.equal(h.el("btn-leave-out").textContent, "Voltar a gravar (X)");
   assert.equal(h.el("btn-leave-out").getAttribute("aria-pressed"), "true");
   await h.key("x");
@@ -605,6 +607,7 @@ test("the button Não gravar does the same as X, and the strip dims the photo wi
   await goBench(h);
   await h.el("btn-leave-out").emit("click");
   await settle();
+  await h.key("ArrowLeft"); /* F51: the photo left out gave way to the next one */
   assert.match(stripThumbs(h).find((t) => t.attrs["data-photo"] === "p1").className, /left-out/);
   assert.ok(marksOf(stripThumbs(h).find((t) => t.attrs["data-photo"] === "p1")).includes("film-mark-out"));
   assert.match(textsOf(h.el("step2-photo-badges")).join(" "), /Fora da gravação/);
@@ -3706,6 +3709,7 @@ test("F11: X in the comparison leaves out only the active side, with its own rev
   assert.equal(leaves().length, 1);
   assert.deepEqual(leaves()[0].body, { fora: true, recipe_revision_id: 1 });
   assert.ok(leaves()[0].path.endsWith("/photos/p1/left-out"));
+  await h.key("ArrowLeft"); /* F51: the left side walked on */
   await h.el("stacks-cmp-right-pane").emit("pointerdown", { clientX: 1, clientY: 1 });
   await h.key("x");
   assert.deepEqual(leaves()[1].body, { fora: true, recipe_revision_id: 2 });
@@ -3889,7 +3893,9 @@ test("F23: a click on the strip and the arrow keys change the photo on step 2", 
   assert.equal(h.el("ctrl-exposure").value, "0.5");
   await h.key("ArrowRight");
   await h.key("ArrowRight");
-  assert.deepEqual(stripCurrent(h), ["p3"], "stays on the last photo of the group");
+  assert.deepEqual(stripCurrent(h), ["p4"], "F51: the arrows go on into the next group");
+  await h.key("ArrowLeft");
+  assert.deepEqual(stripCurrent(h), ["p3"]);
   await h.key("Home");
   assert.deepEqual(stripCurrent(h), ["p1"]);
   await h.key("End");

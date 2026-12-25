@@ -52,7 +52,7 @@ Teste: `tests/test_<módulo>.py`, salvo indicação.
 |---|---|
 | `__main__`, `core`, `adapter` | CLI JSON, checagens (`core` também serve a `export`), métricas |
 | `engine` | Adaptador somente leitura do motor e sua assinatura |
-| `batch`, `pairing`, `style`, `trial` | Lote, pares, mapa de estilo, prova cega |
+| `batch`, `pairing`, `style`, `trial`, `ladder` | Lote, pares, mapa de estilo, prova cega, degraus do erro do automático |
 | `reference_intake`, `reference_storage` | Recepção privada com diário de posse |
 | `harness.__main__`, `catalog`, `lots`, `outline`, `gate` | Comandos; índice, links e skills; plano de lote; mapa de símbolos; verificação em fatias |
 
@@ -79,6 +79,7 @@ Tela: `tests/review_ui.test.cjs` (Node, um DOM falso `harness()`).
 - Parecidas `STACKS-UI`; biblioteca `F33-BEGIN: "Seus`; seletor `F32-`; aplicar `F36-`, `F21-UI`
 - Modelos `PRESETS-SIMPLE`; corte `CROP-UI`; juntar `F31-`; detalhe `DETALHE-`
 - Foco `FOCUS-UI`; atualização `UPDATE-UI`; presença `PRESENCA`; partida `libStart`
+- Escolher por teclado: `walkFrom` em `js/20`; ajuste por tecla e barra de somar: `js/86`
 - Sem marca: `function requestServer`, `function scheduleDraftPreview`, `function setStep`, `renderAll`
 
 `TELA-RAPIDA`, `VIEWER-ZOOM`, `F33` e `F34` se repetem: inclua o texto após o nome.

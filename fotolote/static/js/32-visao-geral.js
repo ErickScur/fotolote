@@ -108,6 +108,7 @@
   }
 
   function renderSelectionBar() {
+    sumSync();  /* AJUSTE-TECLA */
     const shown = selBarShown();
     byId("selection-bar").classList.toggle("hidden", !shown);
     if (!shown) return;
@@ -378,31 +379,53 @@
     }
   }
 
+  const OV_BUSY_WAIT = "Aguarde o programa terminar a outra ação e use o X de novo.";
+
   /* F26: leave the marked photos out of the recording, or put them back, in one step. */
   async function ovLeaveSelected() {
-    if (ov.busy || !state.sessionId || !sel.ids.size) return;
+    if (!state.sessionId || !sel.ids.size) return;
+    if (ov.busy) { showBanner(OV_BUSY_WAIT); return; }
     /* What was selected, and the sense, as on the screen when she asked. */
     const sid = state.sessionId;
     const picked = Array.from(sel.ids);
     const map = photosMap();
     const allOut = picked.every(function (id) { return map[id] && map[id].left_out; });
+    if (ovGridActive() && picked.some(function (id) { return map[id] && !ovShows(map[id]); })) {
+      showBanner("Há fotos marcadas que o filtro esconde, então o X não fez nada. Marque de novo.");
+      return;
+    }
     autosaveFlush();
-    await autosaveIdle();
-    if (ov.busy || sid !== state.sessionId) return;
-    const blocked = alertsHoldMessage() || picked.map(autosaveHoldMessage).find(Boolean);
-    if (blocked) { showBanner(blocked); return; }
     ovSetBusy(true);
     ovWorking(picked.length);  /* TELA-RAPIDA */
+    const path = ovBase() + "/left-out";
+    const body = { source_ids: picked, fora: !allOut };
+    const job = lineAdd({ path: path, body: body });
+    const mark = lineLast = { done: false, failed: false };
     try {
-      const path = ovBase() + "/left-out";
+      let blocked = "";
       const res = await autosaveAfter(async function () {
-        const answer = await requestServer(
-          path, "POST", { source_ids: picked, fora: !allOut }, { queued: true }
-        );
-        leftOutAdopt(sid, answer);
-        if (!answer.mudaram) await leftOutReadAgain(sid, picked, !allOut);
-        return answer;
+        try {
+          blocked = sid !== state.sessionId ? ""
+            : alertsHoldMessage() || picked.map(autosaveHoldMessage).find(Boolean) || "";
+          const gone = !lineTake(job);  /* the closing page sent it */
+          mark.failed = Boolean(blocked);
+          if (blocked || gone) return null;
+          const answer = await requestServer(path, "POST", body, lineKept(body));
+          leftOutAdopt(sid, answer);
+          if (!answer.mudaram) await leftOutReadAgain(sid, picked, !allOut);
+          return answer;
+        } catch (err) {
+          mark.failed = !err.saved;
+          throw err;
+        } finally {
+          mark.done = true;
+        }
       });
+      if (blocked) {
+        ovWorkingFailed();
+        showBanner(blocked);
+      }
+      if (!res || sid !== state.sessionId) return;
       const n = Number(res.mudaram) || 0;
       ovShowResult(
         !n ? "Nada mudou: essas fotos já estavam assim."

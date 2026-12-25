@@ -60,6 +60,9 @@ Uma linha por decisão. Motivo, evidência e condição de revisão estão no [h
 | D49 | Arquivo vazio na entrega só é retirado com identidade confirmada; na dúvida, avisa o nome | Tomada na execução |
 | D50 | Gravação pausada de uma passada anterior só informa: não entra em Continuar nem trava a nova | Tomada na execução |
 | D51 | Parecidas são preparadas com uma leitura por vez | Tomada na execução |
+| D52 | X tira e avança; sem X, a foto vai; não existe "ainda não decidi" | Aprovada com o lote |
+| D53 | Somar inclui "Só esta foto"; copiar e adaptar preservam | Aprovada com o lote |
+| D54 | O L15 é decidido pelas regras da [F53](features/F53.md), escritas antes de medir | Aprovada com o lote |
 
 ## Perguntas abertas
 

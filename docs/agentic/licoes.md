@@ -15,6 +15,9 @@ Só o que muda como se trabalha. O que virou regra, teste ou comando sai daqui. 
 | Conserto pode apagar o único sinal que ela tinha: ao corrigir a contagem "0 de 300", sumiu o aviso de gravar de novo. Perguntar o que a tela errada ainda informava | L13 | Reparo |
 | Frase que manda fazer algo só entra depois de alguém seguir o conselho e ver que resolve | L13 | Tela |
 | Item de defeitos antigos rende mais que o previsto: a F50 pediu quatro frentes e três usos da tela. Dividir em duas fichas | L13 | Plano |
+| Ficha dizia que a operação "já existe" e ela não existia: conferir no código, antes do plano, cada frase desse tipo | L14 | Plano |
+| Medida que vai decidir algo precisa de revisor atacando o método com casos fabricados: a F53 não enxergava retoque pequeno | L14 | Revisão |
+| Tecla que grava precisa de teste com servidor lento, outra tecla no meio e janela fechando: cinco falhas do lote eram de ordem | L14 | Executor |
 
 ## Como fechar uma lição
 

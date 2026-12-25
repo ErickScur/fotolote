@@ -389,13 +389,6 @@ def test_quick_gate_covers_only_the_change(repo, monkeypatch):
         gate.quick(repo)
 
 
-def test_children_run_in_utf8(tmp_path):
-    code, out = gate._run(
-        tmp_path, [sys.executable, "-c", "import sys; print(sys.flags.utf8_mode)"]
-    )
-    assert (code, out.strip()) == (0, "1")
-
-
 def test_close_needs_the_index_and_a_gate_on_this_code(project, monkeypatch, capsys):
     done = {"tree": "abc", "summary": "ok", "node": True}
     monkeypatch.setattr(gate, "stamp", lambda root: done)

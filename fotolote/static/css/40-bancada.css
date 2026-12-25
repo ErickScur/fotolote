@@ -871,3 +871,61 @@
 }
 /* F37-END */
 
+
+/* AJUSTE-TECLA-BEGIN: the control the keys move, and the bar of what is added to the marked */
+.bench label.ctrl-active {
+  color: var(--accent);
+  font-weight: 700;
+  text-decoration: underline;
+}
+
+.sum-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px 12px;
+  min-height: 40px;
+  padding: 3px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--selected);
+  font-size: 13px;
+  line-height: 1.3;
+}
+
+.sum-bar.hidden {
+  display: none;
+}
+
+/* The words wrap inside the row; the two buttons stay whole. */
+.sum-bar > * {
+  min-width: 0;
+}
+
+.sum-bar .btn {
+  flex: none;
+  min-height: 32px;
+  padding: 4px 12px;
+  font-size: 13px;
+}
+
+.sum-bar .sum-keys {
+  margin-left: auto;
+  color: var(--muted);
+}
+
+/* While it is open the panel keeps its room for the light controls (a failed save still
+   shows), and the only strong button is the one of the bar. */
+.workspace:has(#sum-bar:not(.hidden)) #step2-actions:not(:has(.autosave-failed)),
+.workspace:has(#sum-bar:not(.hidden)) #step2-actions > :not(.autosave-failed),
+.workspace:has(#sum-bar:not(.hidden)) .keys-hint {
+  display: none;
+}
+
+.workspace:has(#sum-bar:not(.hidden)) #btn-sel-apply,
+.workspace:has(#sum-bar:not(.hidden)) #btn-ov-export {
+  background: var(--card);
+  border-color: var(--control-line);
+  color: var(--text);
+}
+/* AJUSTE-TECLA-END */

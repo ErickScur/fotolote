@@ -166,3 +166,18 @@ uv run --frozen python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); p
 - Motor ou ferramenta diferente do congelado recusa a prova. Congele só depois de
   integrar tudo o que muda a imagem.
 - Saídas: `0` completo; `1` interrompido ou incompleto; `2` recusa.
+
+## ladder: onde o automático erra (F53)
+
+`uv run --frozen python -m photoqa ladder --destination D --repository R [--ensaio eNNN ...]`
+
+Só leitura, JSON na saída, sem estado. Sem `--ensaio`, mede todos os permitidos; reservado, revogado ou sem permissão de inspecionar e medir é recusado.
+
+- `degraus` E1 a E6: delta E 76 até a final, em mediana e em média com teto de 40, resumidos por ensaio pelas duas formas. `geral` dá o mesmo peso a cada ensaio.
+- E2 a E6 olham a final da própria foto: são **teto**, não ganho prometido. `atalho` usa a correção mediana de 3 fotos sorteadas, medida nas outras.
+- `diferencas`: P = E1 − E2 e C = E2 − E4, na mediana; R = E5 − E6, na média com teto. As regras de decisão estão na [F53](../features/F53.md).
+- `remendo`: pares em que blocos somando 3% da área útil sobram, depois de E5, 3,0 ou mais acima do bloco típico do próprio par. Pega o retoque pequeno, que R não vê.
+- `subiu_em_512`: pares em que um degrau piorou na medida final.
+- `gravado`: ajustes no XMP das finais. `sem_dado` (nenhum ajuste), `nao_lido` (XMP ilegível ou só estendido) e `campos_nao_lidos` nunca são zero.
+
+**Piso dela, sem travar.** Sortear 5 ensaios e 4 fotos entregues em cada um. Ela reedita do original sem olhar a entregue, com o mesmo programa e a mesma exportação, numa pasta nova. A distância entre as duas finais é o menor erro realista; o comando ainda não faz essa conta.

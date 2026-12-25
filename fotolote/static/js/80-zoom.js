@@ -428,9 +428,13 @@
 
   viewerPorts.forEach(function (vp) {
     const pane = vp.getAttribute("data-pane");
-    /* Only Ctrl or Cmd with the wheel zooms (a pinch on a touchpad arrives the same way). */
+    /* Only Ctrl or Cmd with the wheel zooms (a pinch on a touchpad arrives the same way).
+       With Shift it moves the active control (AJUSTE-TECLA). */
     vp.addEventListener("wheel", function (ev) {
-      if (!(ev.ctrlKey || ev.metaKey)) return;
+      if (!(ev.ctrlKey || ev.metaKey)) {
+        if (ev.shiftKey && pane !== "review") nudgeWheel(ev);
+        return;
+      }
       ev.preventDefault();
       const factor = Math.exp(-(Number(ev.deltaY) || 0) * 0.0025);
       viewerZoomAt(pane, ev.clientX, ev.clientY, state.zoom * factor);

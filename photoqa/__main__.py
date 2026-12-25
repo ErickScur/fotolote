@@ -91,6 +91,12 @@ def main(argv=None):
         elif op == "close":
             tsub.add_argument("--parcial", action="store_true")
     # F41-END
+    # F53-BEGIN
+    ladder = commands.add_parser("ladder", add_help=False, allow_abbrev=False)
+    ladder.add_argument("--destination")
+    ladder.add_argument("--repository")
+    ladder.add_argument("--ensaio", action="extend", nargs="+")
+    # F53-END
     for command in ("test", "compare", "benchmark"):
         sub = commands.add_parser(command, add_help=False)
         sub.add_argument("file")
@@ -195,6 +201,17 @@ def main(argv=None):
             code, data = blind_trial.run(args)
             output = {"ok": code == 0, "data": data}
         # F41-END
+        # F53-BEGIN
+        elif args.command == "ladder":
+            from photoqa import ladder as steps
+
+            code, data = steps.report(
+                destination=args.destination,
+                repository=args.repository,
+                ensaios=args.ensaio,
+            )
+            output = {"ok": code == 0, "data": data}
+        # F53-END
         elif args.command == "test":
             data = inspect(args.file, args.max_pixels)
             code = 0 if data.get("within_limits", True) else 1
