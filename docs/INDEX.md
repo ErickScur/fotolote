@@ -69,7 +69,7 @@ Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). Lote a
 |---|---|---|---|
 | [F43](features/F43.md) | Base de medida e testes confiáveis | — | Em validação |
 | [F44](features/F44.md) | Gravação mais rápida com os mesmos pixels | F43 | Em validação |
-| [F45](features/F45.md) | Entrega sem arquivo vazio nem sobra escondida | F43, F44 | Em execução |
+| [F45](features/F45.md) | Entrega sem arquivo vazio nem sobra escondida | F43, F44 | Em validação |
 | [F46](features/F46.md) | Bancada que responde na hora | F43 | Em validação |
 | [F47](features/F47.md) | Ensaio de 2 mil fotos sem susto | F43, F46 | Em execução |
 | [F48](features/F48.md) | Entrada que avisa e não perde foto | F43, F44, F46 | Em execução |
