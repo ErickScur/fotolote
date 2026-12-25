@@ -7,7 +7,7 @@ import rawpy
 from PIL import Image, ImageOps
 
 from . import autoadjust, tone
-from .color import convert
+from .color import convert, nef_params
 
 LUMA = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
 SUBJECT_DARK = 0.01  # below this a pixel is the black of a stage, never the subject
@@ -99,15 +99,7 @@ def linear_thumbnail(path, kind, size=256):
     """
     if kind == "nef":
         with rawpy.imread(path if hasattr(path, "read") else str(path)) as raw:
-            rgb = raw.postprocess(
-                half_size=True,
-                use_camera_wb=True,
-                use_auto_wb=False,
-                no_auto_bright=True,
-                output_bps=16,
-                gamma=(1, 1),
-                output_color=rawpy.ColorSpace.sRGB,
-            )
+            rgb = raw.postprocess(**nef_params(half_size=True))
         return shrink(rgb.astype(np.float32) / 65535, size).astype(np.float32).clip(0, 1)
     with Image.open(path) as original:
         if original.format not in {"JPEG", "MPO"}:

@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import rawpy
-from PIL import Image
+from PIL import Image, TiffImagePlugin
 
 from photoqa.core import guarded_warnings
 
@@ -67,12 +67,34 @@ READ_ERRORS = (
 )
 
 
+def _data_end(image):
+    """Where the image data of a NEF ends, by the offsets its directories declare."""
+    image.fp.seek(0)
+    header = image.fp.read(8)
+    directories = [image.tag_v2]
+    for offset in image.tag_v2.get(330, ()):  # SubIFDs: the preview and the sensor
+        directory = TiffImagePlugin.ImageFileDirectory_v2(header)
+        image.fp.seek(offset)
+        directory.load(image.fp)
+        directories.append(directory)
+    return max(
+        (
+            start + length
+            for directory in directories
+            for start, length in zip(directory.get(273, ()), directory.get(279, ()), strict=False)
+        ),
+        default=0,
+    )
+
+
 def check_nef(path):
     """Model, capture time and body of a NEF from its header; the sensor is never unpacked."""
     with guarded_warnings(), Image.open(path) as image:
         if image.format != "TIFF" or "NIKON" not in str(image.getexif().get(271)).upper():
             raise ValueError("NEF inválido")
         info = metadata(image)
+        if _data_end(image) > path.stat().st_size:  # LibRaw opens a cut file in silence
+            raise ValueError("NEF incompleto")
     with rawpy.imread(str(path)) as raw:
         if not (raw.sizes.raw_width and raw.sizes.raw_height):
             raise ValueError("Sensor vazio")
@@ -85,6 +107,18 @@ def check_jpeg(path):
         if image.format not in {"JPEG", "MPO"}:
             raise ValueError("JPEG inválido")
         return metadata(image)
+
+
+def dimensions(path):
+    """(width, height) of a photo, from its header alone (D-P4); not turned upright.
+
+    Raises one of `READ_ERRORS` when the header cannot be read.
+    """
+    if path.suffix.lower() == ".nef":
+        with rawpy.imread(str(path)) as raw:
+            return raw.sizes.width, raw.sizes.height
+    with guarded_warnings(), Image.open(path) as image:
+        return image.size
 
 
 def validate(data, kind):

@@ -21,7 +21,7 @@ import rawpy
 from PIL import Image, ImageCms, ImageOps
 
 from . import features, groups, tone
-from .color import SRGB, convert
+from .color import SRGB, convert, nef_params
 from .gallery import write_gallery
 from .inventory import digest, linked, private_output, write_exclusive
 
@@ -68,15 +68,7 @@ def load_linear(path, kind, size):
         with rawpy.imread(str(path)) as raw:
             if raw.sizes.raw_height * raw.sizes.raw_width > MAX_PIXELS:
                 raise ValueError("Dimensões fora do limite")
-            rgb = raw.postprocess(
-                use_camera_wb=True,
-                use_auto_wb=False,
-                no_auto_bright=True,
-                output_bps=16,
-                gamma=(1, 1),
-                output_color=rawpy.ColorSpace.sRGB,
-                half_size=False,
-            )
+            rgb = raw.postprocess(**nef_params(half_size=False))
         return features.shrink(rgb.astype(np.float32) / 65535, size).astype(np.float32).clip(0, 1)
     with Image.open(path) as original:
         return reduce(original, True, size)

@@ -21,7 +21,7 @@ import rawpy
 from PIL import Image
 
 from . import features, geometry, tone
-from .color import SRGB
+from .color import SRGB, nef_params
 from .develop import MAX_PIXELS, encode, load_linear
 from .develop import reduce as develop_reduce  # E1-IMAGEM
 from .inventory import digest, linked
@@ -33,7 +33,7 @@ FREE_SHARE = 0.05
 UNUSED_SECONDS = 30 * 86400
 RENEW_AFTER = 86400  # a used file has its date renewed at most once a day
 # F46: part of every cache key; raise only the kind whose calculation changed
-CALC_VERSION = {"jpeg": 1, "nef": 1}
+CALC_VERSION = {"jpeg": 1, "nef": 2}
 DEFAULT_MAX_SIZE = 1024
 DETAIL_SIZE = 2400  # long side of the enlarged preview asked for when she zooms in (F26)
 DETAIL_WORKERS = 2  # detail previews decoded side by side: they are big
@@ -207,15 +207,7 @@ def _load_proxy_linear(path, kind, max_size, native=False):
             height, width = raw.sizes.raw_height, raw.sizes.raw_width
             if width * height > MAX_PIXELS:
                 raise ValueError("Dimensões fora do limite")
-            rgb = raw.postprocess(
-                half_size=True,
-                use_camera_wb=True,
-                use_auto_wb=False,
-                no_auto_bright=True,
-                output_bps=16,
-                gamma=(1, 1),
-                output_color=rawpy.ColorSpace.sRGB,
-            )
+            rgb = raw.postprocess(**nef_params(half_size=True))
         longest = max(rgb.shape[:2])
         target_size = min(max_size * 2 if native else max_size, max(1, longest))
         small = (

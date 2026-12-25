@@ -91,7 +91,7 @@ def _check_profile(blob):
             raise PendingPair("formato_nao_suportado")
         if image.width * image.height > develop.MAX_PIXELS:
             raise PendingPair("dimensao_acima_do_limite")
-        if not image.info.get("icc_profile") and image.getexif().get_ifd(34665).get(40961) != 1:
+        if not image.info.get("icc_profile") and color.declared(image) is None:
             raise PendingPair("perfil_indeterminado")
 
 
@@ -151,15 +151,7 @@ def _full_linear(blob, kind, max_side):
     with rawpy.imread(io.BytesIO(blob)) as raw:
         if raw.sizes.raw_height * raw.sizes.raw_width > develop.MAX_PIXELS:
             raise PendingPair("dimensao_acima_do_limite")
-        rgb = raw.postprocess(
-            use_camera_wb=True,
-            use_auto_wb=False,
-            no_auto_bright=True,
-            output_bps=16,
-            gamma=(1, 1),
-            output_color=rawpy.ColorSpace.sRGB,
-            half_size=False,
-        )
+        rgb = raw.postprocess(**color.nef_params(half_size=False))
     return features.shrink(rgb.astype(np.float32) / 65535, max_side).astype(np.float32).clip(0, 1)
 
 
