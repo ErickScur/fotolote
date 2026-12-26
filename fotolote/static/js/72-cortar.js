@@ -13,11 +13,17 @@
   const CROP_HINT = "Arraste os cantos ou as bordas para cortar. Arraste fora da moldura para girar. Ctrl+Z desfaz.";
   const CROP_NO_LINE = "O programa não achou uma linha confiável para endireitar esta foto. Gire pela régua.";
   const CROP_UNSURE = "O programa achou uma linha, mas sem confiança suficiente para girar sozinho. Gire pela régua.";
+  /* F68: straighten by drawing a line; a new crop opens in this shape. */
+  const CROP_LINE_HINT = "Trace uma linha sobre o horizonte ou sobre algo em pé. Esc desiste.";
+  const CROP_LINE_MIN = 40;
+  const CROP_DRAG_MIN = 3;  /* F68: less than this is a click with a trembling hand */
+  const CROP_OPEN_RATIO = "3:2";
   const CROP_FAIL = "O programa não conseguiu mostrar a foto inteira para cortar. Feche e abra de novo.";
   const crop = {
     open: false, photoId: null, seq: 0, frameW: 3, frameH: 2, angle: 0, rect: [0, 0, 1, 1],
     ratioKey: "livre", lock: false, flip: false, aspect: null, box: null, gesture: null, auto: true,
     savedSig: "", proposal: null, ready: false, count: 0, dirty: false, url: null,
+    lineMode: false,
   };
 
   function cropRound4(value) {
@@ -183,7 +189,8 @@
     if (!crop.auto) {
       crop.rect = saved.crop.map(Number);
     } else {
-      crop.rect = cropBiggest(crop.frameW / crop.frameH, crop.angle, 0.5, 0.5) || [0, 0, 1, 1];
+      const shape = crop.lock && crop.aspect ? crop.aspect : crop.frameW / crop.frameH;
+      crop.rect = cropBiggest(shape, crop.angle, 0.5, 0.5) || [0, 0, 1, 1];
     }
     if (cropFull(crop.rect) && !crop.angle) crop.rect = [0, 0, 1, 1];
   }
@@ -209,6 +216,7 @@
     byId("btn-crop-lock").setAttribute("aria-pressed", crop.lock ? "true" : "false");
     byId("btn-crop-flip").disabled = CROP_FLIPPABLE.indexOf(crop.ratioKey) < 0;
     byId("btn-crop-auto").disabled = !crop.ready;
+    byId("btn-crop-line").disabled = !crop.ready;
     const untouched = !crop.angle && cropFull(crop.rect) && crop.savedSig === cropSig(CROP_NEUTRAL);
     byId("btn-crop-reset").disabled = untouched;
   }
@@ -272,7 +280,8 @@
   /* One write for the gesture she just finished (nothing when nothing changed). */
   function cropCommit() {
     if (!crop.photoId) return;
-    const geometry = cropGeometry();
+    /* F68: a frame she never touched, with no turn, is no crop (the shape shown is not kept). */
+    const geometry = crop.auto && !crop.angle ? CROP_NEUTRAL : cropGeometry();
     const sig = cropSig(geometry);
     if (sig === crop.savedSig) return;
     crop.savedSig = sig;
@@ -373,6 +382,41 @@
     cropCommit();
   }
 
+  /* ----- F68: a line along the horizon (or anything upright) straightens ----- */
+
+  function cropLineShow(from, to) {
+    const line = byId("crop-line");
+    line.classList.toggle("hidden", !from);
+    if (!from) return;
+    const stage = byId("crop-stage").getBoundingClientRect();
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    line.style.left = (from.x - stage.left).toFixed(2) + "px";
+    line.style.top = (from.y - stage.top).toFixed(2) + "px";
+    line.style.width = Math.hypot(dx, dy).toFixed(2) + "px";
+    line.style.transform = "rotate(" + (Math.atan2(dy, dx) * 180 / Math.PI).toFixed(2) + "deg)";
+  }
+
+  function cropLineMode(on) {
+    crop.lineMode = on;
+    byId("btn-crop-line").setAttribute("aria-pressed", on ? "true" : "false");
+    byId("crop-hint").textContent = on ? CROP_LINE_HINT : CROP_HINT;
+    if (!on) cropLineShow(null);
+  }
+
+  /* The turn that lays the line flat or stands it up, whichever is nearer. */
+  function cropStraighten(from, to) {
+    if (Math.hypot(to.x - from.x, to.y - from.y) < CROP_LINE_MIN) {
+      cropLineShow(null);
+      return;
+    }
+    const angle = Math.atan2(to.y - from.y, to.x - from.x) * 180 / Math.PI;
+    const off = ((angle + 45) % 90 + 90) % 90 - 45;
+    cropLineMode(false);
+    cropNote("");
+    cropSetAngle(crop.angle - off, true);
+  }
+
   /* ----- the frame under the pointer ----- */
 
   function cropHit(x, y) {
@@ -471,15 +515,16 @@
   function cropBegin(ev) {
     if (!crop.open || !crop.box || (ev.button && ev.button > 0)) return;
     const at = cropPointer(ev);
-    const kind = cropHit(at.x, at.y);
-    if (kind !== "turn") crop.auto = false;
+    const kind = crop.lineMode ? "line" : cropHit(at.x, at.y);
+    const auto = crop.auto;
+    if (kind !== "turn" && kind !== "line") crop.auto = false;
     const stage = byId("crop-stage");
     if (typeof stage.setPointerCapture === "function" && ev.pointerId !== undefined) {
       try { stage.setPointerCapture(ev.pointerId); } catch (_e) { /* not a real pointer */ }
     }
     const centre = { x: crop.box.left + crop.box.width / 2, y: crop.box.top + crop.box.height / 2 };
     crop.gesture = {
-      kind: kind, start: crop.rect.slice(), angle: crop.angle, at: at,
+      kind: kind, start: crop.rect.slice(), angle: crop.angle, at: at, auto: auto, to: at,
       first: Math.atan2(at.y - centre.y, at.x - centre.x), centre: centre,
     };
     saveRender();  /* F33 */
@@ -491,6 +536,13 @@
     if (!g || !crop.box) return;
     const at = cropPointer(ev);
     const box = crop.box;
+    if (!g.moved && Math.hypot(at.x - g.at.x, at.y - g.at.y) < CROP_DRAG_MIN) return;  /* F68 */
+    g.moved = true;
+    if (g.kind === "line") {
+      g.to = at;
+      cropLineShow(g.at, at);
+      return;
+    }
     if (g.kind === "turn") {
       let delta = (Math.atan2(at.y - g.centre.y, at.x - g.centre.x) - g.first) * 180 / Math.PI;
       delta = ((delta + 540) % 360) - 180;
@@ -521,10 +573,19 @@
     if (!g) return;
     crop.gesture = null;
     saveRender();  /* F33 */
+    if (g.kind === "line") {
+      if (keep) cropStraighten(g.at, g.to); else cropLineMode(false);
+      return;
+    }
     if (!keep) {
       crop.rect = g.start;
       crop.angle = g.angle;
       cropRender();
+      return;
+    }
+    /* F68: a click is not a change (the default 3:2 stays unwritten). */
+    if (!g.moved) {
+      crop.auto = g.auto;
       return;
     }
     cropCommit();
@@ -535,6 +596,11 @@
   function cropInfoUrl(photo) {
     return "/api/sessions/" + encodeURIComponent(state.sessionId)
       + "/photos/" + encodeURIComponent(photo.id) + "/geometry";
+  }
+
+  /* A chosen shape follows the photo (lying or upright) once its real size is known. */
+  function cropReshape() {
+    if (crop.lock && crop.ratioKey !== "livre") crop.aspect = cropAspectFor(crop.ratioKey);
   }
 
   async function cropOpen() {
@@ -550,15 +616,17 @@
     crop.proposal = null;
     crop.gesture = null;
     crop.dirty = false;
-    crop.ratioKey = "livre";
-    crop.lock = false;
-    crop.aspect = null;
     crop.flip = false;
     crop.frameW = 3;
     crop.frameH = 2;
+    /* F68: a photo never cropped opens locked in 3:2, without writing anything. */
+    const fresh = !cropSavedOf(photo).crop;
+    crop.ratioKey = fresh ? CROP_OPEN_RATIO : "livre";
+    crop.lock = fresh;
+    crop.aspect = fresh ? cropAspectFor(CROP_OPEN_RATIO) : null;
     cropNote("");
     byId("crop-status").textContent = "";
-    byId("crop-hint").textContent = CROP_HINT;
+    cropLineMode(false);
     byId("crop-stage").classList.remove("hidden");
     byId("crop-controls").classList.remove("hidden");
     byId("btn-crop-open").setAttribute("aria-pressed", "true");
@@ -578,6 +646,7 @@
       crop.frameW = Number(frame.largura);
       crop.frameH = Number(frame.altura);
     }
+    cropReshape();
     crop.proposal = results[0] ? results[0].proposta || null : null;
     crop.ready = true;
     cropLoadFrom(cropSavedOf(currentPhoto() || photo));
@@ -592,8 +661,9 @@
       if (!results[0] && img.naturalWidth && img.naturalHeight) {
         crop.frameW = img.naturalWidth;
         crop.frameH = img.naturalHeight;
+        cropReshape();
         cropLayout();
-        cropRender();
+        cropAfterChange();
       }
     } else {
       byId("crop-status").textContent = CROP_FAIL;
@@ -608,7 +678,8 @@
     if (!crop.open) return;
     if (turning) cropCommit();
     if (turning) saveRender();
-    if (crop.gesture) cropEnd(true);
+    if (crop.gesture) cropEnd(crop.gesture.kind !== "line");  /* F68 */
+    cropLineMode(false);
     crop.open = false;
     crop.seq += 1;
     byId("crop-stage").classList.add("hidden");
@@ -657,6 +728,8 @@
   byId("btn-crop-open-bar").addEventListener("click", cropToggle);
   byId("btn-crop-done").addEventListener("click", function () { cropClose(true); });
   byId("btn-crop-auto").addEventListener("click", cropAuto);
+  byId("crop-line").classList.add("hidden");
+  byId("btn-crop-line").addEventListener("click", function () { cropLineMode(!crop.lineMode); });
   byId("btn-crop-reset").addEventListener("click", cropReset);
   byId("btn-crop-flip").addEventListener("click", cropFlip);
   byId("btn-crop-lock").addEventListener("click", cropToggleLock);
@@ -714,7 +787,9 @@
       cropClose(true);
     } else if (crop.open && key === "Escape") {
       stop();
-      if (crop.gesture) cropEnd(false); else cropClose(true);
+      if (crop.gesture) cropEnd(false);
+      else if (crop.lineMode) cropLineMode(false);
+      else cropClose(true);
     }
   }, true);
   /* CROP-UI-END */

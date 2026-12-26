@@ -501,6 +501,7 @@
                   <span class="crop-handle crop-h-sw"></span><span class="crop-handle crop-h-s"></span><span class="crop-handle crop-h-se"></span>
                 </div>
               </div>
+              <div id="crop-line" class="crop-line hidden" aria-hidden="true"></div>
               <p id="crop-hint" class="crop-hint" role="status" aria-live="polite"></p>
             </div>
             <!-- CROP-UI-END -->
@@ -756,6 +757,7 @@
                     <span class="crop-degree" aria-hidden="true">°</span>
                   </div>
                   <div class="crop-row">
+                    <button type="button" id="btn-crop-line" class="btn btn-secondary" aria-pressed="false" disabled title="Endireita a foto por uma linha que você traça sobre ela">Traçar linha</button>
                     <button type="button" id="btn-crop-auto" class="btn btn-secondary" disabled title="Endireita a foto pela linha do horizonte, quando o programa encontra uma">Automático</button>
                   </div>
                   <p id="crop-auto-note" class="helper-text crop-note" role="status" aria-live="polite"></p>

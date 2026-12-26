@@ -7063,6 +7063,7 @@ test("F26: R does nothing while she types in a text field, and the button opens 
 test("F26: dragging a corner resizes the frame and writes once, only when she lets go", async () => {
   const { h } = await cropBench();
   await cropOpen(h);
+  await h.el("btn-crop-ratio-livre").emit("click"); // F68: abre em 3:2
   await cropDrag(h, cAt(h, 0, 0), cAt(h, 0.2, 0.1), { up: false });
   let r = cropRect(h);
   cNear(r[0], 0.2, 0.01);
