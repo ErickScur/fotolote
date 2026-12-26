@@ -26,6 +26,7 @@ from . import (
     alerts,
     applog,
     archive,
+    closeup,
     export,
     folderpicker,
     frozen,
@@ -1493,6 +1494,8 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
     def publish_restored(self, rev):
         if not self.register_session(rev, current=False):  # the program is closing
             rev.close()
+            return
+        self._learn()  # F58: the restore kept no automatic edit; measure it again
 
     # F34-END
 
@@ -2041,11 +2044,25 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 self._handle_white_point(m_white.group(1), m_white.group(2), payload)
                 return
 
+            m_face = re.fullmatch(  # CONTA-GOTAS
+                r"/api/sessions/([A-Za-z0-9_]+)/photos/([A-Za-z0-9_]+)/face-light", path
+            )
+            if m_face:
+                self._handle_face_light(m_face.group(1), m_face.group(2), payload)
+                return
+
             m_crop = re.fullmatch(
                 r"/api/sessions/([A-Za-z0-9_]+)/photos/([A-Za-z0-9_]+)/recorte", path
             )
             if m_crop:
                 self._handle_crop(m_crop.group(1), m_crop.group(2), payload)
+                return
+
+            m_close = re.fullmatch(  # DETALHE (F59)
+                r"/api/sessions/([A-Za-z0-9_]+)/photos/([A-Za-z0-9_]+)/de-perto", path
+            )
+            if m_close:
+                self._handle_closeup(m_close.group(1), m_close.group(2), payload)
                 return
 
             m_draft_prev = re.fullmatch(
@@ -2699,6 +2716,30 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         except ValueError as refused:  # plain sentences written for the screen
             self._send_json(400, {"erro": str(refused)})
 
+    def _handle_face_light(self, session_id, source_id, payload):  # F58: saves nothing
+        point = [payload.get("x"), payload.get("y")]
+        if any(type(v) not in (int, float) or not 0 <= v <= 1 for v in point):  # NaN too
+            self._send_json(400, {"erro": tone.WHITE_POINT_BAD})
+            return
+        try:
+            rev = self.server.get_session(session_id)
+            info = rev.get_source_for_preview(source_id)
+            with _saying_why(PREVIEW_FAILED_TEXT):
+                self._check_unchanged(info)
+                level = self.server.cache.point_light(
+                    info["source_dir"],
+                    info["rel_path"],
+                    info["kind"],
+                    info["sha256"],
+                    info["controls"].get("geometry"),
+                    *point,
+                )
+            current = tone.normalize_controls(info["controls"])["exposure_ev"]
+            automatic = rev.automatic_exposure(source_id)
+            self._send_json(200, tone.face_light(level, automatic, current))
+        except ValueError as refused:  # plain sentences written for the screen
+            self._send_json(400, {"erro": str(refused)})
+
     # CONTA-GOTAS-END
 
     # DETALHE-BEGIN: a piece of the photo at 100%, never under the server lock
@@ -2774,6 +2815,65 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         ):
             raise ValueError(CROP_REFUSED_TEXT)
         return number("x"), number("y"), side("largura"), side("altura"), mode
+
+    def _handle_closeup(self, session_id, source_id, payload):
+        """F59: the piece of this photo that matches a point of `referencia`; only reads."""
+        try:
+            x, y, width, height, _ = self._crop_request(
+                {key: payload.get(key) for key in ("x", "y", "largura", "altura")}
+            )
+            reference_id = payload.get("referencia")
+            if not isinstance(reference_id, str) or not re.fullmatch(r"\w+", reference_id):
+                raise ValueError(CROP_REFUSED_TEXT)
+            rev = self.server.get_session(session_id)
+            info = rev.get_source_for_preview(source_id)
+            found = True
+            if reference_id != source_id:
+                other = rev.get_source_for_preview(reference_id)
+                x, y, found = closeup.relocate(
+                    self._reduced(other),
+                    self._reduced(info),
+                    (x, y),
+                    other["controls"].get("geometry"),
+                    info["controls"].get("geometry"),
+                )
+            image, box = self.server.cache.native_crop(
+                info["source_dir"],
+                info["rel_path"],
+                info["kind"],
+                info["sha256"],
+                info["controls"],
+                x,
+                y,
+                width,
+                height,
+            )
+            buffer = io.BytesIO()
+            image.save(buffer, "PNG", compress_level=0, icc_profile=SRGB.tobytes())
+        except session.SessionNotFound as missing:
+            self._send_json(404, {"erro": str(missing)})
+            return
+        except ValueError as refused:  # plain messages written for the screen
+            self._send_json(400, {"erro": str(refused)})
+            return
+        except Exception:  # noqa: BLE001 - decoder errors carry paths: never shown
+            self._send_json(400, {"erro": CROP_FAILED_TEXT})
+            return
+        box.update(x=x, y=y, achou=found)
+        self._send_bytes(
+            200,
+            "image/png",
+            buffer.getvalue(),
+            extra_headers={"Cache-Control": "no-store", "X-Fotolote-Recorte": json.dumps(box)},
+        )
+
+    def _reduced(self, info):
+        """The reduced linear picture of the preview, before crop, turn and adjustments."""
+        cache = self.server.cache
+        preview.validate_outside_source(cache.cache_dir, info["source_dir"])
+        path = info["source_dir"] / info["rel_path"]
+        cache._check_source(path, info["sha256"])
+        return cache._linear_base(path, info["kind"], info["sha256"], None)
 
     # DETALHE-END
 

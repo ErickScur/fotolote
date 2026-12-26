@@ -82,8 +82,8 @@ Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13
 | [F55](features/F55.md) | Acertar poucas fotos e o resto acompanhar | F09, F53 | Proposta |
 | [F56](features/F56.md) | Contraste, matiz e vibração | F10 | Em validação |
 | [F57](features/F57.md) | Estouro, pretos e sombras no automático | F22, F53 | Proposta |
-| [F58](features/F58.md) | Luz certa pelo rosto | F22, F56 | Aprovada |
-| [F59](features/F59.md) | Conferir rostos sem dar zoom | F49 | Aprovada |
+| [F58](features/F58.md) | Luz certa pelo rosto | F22, F56 | Em execução |
+| [F59](features/F59.md) | Conferir rostos sem dar zoom | F49 | Em execução |
 | [F60](features/F60.md) | Aprender com entregas antigas | F09, F38 | Proposta |
 | [F61](features/F61.md) | À venda na mesma noite | F13, F45 | Proposta |
 | [F62](features/F62.md) | Pedidos, nomes e ficha do evento | F06, F13 | Proposta |

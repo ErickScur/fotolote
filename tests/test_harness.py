@@ -190,7 +190,7 @@ def test_regions_of_one_file_only_clash_when_equal(project):
         ("fichas: F01 F02", "fichas: F01 F02 F03", "F03 não tem frente"),
         ("fichas: F01 F02", "fichas: F01", "F02 tem frente"),
         ("F02", "F18", "Hipótese"),
-        ("F02", "F59", "depende de F58"),
+        ("F02", "F74", "depende de F72"),
         ("F02", "F99", "índice"),
     ],
 )
