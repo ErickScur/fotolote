@@ -15,7 +15,7 @@ from pathlib import Path
 from . import __version__
 
 RESULT_NAME = "resultado.json"
-STEPS = ("pagina", "estaticos", "rawpy", "previa", "gravacao")
+STEPS = ("pagina", "estaticos", "rawpy", "rosto", "previa", "gravacao")
 
 
 class _NoFaces:
@@ -40,6 +40,41 @@ def _write_photos(folder):
         Image.fromarray(np.clip(pixels, 0, 255).astype(np.uint8), "RGB").save(
             folder / f"teste_{index}.jpg", "JPEG", exif=exif, icc_profile=icc, quality=92
         )
+
+
+def draw_face(draw, x, y, width):
+    """A plain drawn face, about `width` pixels wide, that the detector finds."""
+
+    def oval(dx, dy, rx, ry, fill):
+        left, top = x + (dx - rx) * width, y + (dy - ry) * width
+        draw.ellipse([left, top, x + (dx + rx) * width, y + (dy + ry) * width], fill=fill)
+
+    skin = (205, 160, 130)
+    oval(0, -0.12, 0.58, 0.68, (50, 35, 25))  # hair
+    oval(0, 0.02, 0.48, 0.63, skin)
+    for side in (-0.2, 0.2):
+        oval(side, -0.11, 0.14, 0.075, (170, 125, 100))
+        oval(side, -0.1, 0.1, 0.05, (235, 230, 225))
+        oval(side, -0.1, 0.048, 0.048, (40, 25, 20))
+        oval(side, -0.22, 0.14, 0.03, (70, 45, 30))
+    oval(0, 0.1, 0.055, 0.14, (180, 132, 105))
+    oval(0, 0.2, 0.09, 0.04, (165, 115, 92))
+    oval(0, 0.36, 0.17, 0.055, (150, 65, 65))
+    oval(0, 0.35, 0.14, 0.012, (80, 30, 30))
+
+
+def _check_faces():
+    """The real detector, with the model that goes inside the program, finds a drawn face."""
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    from . import alerts
+
+    picture = Image.new("RGB", (1024, 683), (90, 110, 130))
+    draw_face(ImageDraw.Draw(picture), 500, 340, 120)
+    detector = alerts.YuNetFaceDetector(model_path=alerts.MODEL_FILE)
+    found = alerts.find_faces(np.asarray(picture), detector)
+    return detector.available and len(found["caixas"]) == 1
 
 
 def _check_rawpy():
@@ -81,6 +116,7 @@ def _run(work, out):
     state.mkdir()
     _write_photos(source)
     steps["rawpy"] = _check_rawpy()
+    steps["rosto"] = _check_faces()
     steps["pagina"], steps["estaticos"] = _check_server(state / "servidor.sqlite", state / "web")
     rev = session.create_session(state / "ensaio.sqlite", source, detector=_NoFaces())
     try:

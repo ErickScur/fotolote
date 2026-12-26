@@ -110,7 +110,7 @@ def test_create_session_refuses_db_inside_source_and_preserves_originals(tmp_pat
     try:
         with closing(sqlite3.connect(db_path)) as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-        assert version == session.SCHEMA_VERSION == 13
+        assert version == session.SCHEMA_VERSION == 14
 
         state = rev.get_state()
         assert state["summary"]["total_photos"] == 13
@@ -432,7 +432,8 @@ def test_create_session_default_detector_instantiates_yunet_once(tmp_path, monke
 
     model_file = tmp_path / "yunet_default.onnx"
     model_file.write_bytes(b"synthetic-onnx")
-    monkeypatch.setenv("FOTOLOTE_YUNET_MODEL", str(model_file))
+    monkeypatch.setattr(alerts, "MODEL_FILE", model_file)  # F77: nenhuma variável escolhe
+    monkeypatch.setattr(alerts, "MODEL_SHA256", hashlib.sha256(b"synthetic-onnx").hexdigest())
 
     create_calls = {"count": 0}
 
@@ -445,7 +446,7 @@ def test_create_session_default_detector_instantiates_yunet_once(tmp_path, monke
 
     class CountingYN:
         @staticmethod
-        def create(model, config, size, score_thresh, nms_thresh, top_k):
+        def create(*args):
             create_calls["count"] += 1
             return DummyEngine()
 
@@ -541,7 +542,7 @@ def test_new_database_has_v4_schema_with_export_and_preset_tables(tmp_path):
         "queue_state",
     } <= table_names(db)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 14
     assert not list(db.parent.glob("*.v1*"))  # fresh databases need no backup
 
 
@@ -562,7 +563,7 @@ def test_v1_database_is_backed_up_then_migrated_keeping_sessions_intact(tmp_path
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
     assert "export_jobs" not in table_names(backup)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 14
     assert {"export_jobs", "export_items", "presets", "preset_applications"} <= table_names(db)
     assert {t: dump(db, t) for t in before} == before
 
@@ -610,12 +611,12 @@ def test_future_versions_are_still_refused_and_left_untouched(tmp_path):
     db = tmp_path / "estado" / "futuro.sqlite"
     db.parent.mkdir()
     with closing(sqlite3.connect(db)) as conn:
-        conn.execute("PRAGMA user_version = 14")
+        conn.execute("PRAGMA user_version = 15")
         conn.commit()
     with pytest.raises(ValueError):
         session.load_session(db)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
     assert not list(db.parent.glob("*.bak"))
 
 
@@ -643,7 +644,7 @@ def test_failed_backup_or_integrity_check_leaves_original_database_untouched(tmp
     with session.load_session(db, "s_old", detector=FakeFaceDetector()):
         pass
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 14
 
 
 def test_m1_concurrent_opens_of_a_v1_database_migrate_once_with_a_single_backup(tmp_path):
@@ -670,7 +671,7 @@ def test_m1_concurrent_opens_of_a_v1_database_migrate_once_with_a_single_backup(
     assert errors == []
     assert len([p for p in db.parent.iterdir() if ".v1" in p.name]) == 1
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 14
 
 
 def test_m1_locked_database_gives_portuguese_error_and_no_orphan_backup(tmp_path):
@@ -885,7 +886,7 @@ def test_v2_database_migrates_to_v3_with_backup_and_keeps_the_session(tmp_path):
     with closing(sqlite3.connect(backup)) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 14
     assert {"presets", "preset_applications"} <= table_names(db)
     assert {t: dump(db, t) for t in before} == before
 
@@ -919,7 +920,7 @@ def test_v3_database_migrates_to_v4_with_backup_and_keeps_everything(tmp_path):
     with closing(sqlite3.connect(backup)) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 14
         cols = {r[1] for r in conn.execute("PRAGMA table_info(queue_entries)")}
         state_cols = {r[1] for r in conn.execute("PRAGMA table_info(queue_state)")}
     assert cols >= {
@@ -2025,7 +2026,7 @@ def test_preview_calculates_without_writing(tmp_path):
     assert rev.get_state() == before
 
 
-def test_one_file_read_per_photo_and_one_detection(tmp_path, monkeypatch):
+def test_one_file_read_per_photo_and_no_new_detection(tmp_path, monkeypatch):
     detector = NoFaces()
     rev, _ = open_scene(tmp_path, detector=detector)
     gid, ref_id = gref(rev)
@@ -2041,27 +2042,27 @@ def test_one_file_read_per_photo_and_one_detection(tmp_path, monkeypatch):
     rev.apply_group_controls(gid, REF_CONTROLS, mode="adaptar", reference_source_id=ref_id)
     # SESSAO-RAPIDA: at most one read per photo (none for those already kept in memory)
     assert sorted(reads) == sorted(set(reads)) and len(reads) <= 5
-    assert detector.calls == 5
+    assert detector.calls == 0  # F77: os rostos já foram procurados ao abrir
     reads.clear()
     rev.preview_group_apply(gid, REF_CONTROLS, mode="adaptar", reference_source_id=ref_id)
     assert reads == []  # SESSAO-RAPIDA: kept in memory, the files are not read again
 
 
-def test_subject_measure_is_face_with_detector_and_centre_without(tmp_path):
+def test_subject_measure_is_centre_with_and_without_detector(tmp_path):
     rev, _ = open_scene(tmp_path, detector=SubjectBox(), name="com_rosto")
     gid, ref_id = gref(rev)
     preview = rev.preview_group_apply(gid, REF_CONTROLS, mode="adaptar", reference_source_id=ref_id)
-    assert preview["medida"] == "rosto"
+    assert preview["medida"] == "centro"  # F77: achar rosto não muda a luz; a F78 liga
     done = rev.apply_group_controls(gid, REF_CONTROLS, mode="adaptar", reference_source_id=ref_id)
     photos = [p for p in done["state"]["photos"] if p["id"] != ref_id]
-    assert {p["adaptacao"]["medida"] for p in photos} == {"rosto"}
+    assert {p["adaptacao"]["medida"] for p in photos} == {"centro"}
     rev2, _ = open_scene(tmp_path, name="sem_detector")
     gid2, ref2 = gref(rev2)
     reach = rev2.preview_group_apply(gid2, REF_CONTROLS, mode="adaptar", reference_source_id=ref2)
     assert reach["medida"] == "centro"
 
 
-def test_mixed_measure_is_reported_as_mista(tmp_path):
+def test_faces_in_only_some_photos_keep_the_centre_measure(tmp_path):
     class Half:
         available = True
         n = 0
@@ -2074,7 +2075,7 @@ def test_mixed_measure_is_reported_as_mista(tmp_path):
     gid, ref_id = gref(rev)
     Half.n = 0
     preview = rev.preview_group_apply(gid, REF_CONTROLS, mode="adaptar", reference_source_id=ref_id)
-    assert preview["medida"] == "mista"
+    assert preview["medida"] == "centro"  # F77: a F78 volta a usar o rosto
 
 
 def test_default_reference_is_the_group_reference_and_originals_stay_intact(tmp_path):
@@ -2123,7 +2124,7 @@ def test_v5_database_migrates_to_v6_with_the_adaptation_table(tmp_path):
         assert all(p["adaptacao"] is None for p in rev.get_state()["photos"])
     assert "auto_adjustments" in table_names(db)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == session.SCHEMA_VERSION == 14
     assert (db.parent / "v5.sqlite.v5.bak").exists()
 
 
@@ -2321,7 +2322,7 @@ def chosen_ids(body):
 
 def test_stack_schema_is_v7_and_new_databases_have_the_tables(tmp_path):
     rev, _ = open_stack_session(tmp_path)
-    assert session.SCHEMA_VERSION == 13
+    assert session.SCHEMA_VERSION == 14
     assert {"stacks", "stack_members", "stack_state"} <= table_names(rev.db_path)
     body = rev.get_stacks()
     assert body["pilhas"] == [] and body["construida"] is False
@@ -2346,7 +2347,7 @@ def test_v6_database_migrates_to_v7_keeping_data(tmp_path):
     migrated = session.load_session(db, sid, detector=FakeFaceDetector())
     assert {"stacks", "stack_members", "stack_state"} <= table_names(db)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
     assert stripped(migrated.get_state()) == before
     assert list(db.parent.glob("*.bak*")) or list(db.parent.glob("*.v6*"))
 
@@ -2875,7 +2876,7 @@ def test_manager_build_never_changes_decisions_or_the_export_plan(tmp_path, mana
     assert {p.name: sha256_of(p) for p in source.iterdir()} == hashes
 
 
-def test_manager_uses_the_face_box_when_the_detector_finds_one(tmp_path, manager):
+def test_manager_does_not_search_for_faces_again(tmp_path, manager):
     rev, _ = open_burst_session(tmp_path)
     calls = []
 
@@ -2890,7 +2891,7 @@ def test_manager_uses_the_face_box_when_the_detector_finds_one(tmp_path, manager
     mgr = manager()
     mgr.build(rev)
     wait_stack_state(mgr, rev, "pronta")
-    assert len(calls) == 9 and len(rev.get_stacks()["pilhas"]) == 2
+    assert calls == [] and len(rev.get_stacks()["pilhas"]) == 2
 
 
 def test_shutdown_stops_a_running_build_without_writing(tmp_path):
@@ -3093,10 +3094,10 @@ def approved_names(rev):
 
 def test_schema_is_v8_with_the_dismissal_table(tmp_path):
     rev, _ = open_l05(tmp_path, flat=False)
-    assert session.SCHEMA_VERSION == 13
+    assert session.SCHEMA_VERSION == 14
     assert "alert_dismissals" in table_names(rev.db_path)
     with closing(sqlite3.connect(rev.db_path)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
         cols = [r[1] for r in conn.execute("PRAGMA table_info(alert_dismissals)")]
     assert cols == ["source_id", "session_id", "alert", "revision_id", "created_at"]
 
@@ -3135,7 +3136,7 @@ def test_v7_database_migrates_to_v8_with_a_checked_copy_and_loses_nothing(tmp_pa
                 conn.execute(f"SELECT {kept[table]} FROM {table} ORDER BY 1, 2").fetchall() == rows
             )
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
         for table, rows in dumped.items():
             assert (
                 conn.execute(f"SELECT {kept[table]} FROM {table} ORDER BY 1, 2").fetchall() == rows
@@ -4090,7 +4091,7 @@ def test_f22_new_session_never_darkens_a_backlit_subject(tmp_path):
     }
 
 
-def test_f22_a_found_face_decides_the_exposure(tmp_path):
+def test_f77_a_found_face_does_not_change_the_exposure(tmp_path):
     def build(name, detector):
         source = tmp_path / name
         source.mkdir()
@@ -4104,7 +4105,7 @@ def test_f22_a_found_face_decides_the_exposure(tmp_path):
 
     centre = build("sem_rosto", NoFaces())
     face = build("com_rosto", SubjectBox())
-    assert min(face) > max(centre) > 0.0
+    assert face == centre and min(centre) > 0.0
 
 
 def test_f22_redo_changes_only_untouched_photos_in_one_undo_step(tmp_path, monkeypatch):
@@ -4557,7 +4558,7 @@ def test_v7_step_accepts_a_dismissal_table_that_is_already_there(tmp_path):
     again = session.load_session(db, sid, detector=MarkedFace())
     assert state_photo(again, "A_04.jpg")["avisos_dispensados"] == ["Branco sem detalhe"]
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
 
 
 # ---------------------------------------------------------------- M2: undo limits by kind
@@ -5612,7 +5613,7 @@ def revision_index_used(db):
 
 def test_v9_finds_the_last_revision_of_a_photo_by_index(tmp_path):
     rev, _ = open_l05(tmp_path, flat=False)
-    assert session.SCHEMA_VERSION == 13 and revision_index_used(rev.db_path)
+    assert session.SCHEMA_VERSION == 14 and revision_index_used(rev.db_path)
     rev.close()
 
 
@@ -5632,7 +5633,7 @@ def test_v8_database_migrates_to_v9_with_the_revision_index_and_a_backup(tmp_pat
     assert revision_index_used(db)
     assert [p.name for p in db.parent.iterdir() if ".v8" in p.name] == [db.name + ".v8.bak"]
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
 
 
 # SESSAO-RAPIDA-END

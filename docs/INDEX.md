@@ -92,7 +92,7 @@ Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13
 | [F65](features/F65.md) | Espaço, cópias e lista de ensaios | F20, F34 | Proposta |
 | [F66](features/F66.md) | Relógio das duas câmeras | F03, F48 | Proposta |
 | [F67](features/F67.md) | Resolução cheia quando o JPG é pequeno | F48 | Proposta |
-| [F68](features/F68.md) | Cortar e endireitar rápido | F07, F26 | Proposta |
+| [F68](features/F68.md) | Cortar e endireitar rápido | F07, F26 | Em validação |
 | [F69](features/F69.md) | Cortar sem decepar e corrigir a lente | F07, F53, F68, F77 | Proposta |
 | [F70](features/F70.md) | ISO alto mais limpo | F30, F44 | Proposta |
 | [F71](features/F71.md) | Cor fiel no NEF e na impressão | F06, F48 | Proposta |
@@ -101,7 +101,7 @@ Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13
 | [F74](features/F74.md) | Outras plataformas e fluxos | F13, F72 | Proposta |
 | [F75](features/F75.md) | Tela em partes para trabalho em paralelo | — | Em validação |
 | [F76](features/F76.md) | Modelos dela | F10, F09 | Em validação |
-| [F77](features/F77.md) | Achar os rostos sozinho | F05, F44 | Proposta |
+| [F77](features/F77.md) | Achar os rostos sozinho | F05, F44 | Em validação |
 | [F78](features/F78.md) | Luz automática pelos rostos | F22, F58, F77 | Proposta |
 | [F79](features/F79.md) | Comparar já no rosto | F59, F77 | Proposta |
 

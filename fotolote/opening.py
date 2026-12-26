@@ -13,6 +13,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 from pathlib import PurePosixPath
 
 from . import features, inventory
@@ -119,11 +120,17 @@ def validate_only(data, item):
     inventory.validate(data, item["kind"])
 
 
-def thumbnail_and_measure(data, item):
-    """(linear thumbnail, measurements) of a photo from its bytes; a reference is validated."""
+def thumbnail_and_measure(data, item, find=None):
+    """(linear thumbnail, measurements) of a photo from its bytes; a reference is validated.
+
+    `find`, when given, receives the picture to search faces on, made by the same reading.
+    """
     if item["reference"]:
         return validate_only(data, item)
-    thumb = features.linear_thumbnail(io.BytesIO(data), item["kind"])
+    with features.face_views() if find else nullcontext([]) as views:
+        thumb = features.linear_thumbnail(io.BytesIO(data), item["kind"])
+    if views:  # searched here and dropped: 2 000 of these pictures would not fit
+        find(views[0])
     return thumb, features.measure(io.BytesIO(data), item["kind"], thumb=thumb)
 
 

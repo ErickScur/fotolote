@@ -41,7 +41,7 @@ from . import (
 from .preview import validate_outside_source
 from .selection import SelectionRefused
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 LENS_NOTE = {
     "ligada": False,
     "texto": "Correção de lente desligada: não há perfil confiável para esta lente.",
@@ -777,6 +777,27 @@ def _step_v12_to_v13(conn):
 # AVISO-JPG-END
 
 
+# FACES-BEGIN: where the faces are (F77) and the clock of each camera (F66, born empty)
+FACES_SCHEMA_SQL = (
+    """CREATE TABLE IF NOT EXISTS photo_faces (
+        source_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, sha256 TEXT NOT NULL,
+        detector TEXT NOT NULL, estado TEXT NOT NULL, caixas_json TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS camera_clock (
+        session_id TEXT NOT NULL, camera TEXT NOT NULL, seconds INTEGER NOT NULL,
+        PRIMARY KEY (session_id, camera))""",
+)
+FACE_STOP_SECONDS = 5.0
+FACE_PAUSE_SECONDS = 0.5  # while photos are being recorded
+
+
+def _step_v13_to_v14(conn):
+    for statement in FACES_SCHEMA_SQL:
+        conn.execute(statement)
+
+
+# FACES-END
+
+
 # Each step upgrades the schema from `key` to `key + 1`; add one step per new SCHEMA_VERSION.
 MIGRATIONS = {
     1: _step_v1_to_v2,
@@ -791,6 +812,7 @@ MIGRATIONS = {
     10: _step_v10_to_v11,  # F33
     11: _step_v11_to_v12,  # F09
     12: _step_v12_to_v13,  # F48
+    13: _step_v13_to_v14,  # F77
 }
 
 
@@ -938,6 +960,8 @@ def _create_database(conn):
             _step_v11_to_v12(conn)
         if SCHEMA_VERSION >= 13:
             _step_v12_to_v13(conn)
+        if SCHEMA_VERSION >= 14:
+            _step_v13_to_v14(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         conn.commit()
     except BaseException:
@@ -1106,8 +1130,14 @@ class ReviewSession:
         self._detector = alerts.YuNetFaceDetector() if detector is None else detector
         self._lock = threading.RLock()
         self._unmarked = set()  # F33: changed photos whose mark could not be written yet
+        # FACES-BEGIN
+        self._faces_stop = threading.Event()
+        self._faces_thread = None
+        self._faces_searching = False
+        # FACES-END
 
     def close(self):
+        self.stop_face_search()  # FACES
         with self._lock:
             self._conn.close()
 
@@ -1116,6 +1146,178 @@ class ReviewSession:
 
     def __exit__(self, exc_type, exc, tb):
         self.close()
+
+    # FACES-BEGIN (C1): the faces kept, and the search of a session made before them
+    def _can_find_faces(self):
+        return bool(getattr(self._detector, "available", True))
+
+    def face_boxes(self, source_id):
+        """{"estado", "caixas"} of one photo, on the original upright frame (no crop or turn).
+
+        `estado`: "ok", "sem_rosto" or "falha" when searched; else "pendente", or
+        "indisponivel" without a detector. Boxes: {"x", "y", "w", "h", "score"}, 0..1.
+        `alerts.faces_as_shown` puts them on the photo as it is shown.
+        """
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT f.estado, f.caixas_json FROM photo_faces f "
+                "JOIN sources s ON s.id = f.source_id AND s.sha256 = f.sha256 "
+                "WHERE s.session_id = ? AND s.id = ? AND f.detector = ?",
+                (self.session_id, source_id, alerts.DETECTOR_VERSION),
+            ).fetchone()
+        if row is None:
+            estado = "pendente" if self._can_find_faces() else "indisponivel"
+            return {"estado": estado, "caixas": []}
+        return {"estado": row["estado"], "caixas": json.loads(row["caixas_json"])}
+
+    def _faces_for_frame(self, source_id, controls, sess, row):
+        """The kept boxes on the photo as it is shown, in the form `detect_faces` answers."""
+        found = self.face_boxes(source_id)
+        boxes = found["caixas"]
+        change = (controls or {}).get("geometry")
+        if boxes and change:
+            thumb = self._linear_thumb(sess, row)
+            if thumb is None:
+                boxes = []
+            else:
+                boxes = alerts.faces_as_shown(boxes, change, thumb.shape[1], thumb.shape[0])
+        status = found["estado"] if found["estado"] != "pendente" else "indisponivel"
+        return {"boxes": boxes, "status": status}
+
+    def _save_faces(self, source_id, sha256, found):
+        self._conn.execute(
+            "INSERT OR REPLACE INTO photo_faces "
+            "(source_id, session_id, sha256, detector, estado, caixas_json) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                source_id,
+                self.session_id,
+                sha256,
+                alerts.DETECTOR_VERSION,
+                found["estado"],
+                json.dumps(found["caixas"]),
+            ),
+        )
+
+    def _faces_searched(self):
+        """{(photo, content hash): estado} of what the detector of this version looked at."""
+        return {
+            (r["source_id"], r["sha256"]): r["estado"]
+            for r in self._conn.execute(
+                "SELECT source_id, sha256, estado FROM photo_faces "
+                "WHERE session_id = ? AND detector = ?",
+                (self.session_id, alerts.DETECTOR_VERSION),
+            )
+        }
+
+    def _faces_progress(self, photos):
+        """C2: {"estado", "feitas", "total"} over the readable rows of the session.
+
+        `feitas` counts only photos really examined; one that could not be read stays pending.
+        A detector that failed on everything it looked at is "indisponivel".
+        """
+        readable = [r for r in photos if r["readable"]]
+        total = len(readable)
+        if not self._can_find_faces():
+            return {"estado": "indisponivel", "feitas": 0, "total": total}
+        searched = self._faces_searched()
+        found = [searched.get((r["id"], r["sha256"])) for r in readable]
+        failed = found.count("falha")
+        done = sum(1 for estado in found if estado in ("ok", "sem_rosto"))
+        complete = done + failed >= total
+        if failed and not done and (complete or not self._faces_searching):
+            estado = "indisponivel"
+        else:
+            estado = "ok" if complete else "procurando"
+        return {"estado": estado, "feitas": done, "total": total}
+
+    def start_face_search(self, busy=None, after=None):
+        """Search, in the background, the photos without boxes and those that failed. Never
+        changes recipe, revision or choice. `busy()` true makes it wait (recording); `after()`
+        is called when a search that found some face ends."""
+        with self._lock:
+            running = self._faces_thread
+            if self._faces_stop.is_set() or (running is not None and running.is_alive()):
+                return
+            if not self._can_find_faces():
+                return
+            searched = self._faces_searched()
+            folder = Path(self._session_row()["source_dir"])
+            pending = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT id, rel_path, sha256, kind FROM sources "
+                    "WHERE session_id = ? AND readable = 1 AND sha256 != ''",
+                    (self.session_id,),
+                )
+                if searched.get((r["id"], r["sha256"])) not in ("ok", "sem_rosto")
+            ]
+            if not pending:
+                return
+            self._faces_searching = True
+            self._faces_thread = threading.Thread(
+                target=self._search_faces,
+                args=(folder, pending, busy, after),
+                name="fotolote-rostos",
+                daemon=True,
+            )
+            self._faces_thread.start()
+
+    def _search_faces(self, folder, pending, busy, after):
+        boxes = False
+        for row in pending:
+            while busy is not None and busy() and not self._faces_stop.is_set():
+                self._faces_stop.wait(FACE_PAUSE_SECONDS)
+            if self._faces_stop.is_set():
+                return
+            try:
+                found = self._find_in_file(folder / row["rel_path"], row)
+                if found is None:
+                    continue
+                with self._lock:
+                    if self._faces_stop.is_set():
+                        return
+                    with self._conn:
+                        self._save_faces(row["id"], row["sha256"], found)
+                        if found["caixas"]:
+                            self._mark_stacks_stale()
+                    boxes = boxes or bool(found["caixas"])
+            except Exception as exc:  # noqa: BLE001 - the search never disturbs the program
+                applog.log_event("rostos_falhou", erro=type(exc).__name__)
+        with self._lock:
+            self._faces_searching = False
+            self._kept_state = None  # "procurando" may have become something else
+        if boxes and after is not None and not self._faces_stop.is_set():
+            try:
+                after()
+            except Exception as exc:  # noqa: BLE001
+                applog.log_event("rostos_falhou", erro=type(exc).__name__)
+
+    def _find_in_file(self, path, row):
+        """Faces of the file the session knows; None when it cannot be read as it was."""
+        try:
+            data = opening.read_file(path)
+            if hashlib.sha256(data).hexdigest() != row["sha256"]:
+                return None
+            with features.face_views() as views:
+                features.linear_thumbnail(io.BytesIO(data), row["kind"])
+        except Exception:  # noqa: BLE001 - an unreadable photo is left for another time
+            return None
+        return alerts.find_faces(views[0], self._detector) if views else None
+
+    def wait_face_search(self, timeout):
+        """True when no search is running any more."""
+        thread = self._faces_thread
+        if thread is not None:
+            thread.join(timeout)
+            return not thread.is_alive()
+        return True
+
+    def stop_face_search(self):
+        self._faces_stop.set()
+        self.wait_face_search(FACE_STOP_SECONDS)
+
+    # FACES-END
 
     # F33-BEGIN: what the library says about this session
     def _library_row(self):
@@ -1761,6 +1963,7 @@ class ReviewSession:
                 "origem": self.source_status(),
                 "biblioteca": self._library_block(),  # F33
                 "active_seconds": active_seconds,
+                "rostos": self._faces_progress(src_rows),  # FACES (C2)
                 "groups": groups_out,
                 "photos": photos,
                 **({"jpg_pequenos": notice[0]} if notice else {}),  # AVISO-JPG
@@ -2115,6 +2318,9 @@ class ReviewSession:
                             )
                         else:
                             self._conn.execute("DELETE FROM sources WHERE id = ?", (source_id,))
+                            self._conn.execute(  # FACES
+                                "DELETE FROM photo_faces WHERE source_id = ?", (source_id,)
+                            )
                 for table in ("undo_entries", "groups"):
                     self._conn.execute(f"DELETE FROM {table} WHERE session_id = ?", (sid,))
                 now = _now_iso()
@@ -2320,13 +2526,13 @@ class ReviewSession:
     # --------------------------------------------- adapt each photo to the reference (F21)
 
     def _read_for_adapt(self, source_dir, row, existing):
-        """One thumbnail read per photo, with its own geometry applied and faces detected."""
+        """One thumbnail read per photo, with its own geometry applied."""
         try:
             thumb = self._thumb_for(source_dir, row)  # SESSAO-RAPIDA: kept in memory
             thumb = geometry.apply(thumb, existing.get("geometry"))
         except Exception:  # noqa: BLE001 - an unreadable photo is skipped, never fatal
             return None
-        return thumb, alerts.detect_faces(thumb, detector=self._detector)
+        return thumb
 
     def _require_origin(self):
         """Refuse to compute or write anything while the photo folder cannot be reached."""
@@ -2428,9 +2634,7 @@ class ReviewSession:
             raise ValueError("Não foi possível ler a foto de referência.")
         ref_controls = _merge_controls_for_photo(existing_of[ref_id], controls, ref_row["iso"])
         # DETALHE: thumbnails are measured without the manual filters, real only at full size
-        reference = autoadjust.measure_reference(
-            ref_read[0], tone.without_detail(ref_controls), ref_read[1]["boxes"]
-        )
+        reference = autoadjust.measure_reference(ref_read, tone.without_detail(ref_controls))
 
         def target(row):  # SESSAO-RAPIDA: one photo, computed side by side with the others
             existing = tone.normalize_controls(existing_of[row["id"]])
@@ -2443,7 +2647,7 @@ class ReviewSession:
                 if got is None:
                     return None
                 solve_in = {**tone.without_detail(ref_controls), "wb": existing["wb"]}
-                result = autoadjust.adapt(got[0], reference, solve_in, got[1]["boxes"])
+                result = autoadjust.adapt(got, reference, solve_in)
                 incoming = {
                     **controls,
                     "exposure_ev": result["exposicao"],
@@ -3652,7 +3856,8 @@ class ReviewSession:
             reference = reference and tone.without_detail(reference)
         if frame is not None:
             shown = tone.without_detail(existing)  # DETALHE: the frame is a thumbnail
-            measured = alerts.alert_details(frame, controls=shown, detector=self._detector)
+            kept = self._faces_for_frame(row["id"], existing, sess, row)  # FACES
+            measured = alerts.alert_details(frame, controls=shown, face_result=kept)
             details = measured["detalhes"]
             faces = {"boxes": measured["faces"], "status": measured["detector_status"]}
         cards = []
@@ -3684,7 +3889,6 @@ class ReviewSession:
                     name,
                     frame,
                     shown,
-                    detector=self._detector,
                     face_result=faces,
                     reference_controls=reference,
                     finalize=as_saved,
@@ -4877,7 +5081,11 @@ class ReviewSession:
                 return False
             if item["reference"]:  # a finished copy kept beside the originals: never edited
                 return False
-            thumb = features.linear_thumbnail(path, item["kind"])
+            with features.face_views() as views:  # FACES
+                thumb = features.linear_thumbnail(path, item["kind"])
+            faces = None
+            if views and self._can_find_faces():
+                faces = alerts.find_faces(views[0], self._detector)
             measured = features.measure(path, item["kind"], thumb=thumb)
             proposal = _automatic_proposals({row["id"]: (thumb, measured)}, (), self._detector)
             controls = tone.normalize_controls(proposal[row["id"]]["controls"])
@@ -4892,6 +5100,8 @@ class ReviewSession:
             if now is None or now["readable"]:
                 return False
             group_id, position = self._place_adopted(item, row["id"])
+            if faces is not None:  # FACES
+                self._save_faces(row["id"], item["sha256"], faces)
             rev_id = self._insert_revision(row["id"], controls, AUTOMATIC_AUTHOR)
             self._conn.execute(
                 "UPDATE sources SET sha256 = ?, kind = ?, camera = ?, capture = ?, iso = ?, "
@@ -5161,12 +5371,26 @@ class ReviewSession:
         return f"{count} {noun} de fotos parecidas {found} ({photos} fotos)."
 
     def stack_outdated(self):
-        """True while no search of this measure (STACK_MEASURE) was ever stored."""
+        """True while no search of this measure (STACK_MEASURE) was ever stored, or faces were
+        found after the stored one (FACES)."""
+        stored = self._stack_stored()
+        return stored.get("medida") != STACK_MEASURE or bool(stored.get("rostos_novos"))
+
+    def _stack_stored(self):
         with self._lock:
             row = self._conn.execute(
                 "SELECT criteria_json FROM stack_state WHERE session_id = ?", (self.session_id,)
             ).fetchone()
-        return row is None or json.loads(row[0]).get("medida") != STACK_MEASURE
+        return {} if row is None else json.loads(row[0])
+
+    def _mark_stacks_stale(self):
+        """Kept in the database: closed before measuring again, the next opening does it."""
+        stored = self._stack_stored()
+        if stored and not stored.get("rostos_novos"):
+            self._conn.execute(
+                "UPDATE stack_state SET criteria_json = ? WHERE session_id = ?",
+                (json.dumps({**stored, "rostos_novos": True}, sort_keys=True), self.session_id),
+            )
 
     def chosen_by_her(self):
         """Ids whose place in a stack holds a decision of hers (a pick, or "manter todas")."""
@@ -5182,7 +5406,7 @@ class ReviewSession:
         wrote 1 for everything) a stack she clicked, as told by the undo history.
         """
         clicked = set()
-        if self.stack_outdated():
+        if self._stack_stored().get("medida") != STACK_MEASURE:
             clicked = {
                 json.loads(r[0]).get("stack_id")
                 for r in self._conn.execute(
@@ -7046,6 +7270,7 @@ class _StackRun:
         self.auto = auto  # started by the programme: pauses while recording
         self.state, self.done, self.total = "calculando", 0, total
         self.away = False  # the photo folder left during the search
+        self.again = False  # FACES: faces arrived meanwhile: measure once more when done
         self.stop = threading.Event()
         self.thread = None
 
@@ -7099,6 +7324,19 @@ class StackManager:
             self._start(rev, data, clean)
         return self.status(rev)
 
+    def refresh(self, rev):
+        """FACES: the face search ended: measure again with the boxes. What she chose stays
+        (`_store` of a search nobody asked for); her own running search is not cut short."""
+        with self._lock:
+            current = self._runs.get(rev.session_id)
+            if current is not None and current.state == "calculando":
+                if not current.auto:
+                    current.again = True
+                    return
+                current.stop.set()
+                del self._runs[rev.session_id]
+        self._prepare_one(rev, force=True)
+
     def prepare(self, rev):
         """Search in the background when the session opens, unless already done. Never raises."""
         try:
@@ -7110,7 +7348,14 @@ class StackManager:
                 current = self._runs.get(rev.session_id)
                 if current is not None and current.state == "calculando":
                     return
-            if not rev.stack_outdated():
+        except Exception as exc:  # noqa: BLE001 - opening never fails because of this
+            applog.log_event("pilhas_falhou", erro=type(exc).__name__)
+            return
+        self._prepare_one(rev)
+
+    def _prepare_one(self, rev, force=False):
+        try:
+            if not force and not rev.stack_outdated():
                 return
             criteria = clean_stack_criteria(rev.get_stacks()["criterios"])
             data = rev.stack_inputs()
@@ -7160,7 +7405,10 @@ class StackManager:
 
     def _measure(self, rev, run, row, source_dir):
         """Numbers of the 256 px thumbnail, kept; None when stopped or the photo does not open."""
+        found = rev.face_boxes(row["id"])["caixas"]  # FACES: kept, never searched here
+        box = max(found, key=lambda b: b["w"] * b["h"]) if found else None
         key = self._key(rev, row, source_dir)
+        key = key and (*key, box and (box["x"], box["y"], box["w"], box["h"]))
         notes = self._notes.get(key)
         if notes is None:
             if run.away or not self._turn(run):
@@ -7170,8 +7418,6 @@ class StackManager:
                     thumb = rev._thumb_for(source_dir, row)
                 else:
                     thumb = self._read(source_dir / row["rel_path"], row["kind"])
-                found = alerts.detect_faces(thumb, rev._detector)["boxes"]
-                box = max(found, key=lambda b: b["w"] * b["h"]) if found else None
                 notes = {"box": box, "large": None, "small": stacks.measure(thumb, box)}
             except Exception:  # noqa: BLE001 - a photo that does not open is simply not stacked
                 self._heard(run, source_dir)
@@ -7299,6 +7545,8 @@ class StackManager:
                 if any(m["id"] in failed for m in item["members"]):
                     item["members"] = [{**m, **STACK_UNSURE} for m in item["members"]]
             self._store(rev, run, result, criteria, failed, order)
+            if run.again and not run.stop.is_set():  # FACES
+                self._prepare_one(rev, force=True)
         except Exception as exc:  # noqa: BLE001 - never expose paths or tracebacks
             with self._lock:
                 if not run.stop.is_set():
@@ -7328,8 +7576,7 @@ class StackManager:
 def _automatic_proposals(entries, isolated, detector, measured_out=None):
     """Proposal per photo of one light group; `entries` maps a key to (thumbnail, measurements).
 
-    The subject comes from a face when the optional detector finds one, else from the central
-    measure already in the measurements. Exposure is smoothed inside the group and the highlight
+    The subject is the central measure already in the measurements. Exposure is smoothed inside the group and the highlight
     protection runs again on the smoothed result. Pure: same input, same output.
     `measured_out`, when given, receives the measurements each proposal was made from (F09).
     """
@@ -7347,10 +7594,8 @@ def _automatic_proposals(entries, isolated, detector, measured_out=None):
 
 # ABERTURA-BEGIN: the per-photo halves of `_automatic_proposals`, run in parallel at opening
 def _first_proposal(thumb, measured, detector):
-    """(measurements with the face as subject when one is found, first fitted proposal)."""
-    boxes = alerts.detect_faces(thumb, detector=detector)["boxes"]
-    if boxes:
-        measured = {**measured, **features.subject(thumb, boxes)}
+    """(measurements, first fitted proposal). Faces do not change the light yet (F77): F78
+    passes the kept boxes to `features.subject`; `detector` is not used."""
     return measured, tone.fit(thumb, tone.propose(measured), measured.get("iso"))
 
 
@@ -7490,11 +7735,24 @@ def create_session(
     session_id = "s_" + secrets.token_hex(8)
     report = opening.reporter(progress)
     _THUMBS.clear()  # F47: what another session kept never adds to this opening's memory
+    # FACES-BEGIN: searched on the picture of the one reading each photo already has
+    active_detector = alerts.YuNetFaceDetector() if detector is None else detector
+    faces_by = {}
+
+    def read_photo(data, item):
+        def find(picture):
+            faces_by[item["path"]] = alerts.find_faces(picture, active_detector)
+
+        if not getattr(active_detector, "available", True):
+            return opening.thumbnail_and_measure(data, item)
+        return opening.thumbnail_and_measure(data, item, find)
+
+    # FACES-END
     manifest, values = opening.gather(
         source_root,
         session_id,
         prefer_raw,
-        opening.thumbnail_and_measure,
+        read_photo,
         progress=report,
         cancel=cancel,
         members=members,
@@ -7507,7 +7765,6 @@ def create_session(
     known = {item["path"]: item for item in manifest["items"]}
     all_errors = {**manifest["errors"], **gdoc["errors"]}
     thumbs = {n: v[0] for n, v in used.items()}
-    active_detector = alerts.YuNetFaceDetector() if detector is None else detector
     measured_by = {}  # F09: what each proposal was made from
     edited = _edit_all(gdoc, thumbs, active_detector, report, cancel, measured_by)
     engine = learning.engine_id()  # F09
@@ -7642,6 +7899,11 @@ def create_session(
                     )
 
                 rev_session._refresh_group_sample(gid, int(sample_seed))
+
+            for rel_path, found in faces_by.items():  # FACES
+                if rel_path in edited and rel_path in known:
+                    item = known[rel_path]
+                    rev_session._save_faces(item["id"], item["sha256"], found)
 
             for e_pos, (rel_path, reason) in enumerate(sorted(all_errors.items())):
                 err_hash = hashlib.sha256(

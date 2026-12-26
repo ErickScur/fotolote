@@ -1422,6 +1422,10 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         except sqlite3.Error as exc:  # opening never fails because of the date of last use
             applog.log_event("ultimo_uso_falhou", erro=type(exc).__name__)
         self.stacks.prepare(rev)  # F49: look-alikes ready without a click
+        self._find_faces(rev)  # FACES: a session made before them
+
+    def _find_faces(self, rev):  # FACES: then the look-alikes are measured with the boxes
+        rev.start_face_search(busy=self.recording, after=lambda: self.stacks.refresh(rev))
 
     def current_session_id(self):
         with self._lock:
@@ -1482,6 +1486,7 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
                 self._latest_session_id = created.session_id
         if current:
             self.stacks.prepare(created)  # F49: look-alikes ready without a click
+        self._find_faces(created)  # FACES
         return True
 
     # F34-BEGIN: a restored session enters the server only once it is whole

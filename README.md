@@ -40,7 +40,7 @@ uv run --frozen python -m fotolote.export --db local/F05/sessoes.sqlite --dest P
 
 Opções: `--profile banlek`, `--adobe-rgb` (somente quando o laboratório pedir), `--copyright` e `--creator`. A saída é um resumo em JSON. Ao abrir um banco criado antes da F06, o programa guarda uma cópia de segurança ao lado dele antes de atualizar.
 
-Encerre com Ctrl+C no terminal. O banco guarda as decisões. A detecção facial é opcional: com OpenCV (`FaceDetectorYN`) e a variável `FOTOLOTE_YUNET_MODEL` apontando para um modelo YuNet local, o programa mede a luz pelo rosto. Não há aviso de rosto na tela.
+Encerre com Ctrl+C no terminal. O banco guarda as decisões. Ao abrir um ensaio, o programa acha os rostos no próprio computador e guarda só os retângulos, sem identificar ninguém. O detector já vem junto: [OpenCV](https://opencv.org) (Apache 2.0, licenças de terceiros em `cv2/LICENSE-3RD-PARTY.txt`) e o modelo YuNet 2026may do OpenCV Zoo (MIT, em `fotolote/modelos/`). Nada é baixado enquanto o programa roda. O modelo foi treinado com fotos de uso não comercial: rever antes de vender o programa.
 
 ## Desenvolvimento
 
