@@ -204,3 +204,4 @@ Decisões tomadas durante a execução autônoma, para a pessoa responsável rev
 | ID | Estado | Decisão e motivo | Quando rever |
 |---|---|---|---|
 | D59 | Aprovada com o lote | O YuNet é MIT, mas a origem das fotos de treino não foi esclarecida; dependência nova pede um sim próprio. O clique resolve sem os dois e não erra de pessoa. A F60 espera a medida da F53 e autorização | Se o dono autorizar um detector |
+| D60 | Aprovada pelo dono em 26/12/2026 | O dono pediu para deixar F64 e F65 mais para a frente e juntar o L19 ao que ficou do L18. O número L25 e o lugar, depois do L16, foram escolha nossa | Se ela não tiver segunda cópia do cartão |
