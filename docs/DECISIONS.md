@@ -66,6 +66,7 @@ Uma linha por decisão. Motivo, evidência e condição de revisão estão no [h
 | D55 | O L15 abre sem a medida e só com ações pedidas por ela; o automático (F55 e F57) segue esperando a F53 | Aprovada com o lote |
 | D56 | Contraste, Matiz e Vibração são manuais e ficam fora do aprendizado até o próximo treino | Aprovada com o lote |
 | D57 | Palco e Festa em contraluz não mexem em Realces | Aprovada com o lote |
+| D58 | O L16 vai para depois do L21; o próximo lote é o L17 | Aprovada pelo dono em 25/12/2026 |
 
 ## Perguntas abertas
 
