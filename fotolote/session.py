@@ -5801,6 +5801,11 @@ class ReviewSession:
                 model = presets.from_changes(nome, cena, automatic, controles, iso)
             return self._insert_model(model, self._models())
 
+    def automatic_exposure(self, source_id):
+        """F58: the Exposure the program gave the photo on its own."""
+        with self._lock:
+            return self._automatic_controls(source_id)[0]["exposure_ev"]
+
     def _automatic_controls(self, source_id):
         """(what the program alone gave the photo, its ISO): the latest automatic or "igualar"
         revision not undone; after a restore, which keeps none, the automatic measured again."""

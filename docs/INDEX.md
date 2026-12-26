@@ -63,7 +63,7 @@ O responsável confirmou que o MVP está aprovado e em uso pela fotógrafa. O re
 
 ## Roadmap de 24/12/2026
 
-Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13](agentic/lotes/L13.md) fechou em 25/12/2026: F43 a F46, F48 a F50 e F75 em validação; a F47 segue em execução, à espera da decisão sobre memória. O [L14](agentic/lotes/L14.md) fechou no mesmo dia: F51 e F52 em validação; a F53 segue em execução, com a leitura dos pares autorizada, à espera de rodar no computador Windows, onde eles estão. O [L15](agentic/lotes/L15.md) fechou em 25/12/2026 só com ações pedidas por ela: F54, F56 e F76 em validação; F55 e F57 esperam a medida da F53. As demais seguem a [ordem do roadmap](roadmap.md).
+Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13](agentic/lotes/L13.md) fechou em 25/12/2026: F43 a F46, F48 a F50 e F75 em validação; a F47 segue em execução, à espera da decisão sobre memória. O [L14](agentic/lotes/L14.md) fechou no mesmo dia: F51 e F52 em validação; a F53 segue em execução, com a leitura dos pares autorizada, à espera de rodar no computador Windows, onde eles estão. O [L15](agentic/lotes/L15.md) fechou em 25/12/2026 só com ações pedidas por ela: F54, F56 e F76 em validação; F55 e F57 esperam a medida da F53. As demais seguem a [ordem do roadmap](roadmap.md). O [L17](agentic/lotes/L17.md) fechou em 25/12/2026: F58 e F59 em validação, com clique dela no lugar do detector; a F60 saiu do lote e espera medida e autorização.
 
 | ID | Entrega | Depende de | Estado |
 |---|---|---|---|
@@ -82,8 +82,8 @@ Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13
 | [F55](features/F55.md) | Acertar poucas fotos e o resto acompanhar | F09, F53 | Proposta |
 | [F56](features/F56.md) | Contraste, matiz e vibração | F10 | Em validação |
 | [F57](features/F57.md) | Estouro, pretos e sombras no automático | F22, F53 | Proposta |
-| [F58](features/F58.md) | Luz certa pelo rosto | F22, F53 | Proposta |
-| [F59](features/F59.md) | Conferir rostos sem dar zoom | F49, F58 | Proposta |
+| [F58](features/F58.md) | Luz certa pelo rosto | F22, F56 | Em validação |
+| [F59](features/F59.md) | Conferir rostos sem dar zoom | F49 | Em validação |
 | [F60](features/F60.md) | Aprender com entregas antigas | F09, F38 | Proposta |
 | [F61](features/F61.md) | À venda na mesma noite | F13, F45 | Proposta |
 | [F62](features/F62.md) | Pedidos, nomes e ficha do evento | F06, F13 | Proposta |

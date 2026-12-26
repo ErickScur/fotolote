@@ -580,6 +580,27 @@ class ProxyCache:
     # CONTA-GOTAS-BEGIN: colour of one point, before any adjustment
     def point_colour(self, source_dir, rel_path, kind, expected_sha256, geo, x, y):
         """Median linear RGB around (x, y), 0..1 on the photo already cropped and turned."""
+        linear = self._shown_base(source_dir, rel_path, kind, expected_sha256, geo)
+        patch = self._around(linear, x, y, tone.WHITE_POINT_SIDE)
+        return np.median(patch.reshape(-1, 3), axis=0)
+
+    def point_light(self, source_dir, rel_path, kind, expected_sha256, geo, x, y):
+        """F58: median linear luminance of a square around (x, y), as `point_colour`."""
+        linear = self._shown_base(source_dir, rel_path, kind, expected_sha256, geo)
+        side = max(round(tone.FACE_SIDE_SHARE * max(linear.shape[:2])), 1)
+        return float(np.median(self._around(linear, x, y, side) @ tone.LUMA))
+
+    @staticmethod
+    def _around(linear, x, y, side):
+        height, width = linear.shape[:2]
+        half = side // 2
+        column = min(int(x * width), width - 1)
+        row = min(int(y * height), height - 1)
+        return linear[
+            max(row - half, 0) : row + half + 1, max(column - half, 0) : column + half + 1
+        ]
+
+    def _shown_base(self, source_dir, rel_path, kind, expected_sha256, geo):
         validate_outside_source(self.cache_dir, source_dir)
         rel = Path(rel_path)
         if rel.is_absolute() or ".." in rel.parts:
@@ -587,15 +608,7 @@ class ProxyCache:
         src_file = Path(source_dir) / rel
         self._check_source(src_file, expected_sha256)
         linear = self._linear_base(src_file, kind, expected_sha256, None)
-        linear = geometry.apply(linear, geo)
-        height, width = linear.shape[:2]
-        half = tone.WHITE_POINT_SIDE // 2
-        column = min(int(x * width), width - 1)
-        row = min(int(y * height), height - 1)
-        patch = linear[
-            max(row - half, 0) : row + half + 1, max(column - half, 0) : column + half + 1
-        ]
-        return np.median(patch.reshape(-1, 3), axis=0)
+        return geometry.apply(linear, geo)
 
     # CONTA-GOTAS-END
 

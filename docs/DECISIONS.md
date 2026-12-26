@@ -67,6 +67,8 @@ Uma linha por decisão. Motivo, evidência e condição de revisão estão no [h
 | D56 | Contraste, Matiz e Vibração são manuais e ficam fora do aprendizado até o próximo treino | Aprovada com o lote |
 | D57 | Palco e Festa em contraluz não mexem em Realces | Aprovada com o lote |
 | D58 | O L16 vai para depois do L21; o próximo lote é o L17 | Aprovada pelo dono em 25/12/2026 |
+| D59 | Rosto por clique dela, sem detector; a F60 espera medida e autorização | Aprovada com o lote |
+| D60 | O L19 entra no L18; F64 e F65 vão para o L25, depois do L16 | Aprovada pelo dono em 26/12/2026 |
 
 ## Perguntas abertas
 

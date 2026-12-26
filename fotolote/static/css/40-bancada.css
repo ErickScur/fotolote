@@ -909,12 +909,27 @@
 }
 /* PAINEL-BAIXO-END */
 
-/* CONTA-GOTAS-BEGIN: while the next click picks a white point */
+/* CONTA-GOTAS-BEGIN: while the next click picks a white point or a face */
 .bench .viewer-column .pan-viewport.picking-white {
   cursor: crosshair;
 }
 
-#btn-white-point[aria-pressed="true"] {
+/* On the title line of Luz, outside the summary: it takes no line and does not close Luz. */
+#sec-light {
+  position: relative;
+}
+
+#btn-face-light {
+  position: absolute;
+  top: 2px;
+  right: 40px;
+  min-height: 27px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+#btn-white-point[aria-pressed="true"],
+#btn-face-light[aria-pressed="true"] {
   border-color: var(--accent);
   color: var(--accent);
 }

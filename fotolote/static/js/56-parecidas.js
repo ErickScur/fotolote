@@ -6,6 +6,10 @@
   const STACKS_TIE_TEXT = "Não dá para dizer qual está mais nítida. Compare.";  /* as in stacks.py */
   const STACKS_THUMB_LIMIT = 200;
   const STACKS_THUMB_PARALLEL = 4;
+  const STACKS_RESIZE_MS = 250;  /* the window stopped moving */
+  const STACKS_CLICK_SLACK = 4;  /* screen pixels the pointer may tremble in a click */
+  const STACKS_NEAR_FAIL = "Não foi possível mostrar esta foto de perto.";
+  const STACKS_NEAR_DOUBT = "Confira se é a mesma pessoa. Arraste para acertar.";
   const stacksUi = {
     sessionId: null,
     data: null,
@@ -37,7 +41,11 @@
       err: { left: "", right: "" },
       seq: { left: 0, right: 0 },
       urls: { left: null, right: null },
-      drag: null
+      drag: null,
+      close: false,  /* F59: seeing close up */
+      spot: null,  /* {ref, x, y, own}: the last point clicked and what she moved by hand */
+      resize: null,  /* the wait for the window to stop */
+      piece: { left: { busy: false }, right: { busy: false } }
     }
   };
 
@@ -608,6 +616,8 @@
     if (!cmp.open) return;
     cmp.open = false;
     cmp.drag = null;
+    cmp.close = false;
+    cmp.spot = null;
     CMP_SIDES.forEach(function (side) {
       ++cmp.seq[side];
       cmp.shown[side] = null;
@@ -638,6 +648,8 @@
     cmp.shown = { left: null, right: null };
     cmp.loaded = { left: null, right: null };
     cmp.err = { left: "", right: "" };
+    cmp.close = false;
+    cmp.spot = null;
     renderStacksCompare();
     cmpEl("left", "pane").focus();
   }
@@ -656,7 +668,7 @@
       if (mySeq !== cmp.seq[side] || !cmp.open) return;
       if (!blob) {
         cmp.err[side] = "O programa não conseguiu abrir esta foto agora.";
-        cmpEl(side, "info").textContent = cmp.err[side];
+        cmpInfo(side);
         return;
       }
       const previous = cmp.urls[side];
@@ -669,7 +681,7 @@
     }).catch(function (err) {
       if (mySeq === cmp.seq[side]) {
         cmp.err[side] = (err && err.said) || "O programa não conseguiu abrir esta foto agora.";
-        cmpEl(side, "info").textContent = cmp.err[side];
+        cmpInfo(side);
       }
     });
   }
@@ -683,7 +695,214 @@
       cmpEl(side, "img").style.transform = "translate(" + (view.panX * w).toFixed(0) + "px, "
         + (view.panY * h).toFixed(0) + "px) scale(" + view.zoom.toFixed(2) + ")";
     });
-    byId("stacks-zoom-label").textContent = Math.round(view.zoom * 100) + "%";
+    const close = stacksUi.cmp.close;
+    byId("stacks-zoom-label").textContent = close
+      ? "Tamanho real"
+      : Math.round(view.zoom * 100) + "%";
+    ["in", "out", "fit"].forEach(function (name) { byId("stacks-zoom-" + name).disabled = close; });
+  }
+
+  function cmpInfo(side) {
+    const cmp = stacksUi.cmp;
+    const stack = cmpStack();
+    const f = stack && stack.fotos.find(function (x) { return x.id === cmp[side]; });
+    if (!f) return;
+    const piece = cmp.piece[side];
+    let near = "";
+    if (cmp.close) {
+      if (piece.err) near = piece.err;
+      else if (!piece.key && (photosMap()[f.id] || {}).readable) near = "Abrindo de perto…";
+      else if (piece.found === false) near = STACKS_NEAR_DOUBT;
+    }
+    cmpEl(side, "info").textContent = near || cmp.err[side] || stackNotes(stack, f);
+  }
+
+  /* F59: close up, one point of the photo on one point of the screen. */
+  function nearFree(side) {
+    const piece = stacksUi.cmp.piece[side];
+    if (piece.url) URL.revokeObjectURL(piece.url);
+    piece.url = piece.box = piece.key = piece.photo = null;
+    piece.err = "";
+    piece.found = true;
+    cmpEl(side, "near").removeAttribute("src");
+  }
+
+  /* What a side should be showing now; `key` says whether an answer still serves. */
+  function nearWant(side) {
+    const cmp = stacksUi.cmp;
+    const photo = cmp.open && cmp.close ? photosMap()[cmp[side]] : null;
+    if (!photo || !photo.readable) return null;
+    const own = cmp.spot.own[photo.id];
+    const reference = own ? photo.id : cmp.spot.ref;
+    const at = own || cmp.spot;
+    const pane = cmpEl(side, "pane");
+    const length = function (css, fallback) {
+      const wanted = Math.round((Number(css) || fallback) * loupeRatio());
+      return Math.min(LOUPE_MAX, Math.max(LOUPE_MIN, wanted));
+    };
+    const body = {
+      referencia: reference, x: at.x, y: at.y,
+      largura: length(pane.clientWidth, 600), altura: length(pane.clientHeight, 400)
+    };
+    const key = JSON.stringify([stacksUi.epoch, state.sessionId, photo.id, photo.recipe_revision_id,
+      (photosMap()[reference] || {}).recipe_revision_id, body]);
+    return { key: key, photoId: photo.id, body: body };
+  }
+
+  async function nearAsk(want) {
+    try {
+      const resp = await fetch(
+        "/api/sessions/" + encodeURIComponent(state.sessionId)
+        + "/photos/" + encodeURIComponent(want.photoId) + "/de-perto",
+        {
+          method: "POST",
+          headers: { "X-Fotolote-Token": authKey, "Content-Type": "application/json" },
+          body: JSON.stringify(want.body)
+        }
+      );
+      if (!resp.ok) return { err: (await resp.json()).erro || STACKS_NEAR_FAIL };
+      const box = JSON.parse(resp.headers.get("X-Fotolote-Recorte"));
+      return { box: box, blob: await resp.blob() };
+    } catch (_err) {
+      return { err: STACKS_NEAR_FAIL };
+    }
+  }
+
+  /* One request on the way for each side; what she asked meanwhile waits, only the last. */
+  async function nearPump(side) {
+    const piece = stacksUi.cmp.piece[side];
+    const want = nearWant(side);
+    if (stacksUi.cmp.resize || piece.busy || !want || want.key === piece.key) return;
+    piece.busy = true;
+    const got = await nearAsk(want);
+    piece.busy = false;
+    const now = nearWant(side);
+    if (now && now.key === want.key) {
+      if (got.err) nearFree(side);
+      const previous = piece.url;
+      piece.photo = want.photoId;
+      piece.key = want.key;
+      piece.err = got.err || "";
+      if (!got.err) {
+        piece.box = got.box;
+        piece.found = got.box.achou;
+        piece.url = URL.createObjectURL(got.blob);
+        const img = cmpEl(side, "near");
+        img.src = piece.url;
+        img.style.width = (got.box.largura / loupeRatio()) + "px";
+        img.style.height = (got.box.altura / loupeRatio()) + "px";
+        if (previous) URL.revokeObjectURL(previous);
+        nearPlace(side);
+      }
+      cmpInfo(side);
+    }
+    nearPump(side);
+  }
+
+  /* The picture stays where she dragged it until the piece around the new centre arrives. */
+  function nearPlace(side, dx, dy) {
+    const cmp = stacksUi.cmp;
+    const box = cmp.piece[side].box;
+    if (!box) return;
+    const own = cmp.spot.own[cmp.piece[side].photo];
+    const off = function (start, size, whole, wanted) {
+      return wanted === undefined ? 0 : (start + size / 2 - wanted * whole) / loupeRatio();
+    };
+    const x = off(box.x0, box.largura, box.foto_largura, own && own.x) + (dx || 0);
+    const y = off(box.y0, box.altura, box.foto_altura, own && own.y) + (dy || 0);
+    cmpEl(side, "near").style.transform = "translate(" + x.toFixed(0) + "px, " + y.toFixed(0)
+      + "px)";
+  }
+
+  /* She let go: that side, and only it, gets a centre of its own. */
+  function nearMove(side, dx, dy) {
+    const cmp = stacksUi.cmp;
+    const piece = cmp.piece[side];
+    const box = piece.box;
+    if (!box) return;
+    const own = cmp.spot.own[piece.photo];
+    const centre = function (start, size, whole, held, moved) {
+      const from = held === undefined ? start + size / 2 : held * whole;
+      const to = from - moved * loupeRatio();
+      return Math.min(whole - size / 2, Math.max(size / 2, to)) / whole;
+    };
+    const x = centre(box.x0, box.largura, box.foto_largura, own && own.x, dx);
+    const y = centre(box.y0, box.altura, box.foto_altura, own && own.y, dy);
+    const still = function (at, start, size, whole) {
+      return Math.abs(at * whole - (start + size / 2)) < 0.5;
+    };
+    if (own || !still(x, box.x0, box.largura, box.foto_largura)
+        || !still(y, box.y0, box.altura, box.foto_altura)) {
+      cmp.spot.own[piece.photo] = { x: x, y: y };
+    }
+    nearPlace(side);
+    nearPump(side);
+  }
+
+  function renderNear() {
+    const cmp = stacksUi.cmp;
+    const close = cmp.open && cmp.close;
+    byId("stacks-compare").classList.toggle("near", close);
+    byId("stacks-near-off").classList.toggle("hidden", !close);
+    CMP_SIDES.forEach(function (side) {
+      cmpEl(side, "near").classList.toggle("hidden", !close);
+      const piece = cmp.piece[side];
+      if (!close || (piece.photo && piece.photo !== cmp[side])) nearFree(side);
+      if (!close) return;
+      cmpInfo(side);
+      nearPump(side);
+    });
+  }
+
+  function nearResized() {
+    const cmp = stacksUi.cmp;
+    if (!cmp.close) return;
+    clearTimeout(cmp.resize);
+    cmp.resize = setTimeout(function () {
+      cmp.resize = null;
+      renderNear();
+    }, STACKS_RESIZE_MS);
+  }
+
+  function setNear(close) {
+    stacksUi.cmp.close = close;
+    renderStacksCompare();
+  }
+
+  /* The point of the photo under the pointer, through the zoom, the displacement and the margin
+     around the picture; null beside it. */
+  function comparePoint(side, clientX, clientY) {
+    const cmp = stacksUi.cmp;
+    const pane = cmpEl(side, "pane");
+    const img = cmpEl(side, "img");
+    if (!cmp.loaded[side] || cmp.loaded[side] !== cmp.shown[side]) return null;
+    if (!img.naturalWidth || !img.naturalHeight) return null;
+    const rect = pane.getBoundingClientRect();
+    const fit = Math.min(img.offsetWidth / img.naturalWidth, img.offsetHeight / img.naturalHeight);
+    const w = img.naturalWidth * fit * cmp.view.zoom;
+    const h = img.naturalHeight * fit * cmp.view.zoom;
+    const x = (clientX - rect.left - rect.width / 2 - cmp.view.panX * pane.clientWidth) / w + 0.5;
+    const y = (clientY - rect.top - rect.height / 2 - cmp.view.panY * pane.clientHeight) / h + 0.5;
+    const inside = x >= 0 && x <= 1 && y >= 0 && y <= 1;
+    return inside ? { x: x, y: y } : null;
+  }
+
+  function compareClick(side, clientX, clientY) {
+    const cmp = stacksUi.cmp;
+    if (cmp.close) {
+      setNear(false);
+      return;
+    }
+    const at = comparePoint(side, clientX, clientY);
+    if (!at) return;
+    cmp.spot = { ref: cmp[side], x: at.x, y: at.y, own: {} };
+    setNear(true);
+  }
+
+  function toggleNear() {
+    const cmp = stacksUi.cmp;
+    if (!cmp.spot) cmp.spot = { ref: cmp[cmp.active], x: 0.5, y: 0.5, own: {} };
+    setNear(!cmp.close);
   }
 
   function renderStacksCompare() {
@@ -702,7 +921,10 @@
     }
     byId("stacks-compare").classList.toggle("hidden", !cmp.open);
     byId("stacks-list-area").classList.toggle("hidden", cmp.open);
-    if (!cmp.open) return;
+    if (!cmp.open) {
+      renderNear();
+      return;
+    }
     CMP_SIDES.forEach(function (side) {
       const f = stack.fotos.find(function (x) { return x.id === cmp[side]; });
       const photo = photosMap()[cmp[side]] || { id: cmp[side], filename: cmp[side] };
@@ -712,7 +934,7 @@
       if (f.sugerida) seals.appendChild(stackBadge("Sugerida"));
       if (f.escolhida) seals.appendChild(stackBadge("Escolhida", "badge-chosen"));
       cmpEl(side, "state").textContent = approvalWords(photo);
-      cmpEl(side, "info").textContent = cmp.err[side] || stackNotes(stack, f);
+      cmpInfo(side);
       cmpEl(side, "choose").textContent = chooseWords(f) || "Escolher esta";
       cmpEl(side, "choose").disabled = !chooseWords(f) || stacksUi.busy;
       const blocked = !photo.readable;
@@ -722,6 +944,7 @@
       loadCompareImage(side);
     });
     applyCompareView();
+    renderNear();
   }
 
   function setCompareActive(side) {
@@ -746,6 +969,7 @@
 
   function setCompareZoom(zoom) {
     const cmp = stacksUi.cmp;
+    if (cmp.close) return;  /* close up there is one size only */
     cmp.view = syncPan(cmp.view, 0, 0, zoom);
     applyCompareView();
   }
@@ -776,7 +1000,11 @@
     const tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toLowerCase() : "";
     if (key === "Escape") {
       ev.preventDefault();
-      closeStacksCompare();
+      if (cmp.close) setNear(false);
+      else closeStacksCompare();
+    } else if (key.toLowerCase() === "z") {
+      ev.preventDefault();
+      if (!ev.repeat) toggleNear();
     } else if (key === "Tab") {
       if (tag === "body") {
         ev.preventDefault();
@@ -805,30 +1033,48 @@
     pane.addEventListener("pointerdown", function (ev) {
       if (ev.button > 0) return;
       setCompareActive(side);
-      stacksUi.cmp.drag = { side: side, x: ev.clientX, y: ev.clientY };
+      stacksUi.cmp.drag = {
+        side: side, x: ev.clientX, y: ev.clientY, x0: ev.clientX, y0: ev.clientY, moved: false
+      };
       if (typeof pane.setPointerCapture === "function" && ev.pointerId !== undefined) {
         try { pane.setPointerCapture(ev.pointerId); } catch (_e) { /* optional */ }
       }
     });
     pane.addEventListener("pointermove", function (ev) {
       const cmp = stacksUi.cmp;
-      if (!cmp.drag || cmp.drag.side !== side) return;
+      const drag = cmp.drag;
+      if (!drag || drag.side !== side) return;
+      const far = Math.hypot(ev.clientX - drag.x0, ev.clientY - drag.y0) > STACKS_CLICK_SLACK;
+      if (!drag.moved && !far) return;
+      drag.moved = true;
+      if (cmp.close) {
+        nearPlace(side, ev.clientX - drag.x0, ev.clientY - drag.y0);
+        return;
+      }
       const w = Number(pane.clientWidth) || 0;
       const h = Number(pane.clientHeight) || 0;
       if (!w || !h) return;
-      const dx = (ev.clientX - cmp.drag.x) / w;
-      const dy = (ev.clientY - cmp.drag.y) / h;
-      cmp.drag.x = ev.clientX;
-      cmp.drag.y = ev.clientY;
+      const dx = (ev.clientX - drag.x) / w;
+      const dy = (ev.clientY - drag.y) / h;
+      drag.x = ev.clientX;
+      drag.y = ev.clientY;
       cmp.view = syncPan(cmp.view, dx, dy, cmp.view.zoom);
       applyCompareView();
     });
-    ["pointerup", "pointercancel"].forEach(function (name) {
-      pane.addEventListener(name, function () { stacksUi.cmp.drag = null; });
+    pane.addEventListener("pointerup", function (ev) {
+      const drag = stacksUi.cmp.drag;
+      stacksUi.cmp.drag = null;
+      if (!drag || drag.side !== side) return;
+      if (!drag.moved) compareClick(side, drag.x0, drag.y0);
+      else if (stacksUi.cmp.close) nearMove(side, ev.clientX - drag.x0, ev.clientY - drag.y0);
+    });
+    pane.addEventListener("pointercancel", function () {
+      stacksUi.cmp.drag = null;
+      if (stacksUi.cmp.close) nearPlace(side);
     });
     pane.addEventListener("wheel", function (ev) {
       const cmp = stacksUi.cmp;
-      if (cmp.view.zoom <= 1) return;
+      if (cmp.close || cmp.view.zoom <= 1) return;
       const w = Number(pane.clientWidth) || 0;
       const h = Number(pane.clientHeight) || 0;
       if (!w || !h) return;
@@ -843,6 +1089,7 @@
   }
 
   CMP_SIDES.forEach(wireCompareSide);
+  window.addEventListener("resize", nearResized);
   byId("stacks-compare-close").addEventListener("click", closeStacksCompare);
   byId("stacks-zoom-in").addEventListener("click", function () {
     setCompareZoom(stacksUi.cmp.view.zoom + STACKS_ZOOM_STEP);
@@ -851,6 +1098,10 @@
     setCompareZoom(stacksUi.cmp.view.zoom - STACKS_ZOOM_STEP);
   });
   byId("stacks-zoom-fit").addEventListener("click", function () { setCompareZoom(1); });
+  byId("stacks-near-off").addEventListener("click", function () {
+    setNear(false);
+    cmpEl(stacksUi.cmp.active, "pane").focus();  /* the button she used is gone */
+  });
   byId("btn-stacks-build").addEventListener("click", buildStacks);
   byId("btn-stacks-rebuild").addEventListener("click", buildStacks);
   /* STACKS-UI-END */

@@ -67,6 +67,13 @@ WHITE_POINT_STRONG = (
     "Este ponto tem cor forte demais para servir de branco. Clique em algo branco ou cinza."
 )
 WHITE_POINT_BAD = "Clique em um ponto dentro da foto."
+# F58: luz pelo rosto; starting points, not yet checked with real photos
+FACE_SIDE_SHARE = 0.04  # side of the square measured, share of the longer side of the photo
+FACE_TARGET = 0.30  # linear level a face is raised towards
+FACE_RISE_MAX = 0.70  # EV above the automatic Exposure, never more
+FACE_DARK_LUMA = 0.002  # below this there is only black
+FACE_BLOWN = "Este ponto está estourado, sem luz para medir. Clique em outra parte do rosto."
+FACE_DARK = "Este ponto está preto, sem nada para medir. Clique em outra parte do rosto."
 REVIEW_UNLIT = "sem área iluminada mensurável"
 REVIEW_EXTREME = "ganho extremo"
 REVIEW_UNCERTAIN = "assunto pequeno, conferir a luz"
@@ -584,6 +591,26 @@ def white_point(rgb, wb_gains):
     temperature, tint = (r4(clamp(v, -1.0, 1.0)) for v in wanted)
     limited = any(abs(v) > 1.0 + 1e-4 for v in wanted)
     return {"temperature": temperature, "tint": tint, "limitado": limited}
+
+
+def face_light(level, automatic, current):
+    """Exposure that lights a face of linear `level`, counted from the automatic Exposure:
+    never below the current one, never past the target, and the same on a second click."""
+    if not level >= FACE_DARK_LUMA:  # NaN too
+        raise ValueError(FACE_DARK)
+    if level >= CLIP_LEVEL:
+        raise ValueError(FACE_BLOWN)
+    on_target = math.log2(FACE_TARGET / level)  # total Exposure that puts the face on it
+    wanted = 0.5 * (on_target - automatic)
+    rise = clamp(wanted, 0.0, FACE_RISE_MAX)
+    reach = min(automatic + rise, on_target)
+    exposure = r4(min(max(current, reach), MANUAL_EV_LIMIT))
+    changed = exposure != r4(current)
+    return {
+        "exposure_ev": exposure,
+        "mudou": changed,
+        "limitado": changed and wanted > FACE_RISE_MAX,
+    }
 
 
 def recipe(item, group, doc, engine, proposal):
