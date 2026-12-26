@@ -13,7 +13,7 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 | Giro e corte nos casos da ficha | [F07](features/F07.md), [F26](features/F26.md) | [F68](features/F68.md) |
 | Correções por 100 fotos no uso ([roteiro](qa/medir-correcoes.md)) | [F09](features/F09.md) | sem ficha |
 | Calibrar os modelos de fábrica | [F10](features/F10.md) | [F55](features/F55.md) |
-| Favoritas em 50 rajadas dela, olhos, falsas parecidas | [F11](features/F11.md), [F49](features/F49.md) | [F59](features/F59.md) |
+| Favoritas em 50 rajadas dela, olhos, falsas parecidas | [F11](features/F11.md), [F49](features/F49.md) | sem ficha |
 | Banlek: formato e tamanho aceitos; se o uploader aceita renomeação no lugar da reserva | [F06](features/F06.md), [F13](features/F13.md), [F45](features/F45.md) | sem ficha |
 | Manter "adaptar" como padrão, contra as finais | [F21](features/F21.md) | sem ficha |
 | Proposta automática contra as finais | [F22](features/F22.md) | [F53](features/F53.md) |
@@ -28,6 +28,8 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 | **Antes de ela receber a versão:** ensaio antigo com NEF D7000 e D750 pela checagem, só leitura, esperando zero recusa | [F48](features/F48.md) | sem ficha |
 | Igualar em três rajadas de ginásio dela, com câmera parada e em movimento | [F54](features/F54.md) | sem ficha |
 | Contraste, Matiz, Vibração e conta-gotas em quadra verde e palco | [F56](features/F56.md) | sem ficha |
+| Luz pelo rosto em palco e contraluz, com peles diferentes: conferir alvo de 0,30 e teto de 0,70 EV | [F58](features/F58.md) | sem ficha |
+| Ver de perto em rajadas dela: acha o rosto que virou ou mudou de expressão? NEF e notebook dela | [F59](features/F59.md) | sem ficha |
 | Festa em contraluz ainda estoura: calibrar a Exposição do modelo | [F76](features/F76.md) | [F55](features/F55.md) |
 
 ## Windows e máquina alvo
@@ -48,12 +50,14 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 
 | Pendência | Origem | Destino |
 |---|---|---|
+| Ver de perto erra com objeto parado colado no rosto ou janelas idênticas; exige rajadas reais | [F59](features/F59.md) | sem ficha |
+| "Só nesta foto" depois de acertar pelo rosto arredonda a Exposição em até 0,02 EV | [F58](features/F58.md) | sem ficha |
 | Corrigir só Contraste, Matiz ou Vibração conta como foto vista e aceita: ensina que os seis tons estavam certos e baixa a conta de fotos corrigidas | [F09](features/F09.md), [F56](features/F56.md) | [F57](features/F57.md) |
 | Banlek, e exFAT ou FAT32 no Mac: queda entre criar o arquivo vazio e registrá-lo deixa o vazio, avisado pelo nome | [F06](features/F06.md), [F45](features/F45.md), [F50](features/F50.md) | sem ficha |
 | Adobe RGB só com o gamut do sRGB, sem pontilhado | [F06](features/F06.md) | [F71](features/F71.md) |
 | Cópias antigas do banco não são podadas; podar espera um sim | [F08](features/F08.md), [F50](features/F50.md) | sem ficha |
 | Estilo pode piorar em cena não vista (D36) | [F09](features/F09.md) | sem ficha |
-| Cenas diferentes com o mesmo fundo juntas nas parecidas; exige rajadas reais | [F11](features/F11.md), [F50](features/F50.md) | [F59](features/F59.md) |
+| Cenas diferentes com o mesmo fundo juntas nas parecidas; exige rajadas reais | [F11](features/F11.md), [F50](features/F50.md) | sem ficha |
 | Palco escuro, quadra acima das finais, sombras abertas | [F22](features/F22.md) | [F57](features/F57.md) |
 | Memória com 2 mil fotos: 1,0 GB retido e até 2,8 GB gravando | [F28](features/F28.md), [F47](features/F47.md) | [F47](features/F47.md) |
 | Detalhe ligado em 0,39 s por pedaço (meta 0,30 s) | [F30](features/F30.md) | sem ficha |

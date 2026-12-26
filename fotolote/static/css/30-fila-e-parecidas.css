@@ -392,6 +392,22 @@
   -webkit-user-drag: none;
 }
 
+/* DE-PERTO-BEGIN: the piece keeps its own size, so one pixel of the photo is one of the screen */
+.stacks-pane img.stacks-near {
+  max-width: none;
+  max-height: none;
+  flex: none;
+}
+
+.stacks-compare.near .stacks-pane img:not(.stacks-near) {
+  display: none;
+}
+
+.stacks-pane img.stacks-near:not([src]) {
+  visibility: hidden;
+}
+/* DE-PERTO-END */
+
 .stacks-side-actions .btn {
   padding: 8px 12px;
   font-size: 16px;

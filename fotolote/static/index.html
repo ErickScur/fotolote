@@ -561,6 +561,9 @@
 
             <details id="sec-light" class="panel-section" open>
               <summary>Luz</summary>
+              <!-- LUZ-ROSTO-BEGIN -->
+              <button type="button" id="btn-face-light" class="btn btn-secondary" aria-pressed="false" title="Clique e depois clique no rosto na foto: a Exposição sobe para clarear o rosto, sem escurecer. Esc cancela.">Acertar pelo rosto</button>
+              <!-- LUZ-ROSTO-END -->
               <div class="section-body">
                 <p class="helper-text keys-hint" title="Vírgula e ponto escolhem o controle; - e = mudam (com Shift, mais); V repete a foto anterior. Shift + roda sobre a foto também muda.">Teclas: , . escolhem · - = mudam · V repete</p>
                 <div class="sliders-stack">
@@ -879,16 +882,18 @@
                 <button type="button" id="stacks-zoom-in" class="btn btn-secondary" aria-label="Aumentar a ampliação"><svg class="icon icon-only" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg></button>
                 <button type="button" id="stacks-zoom-fit" class="btn btn-secondary">Ajustar</button>
               </div>
+              <button type="button" id="stacks-near-off" class="btn btn-secondary hidden">Foto inteira</button>
             </div>
-            <p class="helper-text">Setas trocam a foto do lado ativo · Tab troca de lado · + e − mudam a ampliação · X tira a foto do lado ativo e passa à próxima; numa foto que está fora, devolve · Esc fecha. Ao arrastar uma foto, a outra acompanha.</p>
+            <p class="helper-text">Setas trocam a foto e mantêm o rosto · Clique num rosto para ver de perto (ou Z) · Tab troca de lado · + e − ampliam · X tira a foto e passa à próxima (numa que está fora, devolve) · Esc volta e depois fecha. Arrastar move as duas; de perto, só uma.</p>
             <div class="stacks-sides">
             <div id="stacks-cmp-left" class="stacks-side" role="group" aria-label="Foto da esquerda">
               <div class="stacks-side-head">
                 <strong id="stacks-cmp-left-name" class="stacks-name"></strong>
                 <span id="stacks-cmp-left-seals" class="badge-row"></span>
               </div>
-              <div id="stacks-cmp-left-pane" class="stacks-pane" tabindex="0" aria-label="Foto da esquerda. Arraste para deslocar.">
+              <div id="stacks-cmp-left-pane" class="stacks-pane" tabindex="0" aria-label="Foto da esquerda. Clique para ver de perto; arraste para deslocar.">
                 <img id="stacks-cmp-left-img" alt="Foto da esquerda da comparação">
+                <img id="stacks-cmp-left-near" class="stacks-near hidden" alt="Trecho de perto da foto da esquerda">
               </div>
               <p id="stacks-cmp-left-info" class="helper-text"></p>
               <p id="stacks-cmp-left-state" class="stacks-state"></p>
@@ -904,8 +909,9 @@
                 <strong id="stacks-cmp-right-name" class="stacks-name"></strong>
                 <span id="stacks-cmp-right-seals" class="badge-row"></span>
               </div>
-              <div id="stacks-cmp-right-pane" class="stacks-pane" tabindex="0" aria-label="Foto da direita. Arraste para deslocar.">
+              <div id="stacks-cmp-right-pane" class="stacks-pane" tabindex="0" aria-label="Foto da direita. Clique para ver de perto; arraste para deslocar.">
                 <img id="stacks-cmp-right-img" alt="Foto da direita da comparação">
+                <img id="stacks-cmp-right-near" class="stacks-near hidden" alt="Trecho de perto da foto da direita">
               </div>
               <p id="stacks-cmp-right-info" class="helper-text"></p>
               <p id="stacks-cmp-right-state" class="stacks-state"></p>

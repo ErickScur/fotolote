@@ -2,7 +2,7 @@
 
 Leitura de entrada para executores (25/12/2026). Fichas e [decisões](DECISIONS.md) só por ID, quando precisar; estados no [índice](INDEX.md); código no [mapa](arquitetura.md).
 
-**Objetivo:** reduzir os minutos ativos de uma fotógrafa até um ensaio entregue. Usuária sem perfil técnico, habituada a Lightroom; Windows 11; Nikon NEF + JPG/MPO de pasta já copiada do cartão. O ganho de tempo ainda não foi medido. Último lote: [L15](agentic/lotes/L15.md). O próximo está no [roadmap](roadmap.md), sem autorização para desenvolver.
+**Objetivo:** reduzir os minutos ativos de uma fotógrafa até um ensaio entregue. Usuária sem perfil técnico, habituada a Lightroom; Windows 11; Nikon NEF + JPG/MPO de pasta já copiada do cartão. O ganho de tempo ainda não foi medido. Último lote: [L17](agentic/lotes/L17.md). O próximo está no [roadmap](roadmap.md), sem autorização para desenvolver.
 
 ## O que o programa faz hoje
 
@@ -10,8 +10,8 @@ Leitura de entrada para executores (25/12/2026). Fichas e [decisões](DECISIONS.
 |---|---|---|---|
 | Abrir | Lista "Seus ensaios"; pasta ou fotos escolhidas; par NEF+JPG vira uma foto; andamento e Parar | F01, F28, F32, F33 | `inventory`, `opening`, `selection`, `folderpicker`, `session` |
 | Editar sozinho | Proposta pela luz do assunto, suavizada no grupo, proteção de estouro; "Refazer" só nas não tocadas | F04, F21, F22 | `features`, `tone`, `autoadjust` |
-| Editar à mão | 3 etapas (Fotos, Editar, Gravar); grade e bancada; Modelos, Luz (com Contraste), Cor (Calor, Matiz, Vibração e conta-gotas de branco), Detalhe, Corte; gravação automática; Desfazer; antes/depois e 100%; ajuste por tecla e repetir a anterior (V) | F23, F25, F26, F29, F30, F37, F52, F56 | `preview`, `presets`, `geometry`, `detail`, `static/` |
-| Escolher | "Não gravar (X)", que avança à próxima; escolha inteira por teclado; fotos parecidas preparadas ao abrir, com sugestão só quando há diferença clara; "Falhas de leitura" | F11, F26, F35 | `stacks`, `session` |
+| Editar à mão | 3 etapas (Fotos, Editar, Gravar); grade e bancada; Modelos, Luz (com Contraste e luz pelo rosto com um clique), Cor (Calor, Matiz, Vibração e conta-gotas de branco), Detalhe, Corte; gravação automática; Desfazer; antes/depois e 100%; ajuste por tecla e repetir a anterior (V) | F23, F25, F26, F29, F30, F37, F52, F56, F58 | `preview`, `presets`, `geometry`, `detail`, `static/` |
+| Escolher | "Não gravar (X)", que avança à próxima; escolha inteira por teclado; fotos parecidas preparadas ao abrir, com sugestão só quando há diferença clara; na comparação, um clique mostra o mesmo rosto das duas fotos em tamanho real; "Falhas de leitura" | F11, F26, F35, F59 | `stacks`, `closeup`, `session` |
 | Grupos e massa | Grupos de luz, dividir, juntar parecidos com prévia; aplicar ao grupo, seleção ou todas (copiar ou adaptar); somar a mesma mudança às marcadas; igualar luz e calor de uma rajada que piscou | F03, F25, F31, F36, F52, F54 | `groups`, `regroup`, `even` |
 | Modelos dela | Salvar o que mudou na foto, mudar nome, atualizar e apagar; modelo e igualar não viram exemplo do aprendizado (falta o caminho "aplicar ao grupo") | F10, F76 | `presets`, `session` |
 | Aprender | Aprende correções em 6 controles, só ativa com prova; oferta no ensaio aberto | F09 | `learning`, `learnstore`, `learner` |

@@ -6,7 +6,7 @@ A métrica principal é o tempo ativo entre inserir o cartão e terminar uma ent
 
 ## Ordem dos lotes · 25/12/2026
 
-Esta é a ordem atual. Ela cobre a [pesquisa de dezembro](pesquisa/oportunidades-2026-12.md) e tudo que ainda não tinha sido feito. Vem primeiro **o que traz mais resultado**, não o mais fácil. L13, L14 e L15 estão fechados. O próximo é o L17: o L16 perdeu prioridade a pedido do dono (D58) e manteve o número. Nenhum lote está aprovado para desenvolver; o estado fica no [índice](INDEX.md).
+Esta é a ordem atual. Ela cobre a [pesquisa de dezembro](pesquisa/oportunidades-2026-12.md) e tudo que ainda não tinha sido feito. Vem primeiro **o que traz mais resultado**, não o mais fácil. L13, L14, L15 e L17 estão fechados. O próximo é o L18. O L16 perdeu prioridade a pedido do dono (D58) e manteve o número. Nenhum lote está aprovado para desenvolver; o estado fica no [índice](INDEX.md).
 
 | Lote | Fichas | O que ela ganha | Ganho estimado por ensaio |
 |---|---|---|---|
@@ -32,7 +32,7 @@ Esta é a ordem atual. Ela cobre a [pesquisa de dezembro](pesquisa/oportunidades
 2. **L14** vem logo depois porque toca todas as fotos e não depende de medida, licença ou autorização de imagem. Só a F53 pede os pares.
 3. **L15** pode render mais que o L14 em qualidade, mas é o investimento mais fácil de errar. A medida da F53 ficou presa ao computador Windows, então o lote saiu só com o que ela pede por um gesto; o automático (F55 e F57) espera a medida.
 4. **L16** foi para depois do L21 a pedido do dono (D58). Continua sem depender de licença e pode voltar se vender ou atender virar o gargalo.
-5. **L17** é o próximo. Sai com o clique dela no lugar do detector, cuja licença não está resolvida. A F60 espera medida e autorização.
+5. **L17** está fechado. Saiu com o clique dela no lugar do detector, cuja licença não está resolvida. A F60 espera medida e autorização.
 6. **L18** protege contra a única perda sem volta. Fica aqui supondo que ela já faz duas cópias.
 7. **L19 a L21** rendem menos tempo ou dependem do que sobrar dos anteriores. O Lightroom que ela talvez pague já cobre boa parte do L20.
 8. **L22 a L24** esperam pedido dela, advogado ou outros fotógrafos.

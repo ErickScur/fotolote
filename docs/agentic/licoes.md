@@ -21,6 +21,8 @@ Só o que muda como se trabalha. O que virou regra, teste ou comando sai daqui. 
 | Regra de imagem conferida em medida pronta passou e falhou no ensaio criado de verdade, porque o automático muda a foto antes. Provar com `create_session` | L15 | Executor |
 | Revisor com cenas fabricadas derrubou duas vezes a medida da F54 (pessoa cruzando, zoom). Pedir no plano as cenas em que nada deve mudar | L15 | Plano |
 | Teste que usa um lote, ficha ou versão "que ainda não existe" quebra quando ela nasce: usar número distante | L15 | Executor |
+| Procura automática precisa de caso com sósia, em que a resposta certa é "não achei": a procura da F59 acertava 199 de 199 e aceitava outra pessoa quando a certa sumia | L17 | Plano |
+| Botão novo no painel: medir no programa real, em 1366×768, o que ele empurra para fora, antes de entregar | L17 | Executor |
 
 ## Como fechar uma lição
 

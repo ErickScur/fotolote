@@ -86,15 +86,41 @@
     autosaveCommit(AUTOSAVE_ALL);
   });
 
-  /* CONTA-GOTAS-BEGIN: the next click on the photo proposes Temperatura and Matiz. The server
-     only reads; what it answers goes the ordinary way of an adjustment, one Undo step. The
-     listeners come before the ones of the zoom: a click taken here does not zoom, a drag still
-     moves the photo. */
+  /* CONTA-GOTAS-BEGIN: the next click on the photo proposes Temperatura and Matiz from a white,
+     or Exposição from a face. One click mode, two targets, never both on. The server only reads;
+     what it answers goes the ordinary way of an adjustment, one Undo step. The listeners come
+     before the ones of the zoom: a click taken here does not zoom, a drag still moves the
+     photo. */
   const WHITE_ASK = "Clique em algo branco na foto. Esc cancela.";
   const WHITE_ADJUSTED = "Com corte ou giro, clique na foto com os ajustes. Esc cancela.";
   const WHITE_LIMITED = "Esse branco pede mais do que os controles alcançam: Temperatura e "
     + "Matiz ficaram no limite.";
-  const white = { on: false, busy: false, seq: 0, photoId: null, said: "" };
+  const FACE_SAME = "A luz deste rosto já chegou onde o clique alcança. "
+    + "Se quiser mais, use a Exposição.";
+  const FACE_LIMITED = "A Exposição subiu até o limite. Se o rosto ainda estiver escuro, "
+    + "complete na Exposição.";
+  /* From the answer: the controls to save (none: nothing changes) and what she reads. The white
+     ones are saved as the controls show them, Exposição as the program gave it, finer than the
+     0,05 steps of its control. */
+  const PICKS = {
+    white: {
+      button: "btn-white-point", route: "white-point", key: "conta-gotas",
+      ask: WHITE_ASK, name: "pelo branco",
+      controls: function (res) { return { temperature: res.temperature, tint: res.tint }; },
+      saved: function () { return autosaveScreen(["temperature", "tint"]); },
+      said: function (res) { return res.limitado ? WHITE_LIMITED : ""; },
+    },
+    face: {
+      button: "btn-face-light", route: "face-light", key: "rosto",
+      ask: "Clique no rosto na foto. Esc cancela.", name: "pelo rosto",
+      controls: function (res) { return res.mudou ? { exposure_ev: res.exposure_ev } : null; },
+      saved: function (controls) { return controls; },
+      said: function (res) {
+        return !res.mudou ? FACE_SAME : res.limitado ? FACE_LIMITED : "";
+      },
+    },
+  };
+  const white = { on: false, busy: false, seq: 0, photoId: null, said: "", pick: PICKS.white };
 
   function whiteSay(words) {
     white.said = words;
@@ -102,7 +128,10 @@
   }
 
   function whiteShow() {
-    byId("btn-white-point").setAttribute("aria-pressed", white.on || white.busy ? "true" : "false");
+    Object.values(PICKS).forEach(function (pick) {
+      const lit = (white.on || white.busy) && white.pick === pick;
+      byId(pick.button).setAttribute("aria-pressed", lit ? "true" : "false");
+    });
     document.querySelectorAll(".pan-viewport").forEach(function (vp) {
       vp.classList.toggle("picking-white", white.on);
     });
@@ -118,21 +147,23 @@
     whiteShow();
   }
 
-  function whiteToggle() {
+  function whiteToggle(pick) {
     if (white.on || white.busy) {
+      const same = white.pick === pick;
       whiteCancel();
-      return;
+      if (same) return;
     }
     const photo = currentPhoto();
     if (!photo || !photo.readable || !nudgeAllowed() || ovGridActive()) return;
     if (sum.on) {
-      showBanner("Aplique ou cancele a soma antes de acertar pelo branco.");
+      showBanner("Aplique ou cancele a soma antes de acertar " + pick.name + ".");
       return;
     }
     white.on = true;
+    white.pick = pick;
     white.photoId = photo.id;
     whiteShow();
-    whiteSay(WHITE_ASK);
+    whiteSay(pick.ask);
   }
 
   /* A click on one side: where it fell on the photo as it shows, whatever the zoom. */
@@ -158,6 +189,7 @@
   async function whiteAsk(photoId, x, y) {
     const sid = state.sessionId;
     const seq = ++white.seq;
+    const pick = white.pick;
     white.on = false;
     white.busy = true;
     whiteShow();
@@ -183,21 +215,22 @@
       revision = photosMap()[photoId].recipe_revision_id;
       const res = await requestServer(
         "/api/sessions/" + encodeURIComponent(sid)
-        + "/photos/" + encodeURIComponent(photoId) + "/white-point",
+        + "/photos/" + encodeURIComponent(photoId) + "/" + pick.route,
         "POST",
         { x: x, y: y }
       );
       if (late()) return;
       white.busy = false;  /* what follows is its own adjustment */
-      populateSliders(Object.assign(readSliders(), {
-        temperature: res.temperature, tint: res.tint,
-      }));
-      scheduleDraftPreview();
-      draftRelease();
-      autosaveEnqueue(photoId, autosaveMerge(
-        autosaveTakeFailed(photoId), autosaveScreen(["temperature", "tint"])
-      ), "conta-gotas");
-      if (res.limitado) showBanner(WHITE_LIMITED);
+      const controls = pick.controls(res);
+      if (controls) {
+        populateSliders(Object.assign(readSliders(), controls));
+        scheduleDraftPreview();
+        draftRelease();
+        autosaveEnqueue(photoId, autosaveMerge(
+          autosaveTakeFailed(photoId), pick.saved(controls)
+        ), pick.key);
+      }
+      if (pick.said(res)) showBanner(pick.said(res));
     } catch (err) {
       if (!late()) showBanner(err.message);
     } finally {
@@ -226,7 +259,9 @@
     return true;
   }
 
-  byId("btn-white-point").addEventListener("click", whiteToggle);
+  Object.values(PICKS).forEach(function (pick) {
+    byId(pick.button).addEventListener("click", function () { whiteToggle(pick); });
+  });
   ["btn-crop-open", "btn-crop-open-bar", "btn-detail-view", "btn-bench-grid"].forEach(
     function (id) { byId(id).addEventListener("click", whiteCancel); }
   );
