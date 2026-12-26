@@ -19,6 +19,20 @@ MARGIN = 0.15  # the second best place, away from the first, must be this much w
 RETURN = 0.01  # searched back, it must end this close to the click, same share
 LUMA = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
 OUTSIDE_TEXT = "Esse ponto ficou fora do corte da outra foto."
+FACE_HEIGHT = 0.4  # F79: the piece of a face is centred this far down its box
+NO_FACE_TEXT = "Nenhum rosto achado nesta foto. Clique no ponto que quer ver."
+NO_SUCH_FACE_TEXT = "Não há esse rosto nesta foto."
+PENDING_FACES_TEXT = (
+    "Os rostos desta foto ainda estão sendo procurados. Clique no ponto que quer ver."
+)
+UNSEARCHED_FACES_TEXT = "Não foi possível procurar rostos nesta foto. Clique no ponto que quer ver."
+
+
+def no_face_text(estado):
+    """Why there is no face to go to, from the state of `ReviewSession.face_boxes`."""
+    if estado in ("ok", "sem_rosto"):
+        return NO_FACE_TEXT
+    return PENDING_FACES_TEXT if estado == "pendente" else UNSEARCHED_FACES_TEXT
 
 
 class OutsideCrop(ValueError):
@@ -69,18 +83,26 @@ def _scores(window, patch):
     return product / np.sqrt(np.maximum(spread, floor) * (patch * patch).sum())
 
 
-def find(reference, target, point):
+def find(reference, target, point, box=None, target_boxes=()):
     """(point in `target`, found) for the detail at `point` of `reference`.
 
     A finding only counts when searching it back in `reference` ends at the click: with the
     clicked person hidden or gone, someone alike is matched forwards but points elsewhere.
     Weak, tied or one-way correlation gives back the very same point and False.
+
+    F79: with `box`, the face `point` is on, and `target_boxes`, the faces of `target`, the
+    piece searched for stays inside the face, so a still object beside it does not lead, and
+    only a finding on a face counts.
     """
     first, second = _detail(reference), _detail(target)
-    found = _search(first, second, point)
-    if found is None:
+    limit = None
+    if box and target_boxes:
+        height, width = first.shape
+        limit = min(FACE_HEIGHT * box["h"] * height, box["w"] * width / 2)
+    found = _search(first, second, point, limit)
+    if found is None or (limit is not None and box_at(target_boxes, found) is None):
         return point, False
-    back = _search(second, first, found)
+    back = _search(second, first, found, limit)
     height, width = first.shape
     if back is None or math.hypot(
         (back[0] - point[0]) * width, (back[1] - point[1]) * height
@@ -89,12 +111,13 @@ def find(reference, target, point):
     return found, True
 
 
-def _search(reference, target, point):
+def _search(reference, target, point, limit=None):
     """Where the piece around `point` of one detail plane is in the other, or None."""
     full_height, full_width = reference.shape[:2]
     height, width = target.shape[:2]
     long_side = max(full_height, full_width)
-    half = max(8, round(long_side * PATCH))
+    half = round(long_side * PATCH)
+    half = max(8, half if limit is None else min(half, round(limit)))
     side = 2 * half + 1
     if min(full_height, full_width, height, width) < side:
         return None
@@ -157,14 +180,36 @@ def to_shown(point, width, height, geo):
     return (x - left) / (right - left), (y - top) / (bottom - top)
 
 
-def relocate(reference, target, point, reference_geo, target_geo):
+def box_at(boxes, point):
+    """The smallest box holding `point` (original photo, 0..1), or None."""
+    holding = [
+        b
+        for b in boxes
+        if b["x"] <= point[0] <= b["x"] + b["w"] and b["y"] <= point[1] <= b["y"] + b["h"]
+    ]
+    return min(holding, key=lambda b: b["w"] * b["h"], default=None)
+
+
+def face_points(boxes, width, height, geo):
+    """(x, y) of each face on the photo as shown, left to right; a face cut away is left out."""
+    points = (
+        to_shown((b["x"] + b["w"] / 2, b["y"] + FACE_HEIGHT * b["h"]), width, height, geo)
+        for b in boxes
+    )
+    return sorted(p for p in points if 0 <= p[0] <= 1 and 0 <= p[1] <= 1)
+
+
+def relocate(
+    reference, target, point, reference_geo, target_geo, reference_boxes=(), target_boxes=()
+):
     """(x, y, found) on the target as shown, for `point` of the reference as shown.
 
     Without a finding the point comes back as it was sent.
     """
     height, width = reference.shape[:2]
     original = to_original(point, width, height, reference_geo)
-    there, found = find(reference, target, original)
+    box = box_at(reference_boxes, original)
+    there, found = find(reference, target, original, box, target_boxes)
     if not found:
         return (*point, False)
     height, width = target.shape[:2]

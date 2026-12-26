@@ -236,6 +236,7 @@ SAVE_ROUTE = re.compile(
     r"left-out|approve-ready|retry-read|(?:selection|all)/apply|undo|redo-automatic|"
     r"relink/apply|groups/(?:merge|split|[A-Za-z0-9_]+/(?:apply|geometry/accept-safe))|"
     r"learning/offer/apply|"  # F09
+    r"clock|"  # RELOGIO
     # F31-BEGIN
     r"regroup/apply|"
     # F31-END
@@ -2240,6 +2241,19 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
+            # RELOGIO-BEGIN
+            m_clock = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)/clock", path)
+            if m_clock:  # F66: preview and apply "Mesmo momento"
+                rev = self.server.get_session(m_clock.group(1))
+                try:
+                    found = regroup.clock(rev, payload.get("fotos"), payload.get("aplicar", False))
+                except ValueError as refused:  # plain message written for the screen
+                    self._send_json(400, {"erro": str(refused)})
+                else:
+                    self._send_json(200, found)
+                return
+            # RELOGIO-END
+
             m_undo = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)/undo", path)
             if m_undo:
                 rev = self.server.get_session(m_undo.group(1))
@@ -2822,25 +2836,45 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         return number("x"), number("y"), side("largura"), side("altura"), mode
 
     def _handle_closeup(self, session_id, source_id, payload):
-        """F59: the piece of this photo that matches a point of `referencia`; only reads."""
+        """F59: the piece of this photo that matches a point of `referencia`; only reads.
+
+        F79: `rosto: n` in place of x and y is that face of `referencia`, left to right.
+        """
         try:
-            x, y, width, height, _ = self._crop_request(
-                {key: payload.get(key) for key in ("x", "y", "largura", "altura")}
-            )
+            number = payload.get("rosto")
+            sent = {key: payload.get(key) for key in ("x", "y", "largura", "altura")}
+            if number is not None:
+                if type(number) is not int or number < 0 or (sent["x"], sent["y"]) != (None, None):
+                    raise ValueError(CROP_REFUSED_TEXT)
+                sent.update(x=0, y=0)  # the face gives the point
+            x, y, width, height, _ = self._crop_request(sent)
             reference_id = payload.get("referencia")
             if not isinstance(reference_id, str) or not re.fullmatch(r"\w+", reference_id):
                 raise ValueError(CROP_REFUSED_TEXT)
             rev = self.server.get_session(session_id)
             info = rev.get_source_for_preview(source_id)
-            found = True
+            other = info if reference_id == source_id else rev.get_source_for_preview(reference_id)
+            searched = rev.face_boxes(reference_id)
+            faces = searched["caixas"]
+            points = self._face_points(other, faces) if faces else []
+            if number is not None:
+                if number >= len(points):
+                    text = closeup.NO_SUCH_FACE_TEXT
+                    if not points:
+                        text = closeup.no_face_text(searched["estado"])
+                    self._send_json(400, {"erro": text, "rostos": len(points)})
+                    return
+                x, y = points[number]
+            ref_x, ref_y, found = x, y, True
             if reference_id != source_id:
-                other = rev.get_source_for_preview(reference_id)
                 x, y, found = closeup.relocate(
                     self._reduced(other),
                     self._reduced(info),
                     (x, y),
                     other["controls"].get("geometry"),
                     info["controls"].get("geometry"),
+                    faces,
+                    rev.face_boxes(source_id)["caixas"],
                 )
             image, box = self.server.cache.native_crop(
                 info["source_dir"],
@@ -2865,12 +2899,18 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"erro": CROP_FAILED_TEXT})
             return
         box.update(x=x, y=y, achou=found)
+        box.update(rostos=len(points), rosto=number, ref_x=ref_x, ref_y=ref_y)
         self._send_bytes(
             200,
             "image/png",
             buffer.getvalue(),
             extra_headers={"Cache-Control": "no-store", "X-Fotolote-Recorte": json.dumps(box)},
         )
+
+    def _face_points(self, info, boxes):
+        """F79: where each face of this photo is as shown, left to right."""
+        height, width = self._reduced(info).shape[:2]
+        return closeup.face_points(boxes, width, height, info["controls"].get("geometry"))
 
     def _reduced(self, info):
         """The reduced linear picture of the preview, before crop, turn and adjustments."""

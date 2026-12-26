@@ -385,6 +385,8 @@ COLOR_SCHEMA_VERSION = 4  # F56: only when some photo has Contraste, Matiz or Vi
 MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
 MAX_PHOTOS = 200_000
 MAX_GROUPS = 100_000
+MAX_CAMERAS = 100  # RELOGIO
+MAX_CLOCK_SECONDS = 10**10  # about three centuries: a camera with the wrong date
 MAX_DISMISSED = 64  # dismissed alert names accepted per photo
 DISMISSABLE = tuple(a for a in alerts.NOMINAL_ALERTS if a != alerts.ALERT_READ_FAILURE)
 NOT_AN_ARCHIVE_TEXT = "Este arquivo não é uma cópia dos ajustes feita por este programa."
@@ -564,6 +566,7 @@ def _build(rev):
         source_dir, groups, rows = rev.decisions_snapshot()
         scope = rev.source_scope()
         changes = rev.saved_info()["mudancas"]
+        clock = rev.camera_clock()  # RELOGIO
     # photos that shared one file and then got their own may be missing from the recorded list
     listed = set(scope["membros"])
     scope["membros"] += [p for p in dict.fromkeys(r["rel_path"] for r in rows) if p not in listed]
@@ -615,6 +618,8 @@ def _build(rev):
             for g in groups
         ],
     }
+    if clock:  # RELOGIO: optional, older programs ignore it
+        document["relogios"] = clock
     return document, changes
 
 
@@ -753,6 +758,19 @@ def _text(value, limit, *, optional=False):
     return _clean_text(value)
 
 
+# RELOGIO-BEGIN
+def _strict_clock(raw):
+    if type(raw) is not dict or len(raw) > MAX_CAMERAS:
+        raise ValueError(NOT_AN_ARCHIVE_TEXT)
+    for camera, seconds in raw.items():
+        if len(camera) > 200 or type(seconds) is not int or abs(seconds) > MAX_CLOCK_SECONDS:
+            raise ValueError(NOT_AN_ARCHIVE_TEXT)
+    return {_clean_text(camera): seconds for camera, seconds in raw.items()}
+
+
+# RELOGIO-END
+
+
 def validate_document(document):
     """Strictly check a decoded archive; unknown extra fields are ignored, never trusted."""
     if type(document) is not dict or document.get("esquema") != SCHEMA_NAME:
@@ -848,6 +866,7 @@ def validate_document(document):
         "fotos": photos,
         "grupos": groups,
         "escopo": scope,
+        "relogios": _strict_clock(document.get("relogios", {})),  # RELOGIO
         "nome": _shown_name(document.get("ensaio")),
         "criado_em": _shown_date(document.get("criado_em")),
     }
@@ -1011,7 +1030,7 @@ def apply_restore(rev, document, plan, new_paths):
     by_path = {r["rel_path"]: r for r in rows}
     photos, members = {}, {}
     index_to_id = {}
-    for index, rel in new_paths.items():
+    for index, rel in sorted(new_paths.items()):  # the order of the copy is the order kept
         row = by_path.get(rel)
         photo = document["fotos"][index]
         if row is None or row["sha256"] != photo["sha256"]:
@@ -1047,7 +1066,7 @@ def apply_restore(rev, document, plan, new_paths):
         new_paths.get(i, p["rel_path"]): p["sha256"] for i, p in enumerate(document["fotos"])
     }
     rev.restore_overlay(
-        {"groups": groups, "photos": photos},
+        {"groups": groups, "photos": photos, "clock": document["relogios"]},
         approvals=plan["aviso_motor"] is None,
         pending=pending,
         complete=True,  # F34: it enters the list in the same transaction as the decisions

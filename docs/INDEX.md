@@ -90,7 +90,7 @@ Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13
 | [F63](features/F63.md) | Ida e volta ao Photoshop | F13, F45 | Proposta |
 | [F64](features/F64.md) | Trazer do cartão com duas cópias | F32 | Proposta |
 | [F65](features/F65.md) | Espaço, cópias e lista de ensaios | F20, F34 | Proposta |
-| [F66](features/F66.md) | Relógio das duas câmeras | F03, F48 | Proposta |
+| [F66](features/F66.md) | Relógio das duas câmeras | F03, F48 | Em execução |
 | [F67](features/F67.md) | Resolução cheia quando o JPG é pequeno | F48 | Proposta |
 | [F68](features/F68.md) | Cortar e endireitar rápido | F07, F26 | Em validação |
 | [F69](features/F69.md) | Cortar sem decepar e corrigir a lente | F07, F53, F68, F77 | Proposta |
@@ -103,6 +103,6 @@ Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13
 | [F76](features/F76.md) | Modelos dela | F10, F09 | Em validação |
 | [F77](features/F77.md) | Achar os rostos sozinho | F05, F44 | Em validação |
 | [F78](features/F78.md) | Luz automática pelos rostos | F22, F58, F77 | Proposta |
-| [F79](features/F79.md) | Comparar já no rosto | F59, F77 | Proposta |
+| [F79](features/F79.md) | Comparar já no rosto | F59, F77 | Em execução |
 
 **Marcos anteriores (histórico; a ordem atual está no [roadmap](roadmap.md))** — F02 decide o motor base. **MVP rápido no Windows 11**: `F05 → F06 → F08` (UI simples em 4 passos, exportação Pen Drive/Banlek e ícone por duplo clique, sem esperar F07). **Onda 2**: `F10`, `F13`, `F12` e `F20`. **Sob demanda**: `F07`, `F11`, `F14`, `F16`. **Congeladas (`Hipótese`)**: `F15`, `F17`, `F18`, `F19`. A aprovação de cada marco depende da [avaliação](qa/protocolo.md). [L03](agentic/lotes/L03.md) entregou F05 e F06, ambas em validação. [L04](agentic/lotes/L04.md) entregou em 20/12/2026 F08, F10, F13, F12, F20, F07, F21 e F11, todas em validação, sem ficha pulada. O aceite humano é feito ao final com fotos reais e pode reabrir qualquer ficha. [L05](agentic/lotes/L05.md) respondeu em 20/12/2026 a dois testes reais com F22 a F26, todas em validação, e preparou a F27.

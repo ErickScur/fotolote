@@ -17,7 +17,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import numpy as np
@@ -1087,6 +1087,21 @@ def _capture_epoch(text):
     return None if moment is None else (moment - datetime(1970, 1, 1)).total_seconds()
 
 
+# RELOGIO-BEGIN
+def _corrected(capture, camera, clock):
+    """The time read from the file plus the difference of its camera (F66)."""
+    moment = groups.moment(capture)
+    if moment is None or not clock.get(camera):
+        return capture
+    try:
+        return (moment + timedelta(seconds=clock[camera])).strftime("%Y:%m:%d %H:%M:%S")
+    except OverflowError:
+        return capture
+
+
+# RELOGIO-END
+
+
 class RevisionConflict(ValueError):
     """The visible recipe was replaced before the decision was saved."""
 
@@ -1453,6 +1468,56 @@ class ReviewSession:
             "preset_applications": preset_rows,
             "auto_adjustments": auto_rows,
         }
+
+    # RELOGIO-BEGIN
+    def camera_clock(self):
+        """{camera: seconds to add to its time}; empty until she uses "Mesmo momento"."""
+        with self._lock:
+            return dict(
+                self._conn.execute(
+                    "SELECT camera, seconds FROM camera_clock WHERE session_id = ?",
+                    (self.session_id,),
+                ).fetchall()
+            )
+
+    def _write_clock(self, clock):
+        self._conn.execute("DELETE FROM camera_clock WHERE session_id = ?", (self.session_id,))
+        self._conn.executemany(
+            "INSERT INTO camera_clock VALUES (?, ?, ?)",
+            [(self.session_id, camera, seconds) for camera, seconds in clock.items()],
+        )
+        # no trigger on this table: the saved copy of the session goes out of date too
+        self._conn.execute(_MARK_SQL.format("?"), (self.session_id,))
+
+    def _write_order(self, groups_at, sources_at, clock):
+        """Only places and the clock, never a choice: `*_at` = [(position, id)]."""
+        self._conn.executemany("UPDATE groups SET position = ? WHERE id = ?", groups_at)
+        self._conn.executemany("UPDATE sources SET position = ? WHERE id = ?", sources_at)
+        self._write_clock(clock)
+
+    def _apply_clock(self, layout, order, members, clock):
+        """One transaction and one undo step; called under the lock by `regroup.clock`."""
+        now = [m for g in layout if g["id"] in members for m in g["members"]]
+        places = dict(
+            self._conn.execute(
+                "SELECT id, position FROM sources WHERE session_id = ?", (self.session_id,)
+            ).fetchall()
+        )
+        snapshot = {
+            "scope": "clock",
+            "groups": [[g["position"], g["id"]] for g in layout],
+            "sources": [[places[m["id"]], m["id"]] for m in now],
+            "camera_clock": self.camera_clock(),
+        }
+        with self._conn:
+            self._push_undo("clock", snapshot)
+            self._write_order(
+                [(position, g["id"]) for position, g in enumerate(order)],
+                [(i, m["id"]) for found in members.values() for i, m in enumerate(found)],
+                clock,
+            )
+
+    # RELOGIO-END
 
     def _push_undo(self, action_type, snapshot):
         self._conn.execute(
@@ -2268,7 +2333,8 @@ class ReviewSession:
         """Replace a freshly created session's decisions by stored ones, in one transaction.
 
         `spec` = {"groups": [{"label", "reference", "members": [source ids in order]}],
-        "photos": {source id: {"controls", "revision", "exception", "reason", "approval"}}}.
+        "photos": {source id: {"controls", "revision", "exception", "reason", "approval"}},
+        "clock": {camera: seconds}}.
         Photos that are not in `spec["photos"]` are dropped from the session.
         """
         with self._lock:
@@ -2323,6 +2389,7 @@ class ReviewSession:
                             )
                 for table in ("undo_entries", "groups"):
                     self._conn.execute(f"DELETE FROM {table} WHERE session_id = ?", (sid,))
+                self._write_clock(spec.get("clock", {}))  # RELOGIO
                 now = _now_iso()
                 for position, group in enumerate(spec["groups"]):
                     group_id = "g_" + secrets.token_hex(5)
@@ -5025,14 +5092,15 @@ class ReviewSession:
 
     def _place_adopted(self, item, source_id):
         """(group id, position) for a photo taken in late: the nearest shot of the same camera."""
-        moment = _capture_epoch(item["capture"])
+        clock = self.camera_clock()  # RELOGIO
+        moment = _capture_epoch(_corrected(item["capture"], item["camera"], clock))
         best = None
         for other in self._conn.execute(
             "SELECT group_id, camera, capture FROM sources "
             "WHERE session_id = ? AND readable = 1 AND group_id IS NOT NULL",
             (self.session_id,),
         ):
-            when = _capture_epoch(other["capture"])
+            when = _capture_epoch(_corrected(other["capture"], other["camera"], clock))
             gap = math.inf if moment is None or when is None else abs(moment - when)
             rank = (other["camera"] != item["camera"], gap)
             if best is None or rank < best[0]:
@@ -5406,7 +5474,7 @@ class ReviewSession:
         wrote 1 for everything) a stack she clicked, as told by the undo history.
         """
         clicked = set()
-        if self._stack_stored().get("medida") != STACK_MEASURE:
+        if (self._stack_stored().get("medida") or 0) < STACK_MEASURE_CONFIRMS:
             clicked = {
                 json.loads(r[0]).get("stack_id")
                 for r in self._conn.execute(
@@ -5791,6 +5859,13 @@ class ReviewSession:
             if snapshot.get("scope") == "approval":
                 with self._conn:
                     self._restore_approval(snapshot)
+                    self._close_undo(entry["id"], before)
+                return self.get_state()
+            if snapshot.get("scope") == "clock":  # RELOGIO
+                with self._conn:
+                    self._write_order(
+                        snapshot["groups"], snapshot["sources"], snapshot["camera_clock"]
+                    )
                     self._close_undo(entry["id"], before)
                 return self.get_state()
             if snapshot.get("scope") == "stack":
@@ -7261,7 +7336,8 @@ STACK_UNSURE = {"sugerida": False, "motivo": stacks.REASON_TIE}
 STACK_THUMB = 256  # long side of the one thumbnail read per photo
 STACK_READERS = 1  # photos read at once, by all the searches together (F49: memory)
 STACK_PAUSE_SECONDS = 0.5  # how often a search waiting for a recording looks again
-STACK_MEASURE = 3  # stored with the stacks: an older search is redone when the session opens
+STACK_MEASURE = 4  # stored with the stacks: an older search is redone when the session opens
+STACK_MEASURE_CONFIRMS = 3  # first measure that told her picks apart from the suggestion
 STACK_CONFIRMED = 2  # stack_members.chosen of a photo she picked; 1 is the mere suggestion
 
 
@@ -7436,22 +7512,26 @@ class StackManager:
             **notes["small"],
         }
 
-    def _closer(self, run, row, source_dir, item):
-        """F49: a photo of a sequence, read again in half size; False when it does not open."""
+    def _closer(self, run, row, source_dir, item, region=None):
+        """F49: a photo of a sequence, read again in half size; False when it does not open.
+
+        F79: `region` is the photo's own face, or the one borrowed from a neighbour.
+        """
         notes = item["notes"]
-        if notes["large"] is None:
+        if notes["large"] is None or notes["large"][0] != region:
             if run.away or not self._turn(run):
                 return False
             try:
                 path = source_dir / row["rel_path"]
                 half = max((max(inventory.dimensions(path)) + 1) // 2, STACK_THUMB)
-                notes["large"] = stacks.focus(self._read(path, row["kind"], half), notes["box"])
+                large = stacks.focus(self._read(path, row["kind"], half), region)
+                notes["large"] = (region, large)
             except Exception:  # noqa: BLE001 - same as a photo that does not open
                 self._heard(run, source_dir)
                 return False
             finally:
                 self._slots.release()
-        item.update(notes["large"])
+        item.update(notes["large"][1])
         return True
 
     def _photos(self, rev, run, data):
@@ -7476,11 +7556,22 @@ class StackManager:
             measured = list(pool.map(one, rows))
             photos = {item["id"]: item for item in measured if item is not None}
             by_id = {row["id"]: row for row in rows}
-            again = [i for ids in stacks.sequences(photos.values()) for i in ids]
+            again, region = [], {}
+            for ids in stacks.sequences(photos.values()):
+                own = [photos[i]["notes"]["box"] for i in ids]
+                boxed = [n for n, box in enumerate(own) if box]
+                for n, i in enumerate(ids):
+                    # F79: a frame without a box borrows the nearest one, so equal frames tie
+                    near = min(boxed, key=lambda m: abs(m - n), default=None)
+                    region[i] = own[n] or (None if near is None else own[near])
+                    photos[i]["borrowed"] = not own[n] and near is not None
+                again += ids
             seen[0] = 0
 
             def two(source_id):
-                ok = self._closer(run, by_id[source_id], source_dir, photos[source_id])
+                ok = self._closer(
+                    run, by_id[source_id], source_dir, photos[source_id], region[source_id]
+                )
                 step(total // 2, total - total // 2, len(again))
                 return None if ok else source_id
 
@@ -7541,8 +7632,11 @@ class StackManager:
                 return
             order = {row["id"]: n for n, row in enumerate(data["rows"])}
             result = stacks.build(photos, criteria)
+            unsure = set(failed)
+            if (criteria or {}).get("nitidez"):  # F79: a borrowed place may show something else
+                unsure |= {p["id"] for p in photos if p.get("borrowed")}
             for item in result:  # a burst with a photo not read again is not judged
-                if any(m["id"] in failed for m in item["members"]):
+                if any(m["id"] in unsure for m in item["members"]):
                     item["members"] = [{**m, **STACK_UNSURE} for m in item["members"]]
             self._store(rev, run, result, criteria, failed, order)
             if run.again and not run.stop.is_set():  # FACES
