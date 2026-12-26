@@ -48,6 +48,7 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 
 | Pendência | Origem | Destino |
 |---|---|---|
+| Corrigir só Contraste, Matiz ou Vibração conta como foto vista e aceita: ensina que os seis tons estavam certos e baixa a conta de fotos corrigidas | [F09](features/F09.md), [F56](features/F56.md) | [F57](features/F57.md) |
 | Banlek, e exFAT ou FAT32 no Mac: queda entre criar o arquivo vazio e registrá-lo deixa o vazio, avisado pelo nome | [F06](features/F06.md), [F45](features/F45.md), [F50](features/F50.md) | sem ficha |
 | Adobe RGB só com o gamut do sRGB, sem pontilhado | [F06](features/F06.md) | [F71](features/F71.md) |
 | Cópias antigas do banco não são podadas; podar espera um sim | [F08](features/F08.md), [F50](features/F50.md) | sem ficha |
@@ -92,3 +93,6 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 | Sim para enviar o branch e conferir no Windows | L13 | sem ficha |
 | Dizer quanto estouro ela aceita em palco e contraluz; tratar canal saturado | [F22](features/F22.md) | [F57](features/F57.md) |
 | Aprovar o reconhecimento de pessoas e a licença do modelo | [F42](features/F42.md) | sem ficha |
+| Autorizar ou recusar um detector de rosto (OpenCV e modelo), com a licença conferida. Antes de ligar: medida única ao adaptar e `engine_id` que enxergue o detector | [F58](features/F58.md) | sem ficha |
+| Autorizar o uso das entregas antigas no aprendizado | [F60](features/F60.md) | [F60](features/F60.md) |
+| Separar JPG e NEF dela para ler o ponto de foco da Nikon | [F59](features/F59.md) | sem ficha |

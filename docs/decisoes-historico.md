@@ -198,3 +198,9 @@ Decisões tomadas durante a execução autônoma, para a pessoa responsável rev
 | D56 | Aprovada com o lote | Pôr os três controles no aprendizado pede formato novo e descarta o perfil dela. Junta com a F57, em um treino só | No próximo treino |
 | D57 | Aprovada com o lote | Realces negativo no motor clareia os claros: os dois modelos faziam o contrário das finais dela e apagavam a proteção de estouro | Ao calibrar com fotos dela |
 | D58 | Aprovada pelo dono em 25/12/2026 | O dono pediu para pular o L16, baixar a prioridade dele e seguir do L17 em diante. O lugar exato, depois do L21, foi escolha nossa | Se o tempo dela estiver em enviar e atender |
+
+### Execução do L17 · 25/12/2026
+
+| ID | Estado | Decisão e motivo | Quando rever |
+|---|---|---|---|
+| D59 | Aprovada com o lote | O YuNet é MIT, mas a origem das fotos de treino não foi esclarecida; dependência nova pede um sim próprio. O clique resolve sem os dois e não erra de pessoa. A F60 espera a medida da F53 e autorização | Se o dono autorizar um detector |
