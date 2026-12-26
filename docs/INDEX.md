@@ -90,10 +90,10 @@ Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13
 | [F63](features/F63.md) | Ida e volta ao Photoshop | F13, F45 | Proposta |
 | [F64](features/F64.md) | Trazer do cartão com duas cópias | F32 | Proposta |
 | [F65](features/F65.md) | Espaço, cópias e lista de ensaios | F20, F34 | Proposta |
-| [F66](features/F66.md) | Relógio e conferência da câmera | F03, F48 | Proposta |
+| [F66](features/F66.md) | Relógio das duas câmeras | F03, F48 | Proposta |
 | [F67](features/F67.md) | Resolução cheia quando o JPG é pequeno | F48 | Proposta |
-| [F68](features/F68.md) | Cortar e endireitar rápido | F07, F26, F53 | Proposta |
-| [F69](features/F69.md) | Cortar sem decepar e corrigir a lente | F07, F58 | Proposta |
+| [F68](features/F68.md) | Cortar e endireitar rápido | F07, F26 | Proposta |
+| [F69](features/F69.md) | Cortar sem decepar e corrigir a lente | F07, F53, F68, F77 | Proposta |
 | [F70](features/F70.md) | ISO alto mais limpo | F30, F44 | Proposta |
 | [F71](features/F71.md) | Cor fiel no NEF e na impressão | F06, F48 | Proposta |
 | [F72](features/F72.md) | Distribuir dentro da lei | F27 | Proposta |
@@ -101,5 +101,8 @@ Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13
 | [F74](features/F74.md) | Outras plataformas e fluxos | F13, F72 | Proposta |
 | [F75](features/F75.md) | Tela em partes para trabalho em paralelo | — | Em validação |
 | [F76](features/F76.md) | Modelos dela | F10, F09 | Em validação |
+| [F77](features/F77.md) | Achar os rostos sozinho | F05, F44 | Proposta |
+| [F78](features/F78.md) | Luz automática pelos rostos | F22, F58, F77 | Proposta |
+| [F79](features/F79.md) | Comparar já no rosto | F59, F77 | Proposta |
 
 **Marcos anteriores (histórico; a ordem atual está no [roadmap](roadmap.md))** — F02 decide o motor base. **MVP rápido no Windows 11**: `F05 → F06 → F08` (UI simples em 4 passos, exportação Pen Drive/Banlek e ícone por duplo clique, sem esperar F07). **Onda 2**: `F10`, `F13`, `F12` e `F20`. **Sob demanda**: `F07`, `F11`, `F14`, `F16`. **Congeladas (`Hipótese`)**: `F15`, `F17`, `F18`, `F19`. A aprovação de cada marco depende da [avaliação](qa/protocolo.md). [L03](agentic/lotes/L03.md) entregou F05 e F06, ambas em validação. [L04](agentic/lotes/L04.md) entregou em 20/12/2026 F08, F10, F13, F12, F20, F07, F21 e F11, todas em validação, sem ficha pulada. O aceite humano é feito ao final com fotos reais e pode reabrir qualquer ficha. [L05](agentic/lotes/L05.md) respondeu em 20/12/2026 a dois testes reais com F22 a F26, todas em validação, e preparou a F27.

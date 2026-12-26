@@ -97,6 +97,8 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 | Sim para enviar o branch e conferir no Windows | L13 | sem ficha |
 | Dizer quanto estouro ela aceita em palco e contraluz; tratar canal saturado | [F22](features/F22.md) | [F57](features/F57.md) |
 | Aprovar o reconhecimento de pessoas e a licença do modelo | [F42](features/F42.md) | sem ficha |
-| Autorizar ou recusar um detector de rosto (OpenCV e modelo), com a licença conferida. Antes de ligar: medida única ao adaptar e `engine_id` que enxergue o detector | [F58](features/F58.md) | sem ficha |
+| Rever a licença do modelo de rosto antes de vender o programa | D61 | [F72](features/F72.md) |
+| Dizer se o aviso de JPG pequeno aparece e se a câmera pode gravar JPG Grande | [F67](features/F67.md) | [F67](features/F67.md) |
+| Consertar `accept-safe` antes de ter tela: endireita de novo a foto em que ela voltou ao original, mexe em foto deixada de fora e gira foto reta com linhas de quadra | [F26](features/F26.md) | [F69](features/F69.md) |
 | Autorizar o uso das entregas antigas no aprendizado | [F60](features/F60.md) | [F60](features/F60.md) |
 | Separar JPG e NEF dela para ler o ponto de foco da Nikon | [F59](features/F59.md) | sem ficha |

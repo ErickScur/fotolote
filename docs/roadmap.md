@@ -15,7 +15,8 @@ Esta é a ordem atual. Ela cobre a [pesquisa de dezembro](pesquisa/oportunidades
 | **[L15](agentic/lotes/L15.md) · Mais controle com poucos gestos** | [F54](features/F54.md) igualar a sequência · [F56](features/F56.md) contraste, matiz e vibração · [F76](features/F76.md) modelos dela | Corrige cor e rajada sem sair do programa | Sem estimativa própria |
 | **À espera da medida · Automático mais perto do gosto dela** | [F55](features/F55.md) acertar poucas fotos · [F57](features/F57.md) estouro e sombras · [F60](features/F60.md) aprender com entregas antigas | Menos fotos para corrigir | O mais incerto; vira lote depois da [F53](features/F53.md) no Windows |
 | **[L17](agentic/lotes/L17.md) · Rostos com um clique** | [F58](features/F58.md) luz pelo rosto · [F59](features/F59.md) conferir rostos | Um clique no rosto acerta a luz; olhos e foco em tamanho real | Menos que os 30 min estimados com detector |
-| **L18 · Ordem, resolução e corte** | [F66](features/F66.md) relógio · [F67](features/F67.md) resolução cheia · [F68](features/F68.md) cortar e endireitar rápido · [F69](features/F69.md) pessoas e lente | Festa na ordem certa, foto em tamanho cheio e giro do ensaio conferido de uma vez | 15 a 20 min no corte; o resto sem estimativa própria |
+| **[L18](agentic/lotes/L18.md) · Rostos sozinhos, ordem e corte** | [F77](features/F77.md) achar os rostos · [F78](features/F78.md) luz pelos rostos · [F79](features/F79.md) comparar no rosto · [F66](features/F66.md) relógio · [F68](features/F68.md) endireitar por linha | Palco e contraluz certos sem clicar, comparação já no rosto e festa na ordem | Sem estimativa própria |
+| **À espera de resposta ou medida · Resolução e corte em lote** | [F67](features/F67.md) resolução cheia · [F69](features/F69.md) não cortar cabeça | Foto em tamanho cheio e corte em lote seguro | Depois da [F53](features/F53.md) e da resposta sobre o JPG pequeno |
 | **L20 · Luz local e pele** | [F14](features/F14.md) máscaras · [F15](features/F15.md) retoque | Clareia só a criança ou acalma a pele corada | 15 a 20 min |
 | **L21 · ISO alto, NEF e impressão** | [F70](features/F70.md) ruído · [F71](features/F71.md) cor fiel | Foto mais limpa sem ela mexer | Qualidade, não tempo |
 | **L16 · Vender e atender** | [F61](features/F61.md) à venda na mesma noite · [F62](features/F62.md) pedidos e nomes · [F63](features/F63.md) Photoshop | Fotos no Banlek com o evento quente e pedido atendido sem procurar | 35 min, mais venda |
@@ -33,7 +34,7 @@ Esta é a ordem atual. Ela cobre a [pesquisa de dezembro](pesquisa/oportunidades
 3. **L15** pode render mais que o L14 em qualidade, mas é o investimento mais fácil de errar. A medida da F53 ficou presa ao computador Windows, então o lote saiu só com o que ela pede por um gesto; o automático (F55 e F57) espera a medida.
 4. **L16** foi para depois do L21 a pedido do dono (D58). Continua sem depender de licença e pode voltar se vender ou atender virar o gargalo.
 5. **L17** está fechado. Saiu com o clique dela no lugar do detector, cuja licença não está resolvida. A F60 espera medida e autorização.
-6. **L18** junta o que sobrou dele com o antigo L19, a pedido do dono (D60). A F68 inteira espera a medida da F53; a F69 espera um detector.
+6. **L18** começa pelo detector de rosto, pedido urgente do dono (D61): clicar rosto por rosto não serve para 2 mil fotos. F67 e F69 saíram do lote e esperam resposta e medida.
 7. **L20 e L21** rendem menos tempo ou dependem do que sobrar dos anteriores. O Lightroom que ela talvez pague já cobre boa parte do L20.
 8. **L25** protege contra a única perda sem volta. Foi para depois do L16 a pedido do dono (D60), supondo que ela já faz duas cópias.
 9. **L22 a L24** esperam pedido dela, advogado ou outros fotógrafos.
@@ -42,7 +43,7 @@ Esta é a ordem atual. Ela cobre a [pesquisa de dezembro](pesquisa/oportunidades
 
 | Se descobrirmos que | Então |
 |---|---|
-| A D7000 ainda grava JPG pequeno | [F67](features/F67.md) é a primeira ficha do L18 |
+| A D7000 ainda grava JPG pequeno | [F67](features/F67.md) entra no próximo lote |
 | Ela não tem segunda cópia do cartão, ou já perdeu fotos | L25 sobe para a frente da fila |
 | Um ensaio real de 2 mil trava mesmo após o L13 | Resolver isso antes de qualquer lote |
 | O tempo dela está em enviar e atender | L16 volta para a frente da fila |
