@@ -12,6 +12,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 from . import applog, features, groups, inventory, session
@@ -26,6 +27,15 @@ ALL_SPLIT_TEXT = "Estes grupos foram separados à mão: mantenho as separações
 CLOSING_TEXT = "O programa está sendo encerrado."
 NOT_FOUND_TEXT = "Ensaio não encontrado."
 FAILURE_TEXT = "Não foi possível concluir a operação solicitada."
+# RELOGIO-BEGIN
+PICK_TWO_TEXT = "Marque duas fotos, uma de cada câmera."
+SAME_CAMERA_TEXT = "As duas fotos são da mesma câmera. Marque uma foto de cada câmera."
+NO_TIME_TEXT = "Uma das fotos não tem a hora em que foi tirada. Marque outra."
+UNLINKED_TEXT = (
+    "Já há um acerto com outras câmeras. "
+    "Antes, marque uma destas fotos junto com a de uma câmera já acertada."
+)
+# RELOGIO-END
 ROUTE = re.compile(r"/api/sessions/([A-Za-z0-9_]+)/regroup(?:/(cancel|apply))?")
 # Ids made outside the opening: a split by hand, but also a restored copy or a late photo. The
 # database does not tell them apart; what the automatic division would do again does (_by_hand).
@@ -53,10 +63,12 @@ class _Run:
         self.text = FAILED_TEXT
 
 
-def _layout(rev):
-    """Groups in screen order with their photos in order: what a plan is valid for."""
+def _layout(rev, clock=None):
+    """Groups in screen order with their photos in order: what a plan is valid for.
+    The capture times come corrected by `clock` (the stored one when None)."""
     with rev._lock:
         rev._session_row()
+        clock = rev.camera_clock() if clock is None else clock  # RELOGIO
         found = [
             dict(r)
             for r in rev._conn.execute(
@@ -73,7 +85,8 @@ def _layout(rev):
             (rev.session_id,),
         ):
             if row["group_id"] in members:
-                members[row["group_id"]].append(dict(row))
+                capture = session._corrected(row["capture"], row["camera"], clock)  # RELOGIO
+                members[row["group_id"]].append({**dict(row), "capture": capture})
     for group in found:
         group["members"] = members[group["id"]]
     return found
@@ -236,6 +249,134 @@ def _apply_unions(rev, layout, unions):
         for union in unions:
             rev._refresh_group_sample(union["groups"][0], seed)
     return len(remaining)
+
+
+# RELOGIO-BEGIN: "Mesmo momento" (F66): one difference per camera, the read time stays
+def _in_time(things, when):
+    """`things` sorted by `when`; one without time stays after the one before it."""
+    keys, last = [], float("-inf")
+    for thing in things:
+        found = when(thing)
+        last = last if found is None else found
+        keys.append(last)
+    return [things[i] for i in sorted(range(len(things)), key=keys.__getitem__)]
+
+
+def _reorder(layout, clock):
+    """(groups in the new order, {group id: its photos in the new order}); pure."""
+
+    def when(member):
+        return session._capture_epoch(
+            session._corrected(member["capture"], member["camera"], clock)
+        )
+
+    def first(group):
+        return min((t for t in map(when, group["members"]) if t is not None), default=None)
+
+    members = {
+        g["id"]: _in_time(g["members"], when)
+        for g in layout
+        if len({m["camera"] for m in g["members"]}) > 1
+    }
+    return _in_time(layout, first), members
+
+
+def _span(seconds):
+    parts, left = [], abs(seconds)
+    for size, unit in ((86400, "d"), (3600, "h"), (60, "min"), (1, "s")):
+        count, left = divmod(left, size)
+        if count:
+            parts.append(f"{count} {unit}")
+    return " ".join(parts)
+
+
+def _clock_text(camera, seconds, moved, inside, applied, changed):
+    """`moved` groups change place; `inside` = some group changes the order of its photos."""
+    if seconds:
+        state = "atrasado" if seconds > 0 else "adiantado"
+        first = f"O relógio da {camera} está {_span(seconds)} {state}."
+    else:
+        first = "Os relógios das duas câmeras marcam a mesma hora."
+    if not changed:
+        return f"{first} A ordem das fotos não muda. Nada mudou."
+    if not moved and not inside:  # only the difference is stored
+        if applied:
+            return (
+                f"{first} A ordem das fotos não mudou na tela. A diferença entre os relógios "
+                "foi guardada. Use Desfazer para voltar."
+            )
+        return (
+            f"{first} A ordem das fotos não muda na tela. "
+            "Só a diferença entre os relógios fica guardada."
+        )
+    if applied:
+        order = "A ordem" if moved else "A ordem das fotos dentro dos grupos"
+        return f"{first} {order} foi acertada. Use Desfazer para voltar."
+    if not moved:
+        return f"{first} Os grupos ficam no lugar; muda a ordem das fotos dentro deles."
+    verb = "grupo muda" if moved == 1 else "grupos mudam"
+    return f"{first} {moved} {verb} de lugar."
+
+
+def clock(rev, photos, apply):
+    """The difference between the cameras of two photos of the same moment; with `apply`,
+    the order follows it, in one transaction and one undo step."""
+    if (
+        type(apply) is not bool
+        or type(photos) is not list
+        or len(photos) != 2
+        or not all(isinstance(i, str) for i in photos)
+    ):
+        raise ValueError(PICK_TWO_TEXT)
+    with rev._lock:
+        layout = _layout(rev, {})  # the times as read
+        rows = {m["id"]: m for g in layout for m in g["members"]}
+        if len(set(photos)) != 2 or not all(i in rows for i in photos):
+            raise ValueError(PICK_TWO_TEXT)
+        pair = [rows[i] for i in photos]
+        if pair[0]["camera"] == pair[1]["camera"]:
+            raise ValueError(SAME_CAMERA_TEXT)
+        if any(session._capture_epoch(row["capture"]) is None for row in pair):
+            raise ValueError(NO_TIME_TEXT)
+        count = Counter(m["camera"] for m in rows.values())
+        # the camera with more photos is the reference; the other one is adjusted
+        base, other = sorted(pair, key=lambda r: (-count[r["camera"]], r["camera"]))
+        # every camera with a stored difference (the reference keeps a 0) is already in step
+        stored = rev.camera_clock()
+        if stored and base["camera"] not in stored:
+            if other["camera"] not in stored:
+                raise ValueError(UNLINKED_TEXT)  # a second set would be mixed with the first
+            base, other = other, base  # the one already in step stays where it is
+        seconds = int(
+            session._capture_epoch(base["capture"])
+            + stored.get(base["camera"], 0)
+            - session._capture_epoch(other["capture"])
+        )
+        new = {base["camera"]: 0, **stored, other["camera"]: seconds}
+        order, members = _reorder(layout, new)
+        moved = sum(1 for old, now in zip(layout, order, strict=True) if old["id"] != now["id"])
+        sorted_inside = any(
+            [m["id"] for m in members[g["id"]]] != [m["id"] for m in g["members"]]
+            for g in layout
+            if g["id"] in members
+        )
+        changed = new != stored or moved > 0 or sorted_inside
+        if apply and changed:
+            rev._apply_clock(layout, order, members, new)
+        label = session._camera_label_for([other["camera"]])
+        answer = {
+            "camera": label,
+            "diferenca": seconds,
+            "grupos_mudam": moved,
+            "aplicado": apply,
+            "texto": _clock_text(label, seconds, moved, sorted_inside, apply, changed),
+        }
+        if apply:
+            answer["state"] = rev.get_state()
+    return answer
+
+
+# RELOGIO-END
 
 
 class RegroupManager:

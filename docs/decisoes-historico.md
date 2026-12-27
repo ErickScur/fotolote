@@ -205,3 +205,11 @@ Decisões tomadas durante a execução autônoma, para a pessoa responsável rev
 |---|---|---|---|
 | D59 | Aprovada com o lote | O YuNet é MIT, mas a origem das fotos de treino não foi esclarecida; dependência nova pede um sim próprio. O clique resolve sem os dois e não erra de pessoa. A F60 espera a medida da F53 e autorização | Se o dono autorizar um detector |
 | D60 | Aprovada pelo dono em 26/12/2026 | O dono pediu para deixar F64 e F65 mais para a frente e juntar o L19 ao que ficou do L18. O número L25 e o lugar, depois do L16, foram escolha nossa | Se ela não tiver segunda cópia do cartão |
+| D61 | Aprovada pelo dono em 26/12/2026 | Clicar rosto por rosto não serve para 2 mil fotos. OpenCV é Apache 2.0 e o YuNet é MIT, mas foi treinado no WIDER Face, de uso não comercial. Serve ao programa gratuito | Antes de vender o programa (F72) |
+
+### Execução do L18 · 26/12/2026
+
+| ID | Estado | Decisão e motivo | Quando rever |
+|---|---|---|---|
+| D62 | Aprovada com o lote | Em sintéticas, pele escura em estúdio bem iluminado subiu 0,70 EV e houve salto de 0,65 entre fotos seguidas: dois casos da regra de descarte escrita antes | Com fotos reais de palco, contraluz e estúdio |
+| D63 | Decisão da execução, a confirmar | A ficha pedia uma região única por rajada. Ela pegava o fundo entre os rostos e sugeria a foto de rosto borrado. Preferimos não sugerir a sugerir errado | Depois das 50 rajadas dela |

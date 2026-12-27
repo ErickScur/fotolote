@@ -18,7 +18,10 @@ VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["
 PARTS = tuple(int(n) for n in VERSION.split(".")) + (0,)
 ICON = ROOT / "packaging" / "fotolote.ico"
 
-datas = [(str(ROOT / "fotolote" / "static"), "fotolote/static")]
+datas = [
+    (str(ROOT / "fotolote" / "static"), "fotolote/static"),
+    (str(ROOT / "fotolote" / "modelos"), "fotolote/modelos"),  # face model and its licence
+]
 binaries = []
 hiddenimports = collect_submodules("fotolote")
 
@@ -32,8 +35,11 @@ for package in ("rawpy", "tifffile"):
 for package in ("numpy", "PIL"):
     datas += collect_data_files(package, excludes=["**/tests/**", "**/*.pyi"])
     binaries += collect_dynamic_libs(package)
+# OpenCV (faces): the Apache 2.0 and third party licences go inside the program.
+datas += collect_data_files("cv2", includes=["LICENSE*"])
+hiddenimports += ["cv2"]
 # `importlib.metadata` is used by the diagnostic package to read library versions.
-for dist in ("rawpy", "numpy", "Pillow", "tifffile"):
+for dist in ("rawpy", "numpy", "Pillow", "tifffile", "opencv-python-headless"):
     datas += copy_metadata(dist)
 
 version_file = None
@@ -81,7 +87,7 @@ analysis = Analysis(
     hookspath=[],
     runtime_hooks=[],
     # tkinter: the folder chooser uses PowerShell/AppleScript, never Tk, so it is left out.
-    excludes=["tkinter", "pytest", "ruff", "harness", "matplotlib", "scipy", "cv2"],
+    excludes=["tkinter", "pytest", "ruff", "harness", "matplotlib", "scipy"],
     noarchive=False,
 )
 archive = PYZ(analysis.pure)

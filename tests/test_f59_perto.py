@@ -286,6 +286,7 @@ def test_route_shows_the_same_detail_of_the_other_photo(burst):
         set(other)
         == set(own)
         == {"x0", "y0", "largura", "altura", "foto_largura", "foto_altura", "x", "y", "achou"}
+        | {"rostos", "rosto", "ref_x", "ref_y"}
     )
     expected = (0.4 + SHIFT[0] / 1536, 0.5 + SHIFT[1] / 1024)
     assert error((other["x"], other["y"]), expected, (1024, 1536)) < 0.01

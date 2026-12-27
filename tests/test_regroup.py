@@ -369,8 +369,9 @@ def test_the_plan_notices_every_change_of_what_it_describes(
     server = make_server()
     sid, _, _ = three_groups(server, tmp_path, monkeypatch)
     plan = preview(server, sid)["previa"]["plano"]
-    conn = server.get_session(sid)._conn
-    with conn:
+    rev = server.get_session(sid)
+    conn = rev._conn
+    with rev._lock, conn:  # the program is still working in the background
         conn.execute(change)
     before = [tuple(r) for r in conn.execute("SELECT id, position FROM groups ORDER BY id")]
     assert call(server, url(sid, "/apply"), {"plano": plan})[0] == 409

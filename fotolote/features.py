@@ -1,6 +1,8 @@
 """Read-only measurements of a small linear thumbnail; no pixels leave this module."""
 
 import math
+import threading
+from contextlib import contextmanager
 
 import numpy as np
 import rawpy
@@ -91,16 +93,39 @@ def linear_reduced(image, size):
 # E1-IMAGEM-END
 
 
+FACE_IMAGE_SIDE = 1024  # long side of the picture the faces are searched on
+
+
+_COLLECTING = threading.local()
+
+
+@contextmanager
+def face_views():
+    """While inside, each `linear_thumbnail` of this thread also appends, from the same reading,
+    the upright 8-bit sRGB picture, long side at most `FACE_IMAGE_SIDE`, faces are searched on."""
+    before, views = getattr(_COLLECTING, "views", None), []
+    _COLLECTING.views = views
+    try:
+        yield views
+    finally:
+        _COLLECTING.views = before
+
+
 def linear_thumbnail(path, kind, size=256):
     """Linear sRGB float32 (h, w, 3) in [0, 1] with the longest side at most `size`.
 
     `path` may also be a binary stream of the file already read into memory (one read per
     file when a folder is opened: the same bytes give the hash and the thumbnail).
+    Inside `face_views` the picture to search faces on comes too; the thumbnail does not change.
     """
+    views = getattr(_COLLECTING, "views", None)
     if kind == "nef":
         with rawpy.imread(path if hasattr(path, "read") else str(path)) as raw:
             rgb = raw.postprocess(**nef_params(half_size=True))
-        return shrink(rgb.astype(np.float32) / 65535, size).astype(np.float32).clip(0, 1)
+        full = rgb.astype(np.float32) / 65535
+        if views is not None:
+            views.append(_encode8(shrink(full, FACE_IMAGE_SIDE)))
+        return shrink(full, size).astype(np.float32).clip(0, 1)
     with Image.open(path) as original:
         if original.format not in {"JPEG", "MPO"}:
             raise ValueError("Formato inesperado")
@@ -109,7 +134,24 @@ def linear_thumbnail(path, kind, size=256):
         pixels, _ = convert(original, camera=True)
         pixels.info["exif"] = original.getexif().tobytes()
         pixels = ImageOps.exif_transpose(pixels)
+    if views is not None:
+        views.append(_view8(pixels))
     return linear_reduced(pixels, size)  # E1-IMAGEM: table + block mean, no float power
+
+
+def _view8(image):
+    image = image.convert("RGB")
+    scale = FACE_IMAGE_SIDE / max(image.size)
+    if scale < 1:
+        size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+        image = image.resize(size, Image.Resampling.BILINEAR)
+    return np.asarray(image)
+
+
+def _encode8(linear):
+    linear = np.clip(linear, 0.0, 1.0)
+    srgb = np.where(linear <= 0.0031308, 12.92 * linear, 1.055 * linear ** (1 / 2.4) - 0.055)
+    return np.rint(srgb * 255).astype(np.uint8)
 
 
 def exposure(path):

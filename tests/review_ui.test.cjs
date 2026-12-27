@@ -3098,7 +3098,7 @@ test("F21: the adapt dialog shows the server text and fixed sentences by measure
     const t = modalText(h);
     assert.match(t, /será ajustada para ficar com a luz da foto de referência/);
     assert.match(t, /Os ajustes vêm da foto p1\./);
-    assert.equal(/Sem detecção de rosto, o programa mede a luz pelo centro da foto/.test(t), centro, medida);
+    assert.equal(/O programa mede a luz pelo centro da foto/.test(t), centro, medida);
     if (centro) assert.match(t, /Confira as fotos em que o assunto está no canto\./);
     assert.doesNotMatch(t, /preservadas/);
   }
@@ -7063,6 +7063,7 @@ test("F26: R does nothing while she types in a text field, and the button opens 
 test("F26: dragging a corner resizes the frame and writes once, only when she lets go", async () => {
   const { h } = await cropBench();
   await cropOpen(h);
+  await h.el("btn-crop-ratio-livre").emit("click"); // F68: abre em 3:2
   await cropDrag(h, cAt(h, 0, 0), cAt(h, 0.2, 0.1), { up: false });
   let r = cropRect(h);
   cNear(r[0], 0.2, 0.01);

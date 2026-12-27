@@ -501,6 +501,7 @@
                   <span class="crop-handle crop-h-sw"></span><span class="crop-handle crop-h-s"></span><span class="crop-handle crop-h-se"></span>
                 </div>
               </div>
+              <div id="crop-line" class="crop-line hidden" aria-hidden="true"></div>
               <p id="crop-hint" class="crop-hint" role="status" aria-live="polite"></p>
             </div>
             <!-- CROP-UI-END -->
@@ -756,6 +757,7 @@
                     <span class="crop-degree" aria-hidden="true">°</span>
                   </div>
                   <div class="crop-row">
+                    <button type="button" id="btn-crop-line" class="btn btn-secondary" aria-pressed="false" disabled title="Endireita a foto por uma linha que você traça sobre ela">Traçar linha</button>
                     <button type="button" id="btn-crop-auto" class="btn btn-secondary" disabled title="Endireita a foto pela linha do horizonte, quando o programa encontra uma">Automático</button>
                   </div>
                   <p id="crop-auto-note" class="helper-text crop-note" role="status" aria-live="polite"></p>
@@ -882,9 +884,10 @@
                 <button type="button" id="stacks-zoom-in" class="btn btn-secondary" aria-label="Aumentar a ampliação"><svg class="icon icon-only" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg></button>
                 <button type="button" id="stacks-zoom-fit" class="btn btn-secondary">Ajustar</button>
               </div>
+              <button type="button" id="stacks-near-face" class="btn btn-secondary hidden">Próximo rosto</button>
               <button type="button" id="stacks-near-off" class="btn btn-secondary hidden">Foto inteira</button>
             </div>
-            <p class="helper-text">Setas trocam a foto e mantêm o rosto · Clique num rosto para ver de perto (ou Z) · Tab troca de lado · + e − ampliam · X tira a foto e passa à próxima (numa que está fora, devolve) · Esc volta e depois fecha. Arrastar move as duas; de perto, só uma.</p>
+            <p class="helper-text">Setas trocam a foto e mantêm o rosto · Z abre no rosto, R passa ao próximo · Clique num rosto ou ponto para ver de perto · Tab troca de lado · + e − ampliam · X tira a foto e passa à próxima (numa que está fora, devolve) · Esc volta e depois fecha. Arrastar move as duas; de perto, só uma.</p>
             <div class="stacks-sides">
             <div id="stacks-cmp-left" class="stacks-side" role="group" aria-label="Foto da esquerda">
               <div class="stacks-side-head">
@@ -1230,6 +1233,9 @@
       <!-- IGUALAR-BEGIN -->
       <button type="button" id="btn-even" class="btn btn-secondary" aria-haspopup="dialog" title="Para rajada que piscou, em ginásio ou LED: leva as fotos marcadas à mesma luz e ao mesmo calor. Antes de valer, o programa mostra quantas mudam.">Igualar luz e cor</button>
       <!-- IGUALAR-END -->
+      <!-- RELOGIO-BEGIN -->
+      <button type="button" id="btn-clock" class="btn btn-secondary hidden" aria-haspopup="dialog" title="Marque uma foto de cada câmera, tiradas no mesmo momento, para acertar a ordem. Antes de valer, o programa mostra o que muda.">Mesmo momento</button>
+      <!-- RELOGIO-END -->
       <button type="button" id="btn-sel-leave" class="btn btn-secondary" title="Deixa as fotos marcadas fora da gravação. Elas continuam aqui e você pode voltar atrás.">Não gravar</button>
       <button type="button" id="btn-sel-clear" class="btn btn-quiet" title="Desmarca todas as fotos (tecla Esc)">Limpar (Esc)</button>
     </section>

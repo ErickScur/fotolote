@@ -43,7 +43,10 @@
       urls: { left: null, right: null },
       drag: null,
       close: false,  /* F59: seeing close up */
-      spot: null,  /* {ref, x, y, own}: the last point clicked and what she moved by hand */
+      /* {ref, x, y, own}: the last point clicked and what she moved by hand. F79: `face` (a
+         number or "maior") gives the point; `n` of `total`, left to right in `ref`. */
+      spot: null,
+      notice: null,  /* F79: {ref, text}, why there was no face to go to */
       resize: null,  /* the wait for the window to stop */
       piece: { left: { busy: false }, right: { busy: false } }
     }
@@ -617,7 +620,7 @@
     cmp.open = false;
     cmp.drag = null;
     cmp.close = false;
-    cmp.spot = null;
+    cmp.spot = cmp.notice = null;
     CMP_SIDES.forEach(function (side) {
       ++cmp.seq[side];
       cmp.shown[side] = null;
@@ -649,7 +652,7 @@
     cmp.loaded = { left: null, right: null };
     cmp.err = { left: "", right: "" };
     cmp.close = false;
-    cmp.spot = null;
+    cmp.spot = cmp.notice = null;
     renderStacksCompare();
     cmpEl("left", "pane").focus();
   }
@@ -712,8 +715,9 @@
     if (cmp.close) {
       if (piece.err) near = piece.err;
       else if (!piece.key && (photosMap()[f.id] || {}).readable) near = "Abrindo de perto…";
-      else if (piece.found === false) near = STACKS_NEAR_DOUBT;
     }
+    if (!near && cmp.notice && cmp.notice.ref === f.id) near = cmp.notice.text;
+    if (!near && cmp.close && piece.found === false) near = STACKS_NEAR_DOUBT;
     cmpEl(side, "info").textContent = near || cmp.err[side] || stackNotes(stack, f);
   }
 
@@ -735,13 +739,16 @@
     const own = cmp.spot.own[photo.id];
     const reference = own ? photo.id : cmp.spot.ref;
     const at = own || cmp.spot;
+    const point = !own && cmp.spot.face !== undefined
+      ? { rosto: cmp.spot.face }
+      : { x: at.x, y: at.y };
     const pane = cmpEl(side, "pane");
     const length = function (css, fallback) {
       const wanted = Math.round((Number(css) || fallback) * loupeRatio());
       return Math.min(LOUPE_MAX, Math.max(LOUPE_MIN, wanted));
     };
     const body = {
-      referencia: reference, x: at.x, y: at.y,
+      referencia: reference, ...point,
       largura: length(pane.clientWidth, 600), altura: length(pane.clientHeight, 400)
     };
     const key = JSON.stringify([stacksUi.epoch, state.sessionId, photo.id, photo.recipe_revision_id,
@@ -760,7 +767,8 @@
           body: JSON.stringify(want.body)
         }
       );
-      if (!resp.ok) return { err: (await resp.json()).erro || STACKS_NEAR_FAIL };
+      const said = resp.ok ? null : await resp.json();
+      if (said) return { err: said.erro || STACKS_NEAR_FAIL, rostos: said.rostos };
       const box = JSON.parse(resp.headers.get("X-Fotolote-Recorte"));
       return { box: box, blob: await resp.blob() };
     } catch (_err) {
@@ -778,6 +786,13 @@
     piece.busy = false;
     const now = nearWant(side);
     if (now && now.key === want.key) {
+      if (want.body.rosto !== undefined) {
+        const total = got.box ? got.box.rostos : got.rostos;
+        if (total === 0) return void noFace(got.err);
+        if (total) stacksUi.cmp.spot.total = total;
+        if (got.box) stacksUi.cmp.spot.n = got.box.rosto;
+        renderFaceButton();
+      }
       if (got.err) nearFree(side);
       const previous = piece.url;
       piece.photo = want.photoId;
@@ -839,11 +854,65 @@
     nearPump(side);
   }
 
+  /* F79: nothing to go to: she keeps the point she had, or sees the centre as before. */
+  function noFace(text) {
+    const cmp = stacksUi.cmp;
+    const ref = cmp.spot.ref;
+    cmp.spot = cmp.spot.back || { ref: ref, x: 0.5, y: 0.5, own: {}, auto: true };
+    cmp.notice = { ref: ref, text: text };
+    CMP_SIDES.forEach(nearFree);
+    renderNear();
+  }
+
+  function showFace(ref, face) {
+    const cmp = stacksUi.cmp;
+    const was = cmp.spot;
+    cmp.spot = {
+      ref: ref, face: face, n: face === "maior" ? undefined : face, own: {},
+      total: was && was.ref === ref ? was.total : undefined,
+      back: was && (was.face === undefined ? !was.auto && was : was.back)
+    };
+    cmp.notice = null;
+    CMP_SIDES.forEach(nearFree);  /* the earlier face is not shown as the new one */
+    setNear(true);
+  }
+
+  function nextFace() {
+    const cmp = stacksUi.cmp;
+    const spot = cmp.spot;
+    if (!cmp.close || spot.face === undefined) {
+      /* a point she clicked keeps its photo; the centre she got for lack of a face does not */
+      showFace(cmp.close && !spot.auto ? spot.ref : cmp[cmp.active], "maior");
+      return;
+    }
+    if (!spot.total || spot.n === undefined) {
+      /* still on the way: wait; it failed: ask again */
+      if (CMP_SIDES.every(function (side) { return !cmp.piece[side].busy; })) {
+        showFace(cmp[cmp.active], "maior");
+      }
+      return;
+    }
+    const next = (spot.n + 1) % spot.total;
+    if (next !== spot.n || Object.keys(spot.own).length) showFace(spot.ref, next);
+  }
+
+  function renderFaceButton() {
+    const cmp = stacksUi.cmp;
+    const spot = cmp.spot;
+    const many = cmp.open && cmp.close && spot.face !== undefined && spot.total > 1;
+    const button = byId("stacks-near-face");
+    button.classList.toggle("hidden", !many);
+    if (!many) return;
+    button.textContent = "Próximo rosto"
+      + (spot.n < spot.total ? " (" + (spot.n + 1) + " de " + spot.total + ")" : "");
+  }
+
   function renderNear() {
     const cmp = stacksUi.cmp;
     const close = cmp.open && cmp.close;
     byId("stacks-compare").classList.toggle("near", close);
     byId("stacks-near-off").classList.toggle("hidden", !close);
+    renderFaceButton();
     CMP_SIDES.forEach(function (side) {
       cmpEl(side, "near").classList.toggle("hidden", !close);
       const piece = cmp.piece[side];
@@ -896,13 +965,15 @@
     const at = comparePoint(side, clientX, clientY);
     if (!at) return;
     cmp.spot = { ref: cmp[side], x: at.x, y: at.y, own: {} };
+    cmp.notice = null;
     setNear(true);
   }
 
   function toggleNear() {
     const cmp = stacksUi.cmp;
-    if (!cmp.spot) cmp.spot = { ref: cmp[cmp.active], x: 0.5, y: 0.5, own: {} };
-    setNear(!cmp.close);
+    if (cmp.close) setNear(false);
+    else if (!cmp.spot || cmp.spot.auto) showFace(cmp[cmp.active], "maior");
+    else setNear(true);
   }
 
   function renderStacksCompare() {
@@ -1005,6 +1076,9 @@
     } else if (key.toLowerCase() === "z") {
       ev.preventDefault();
       if (!ev.repeat) toggleNear();
+    } else if (key.toLowerCase() === "r") {
+      ev.preventDefault();
+      if (!ev.repeat) nextFace();
     } else if (key === "Tab") {
       if (tag === "body") {
         ev.preventDefault();
@@ -1102,6 +1176,7 @@
     setNear(false);
     cmpEl(stacksUi.cmp.active, "pane").focus();  /* the button she used is gone */
   });
+  byId("stacks-near-face").addEventListener("click", nextFace);
   byId("btn-stacks-build").addEventListener("click", buildStacks);
   byId("btn-stacks-rebuild").addEventListener("click", buildStacks);
   /* STACKS-UI-END */

@@ -449,6 +449,107 @@
     ov.keepResult = false;
   }
 
+  /* RELOGIO-BEGIN: one photo of each camera, taken at the same moment, sets the order (F66).
+     She sees the program's preview first; nothing is written without her yes. */
+  /* The two marked photos, or null when they are not two readable ones of two cameras. */
+  function clockPair() {
+    if (sel.ids.size !== 2) return null;
+    const ids = Array.from(sel.ids);
+    const map = photosMap();
+    const a = map[ids[0]];
+    const b = map[ids[1]];
+    return a && b && a.readable && b.readable && a.camera !== b.camera ? ids : null;
+  }
+
+  /* The bar of the marked ones is drawn elsewhere: this button follows it. */
+  const clockBarBefore = renderSelectionBar;
+  renderSelectionBar = function () {
+    clockBarBefore();
+    byId("btn-clock").classList.toggle("hidden", !clockPair());
+    byId("btn-clock").disabled = ov.busy || longWork.on;
+  };
+
+  /* Still the ensaio and the two photos she asked about, still in front of her. */
+  function clockStill(sid, pair) {
+    const now = clockPair();
+    return sid === state.sessionId && selBarShown() && Boolean(now)
+      && pair.every(function (id) { return now.indexOf(id) >= 0; });
+  }
+
+  function clockAsk(sid, pair, apply) {
+    return requestServer("/api/sessions/" + encodeURIComponent(sid) + "/clock", "POST",
+      { fotos: pair, aplicar: apply });
+  }
+
+  /* The photo she was on stays in sight, wherever the new order took it. */
+  async function clockReveal(id) {
+    const epoch = ov.epoch;
+    const order = await ovFetchIds(ov.filter, ov.group);
+    if (epoch !== ov.epoch || !ovGridActive() || order.indexOf(id) < 0) return;
+    ovReveal(order.indexOf(id));
+    drawGrid();
+  }
+
+  async function clockApply(sid, pair) {
+    if (ov.busy || longWork.on) return;
+    if (!clockStill(sid, pair)) {
+      if (sid === state.sessionId) {
+        showBanner("As fotos marcadas mudaram, então a ordem não mudou.");
+      }
+      return;
+    }
+    ovSetBusy(true);
+    try {
+      const res = await clockAsk(sid, pair, true);
+      if (sid !== state.sessionId) return;
+      const open = state.selectedPhotoId;
+      const seen = ovGridActive() && ov.nodes.has(open);
+      /* Undo is offered only when the program says there is this to undo. */
+      ovShowResult(res.texto, !/Desfazer/.test(res.texto));
+      ingestSessionState(res.state);
+      if (seen) await clockReveal(open);
+    } catch (err) {
+      if (sid !== state.sessionId) return;
+      showBanner(err.message);
+      /* No clear answer: the screen goes back to what the program has. */
+      if (!err.saved && !(err.status >= 400 && err.status < 500)) {
+        await saveReload(sid).catch(function () { /* the failure is already on screen */ });
+      }
+    } finally {
+      ovSetBusy(false);
+    }
+  }
+
+  async function clockPreview() {
+    const pair = clockPair();
+    if (ov.busy || longWork.on || !state.sessionId || !pair) return;
+    const sid = state.sessionId;
+    sumCancel();  /* one question at a time over the marked ones */
+    ovSetBusy(true);
+    try {
+      autosaveFlush();
+      await autosaveIdle();
+      if (!clockStill(sid, pair)) return;
+      const found = await clockAsk(sid, pair, false);
+      /* Another question may have opened meanwhile: it is not written over. */
+      if (!clockStill(sid, pair) || !byId("group-modal").classList.contains("hidden")) return;
+      ovOpenModal("Mesmo momento", found.texto, "",
+        function () { return clockApply(sid, pair); }, "Acertar a ordem");
+    } catch (err) {
+      if (sid === state.sessionId) showBanner(err.message);
+    } finally {
+      ovSetBusy(false);
+      focusAfter(byId("btn-clock"));  /* does nothing while the question is open */
+    }
+  }
+
+  byId("btn-clock").addEventListener("click", clockPreview);
+  /* Enter is the button's own, even with the bar of the sum open. */
+  byId("btn-clock").addEventListener("keydown", function (ev) {
+    if (ev.key === "Enter") ev.stopPropagation();
+  });
+  /* RELOGIO-END */
+
   (function wireOverview() {
     const stored = parseInt(readStored(OV_SIZE_KEY), 10);
     if (stored >= OV_SIZE_MIN && stored <= OV_SIZE_MAX) ov.size = stored;

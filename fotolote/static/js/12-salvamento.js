@@ -2,7 +2,7 @@
      ensaio is followed here; "Salvo" is only said after the program answered. */
   const SAVE_PATH = new RegExp("^/api/sessions/[^/]+/(?:"
     + "photos/[^/]+/(?:controls|autosave|left-out|follow-group|geometry|retry-read)|"
-    + "left-out|retry-read|(?:selection|all)/apply|undo|redo-automatic|"
+    + "left-out|retry-read|(?:selection|all)/apply|undo|redo-automatic|clock|"
     + "relink/apply|groups/(?:merge|split|[^/]+/apply)|"
     + "regroup/apply|"  /* F31 */
     + "stacks/[^/]+/(?:choose|keep-all)|"
@@ -15,7 +15,9 @@
   };
 
   function saveTicket(path, method, payload) {
-    if (method !== "POST" || !SAVE_PATH.test(path) || (payload && payload.simular)) return null;
+    /* A preview writes nothing: `simular`, or `aplicar: false`. */
+    const preview = Boolean(payload && (payload.simular || payload.aplicar === false));
+    if (method !== "POST" || !SAVE_PATH.test(path) || preview) return null;
     saveUi.pending += 1;
     const ticket = {
       sid: state.sessionId, path: path, payload: payload, body: JSON.stringify(payload),

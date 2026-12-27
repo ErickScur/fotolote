@@ -1,14 +1,14 @@
 """Local photo alerts, pluggable CPU face-box detection, and 10% random release sampling."""
 
+import hashlib
 import math
-import os
 import random
 import threading
 from pathlib import Path
 
 import numpy as np
 
-from . import tone
+from . import features, geometry, tone
 from .inventory import linked
 
 ALERT_DARK_FACE = "Rosto escuro"
@@ -33,6 +33,14 @@ FACE_BORDER_MARGIN = 0.04
 WHITE_CLIP_THRESHOLD = 0.02
 COLOR_CAST_THRESHOLD = 0.80
 
+# FACES-BEGIN: the detector that goes inside the program (OpenCV Zoo YuNet, MIT)
+MODEL_FILE = Path(__file__).parent / "modelos" / "face_detection_yunet_2026may.onnx"
+MODEL_SHA256 = "ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0"
+DETECTOR_VERSION = "yunet-2026may-1024"  # change it and every photo is searched again
+FACE_MIN_SIDE = 0.01  # of the longest side of the photo: smaller boxes are dropped
+MAX_FACES = 200
+# FACES-END
+
 
 def _load_cv2():
     try:
@@ -46,8 +54,9 @@ class YuNetFaceDetector:
     """Optional local CPU face-box detector (OpenCV YuNet). Never uses network or face identity."""
 
     def __init__(self, model_path=None, score_threshold=0.6):
-        chosen = model_path if model_path is not None else os.environ.get("FOTOLOTE_YUNET_MODEL")
-        self._model_path = Path(chosen) if chosen else None
+        self._model_path = Path(model_path) if model_path else MODEL_FILE  # path: tests only
+        self._bundled = self._model_path == MODEL_FILE  # checked before it is used
+        self._model_bytes = None
         self._score_threshold = float(score_threshold)
         self._cv2 = _load_cv2()
         self._engine = None
@@ -55,14 +64,21 @@ class YuNetFaceDetector:
 
     @property
     def available(self):
-        if self._cv2 is None or self._model_path is None:
+        if self._cv2 is None:
             return False
         try:
-            return (
+            found = (
                 self._model_path.exists()
                 and self._model_path.is_file()
                 and not linked(self._model_path)
             )
+            if not found or not self._bundled:
+                return found
+            if self._model_bytes is None:
+                data = self._model_path.read_bytes()
+                good = hashlib.sha256(data).hexdigest() == MODEL_SHA256
+                self._model_bytes = data if good else b""
+            return bool(self._model_bytes)
         except OSError:
             return False
 
@@ -71,21 +87,19 @@ class YuNetFaceDetector:
             return []
         arr = np.clip(np.asarray(linear, dtype=np.float32), 0.0, 1.0)
         srgb = np.where(arr <= 0.0031308, 12.92 * arr, 1.055 * arr ** (1 / 2.4) - 0.055)
-        rgb8 = np.rint(srgb * 255).astype(np.uint8)
-        bgr = rgb8[..., ::-1].copy()
+        return self.detect_rgb(np.rint(srgb * 255).astype(np.uint8))
+
+    def detect_rgb(self, image):
+        """Face boxes, 0..1 over an 8-bit upright sRGB picture."""
+        if not self.available:
+            return []
+        bgr = np.ascontiguousarray(image[..., ::-1])
         height, width = bgr.shape[:2]
         if height < 16 or width < 16:
             return []
         with self._lock:
             if self._engine is None:
-                self._engine = self._cv2.FaceDetectorYN.create(
-                    str(self._model_path),
-                    "",
-                    (width, height),
-                    self._score_threshold,
-                    0.3,
-                    50,
-                )
+                self._engine = self._create((width, height))
             elif hasattr(self._engine, "setInputSize"):
                 self._engine.setInputSize((width, height))
             _, faces = self._engine.detect(bgr)
@@ -105,6 +119,14 @@ class YuNetFaceDetector:
                 }
             )
         return boxes
+
+    def _create(self, size):
+        options = (size, self._score_threshold, 0.3, 1000)
+        if not self._bundled:
+            return self._cv2.FaceDetectorYN.create(str(self._model_path), "", *options)
+        # by bytes: OpenCV does not open a path with accents on Windows
+        model = np.frombuffer(self._model_bytes, dtype=np.uint8)
+        return self._cv2.FaceDetectorYN.create("onnx", model, np.empty(0, np.uint8), *options)
 
 
 def _sanitize_boxes(raw_boxes):
@@ -150,6 +172,63 @@ def detect_faces(linear, detector=None):
     except Exception:  # noqa: BLE001 - face detection must never crash the photo workflow
         return {"boxes": [], "status": "falha"}
     return {"boxes": boxes, "status": "ok" if boxes else "sem_rosto"}
+
+
+# FACES-BEGIN: the boxes that are kept, and where they are on the photo as it is shown
+def find_faces(image, detector):
+    """{"estado": "ok" | "sem_rosto" | "falha", "caixas": boxes} of an 8-bit upright picture.
+
+    Boxes are 0..1 over the original frame, without crop or turn: only rectangle and score.
+    """
+    try:
+        if getattr(detector, "available", True) is False:  # not "no face": not looked at
+            return {"estado": "falha", "caixas": []}
+        if hasattr(detector, "detect_rgb"):
+            boxes = _sanitize_boxes(detector.detect_rgb(image))
+        else:
+            found = detect_faces(features.linearize8(image), detector)
+            if found["status"] in ("falha", "indisponivel"):
+                return {"estado": "falha", "caixas": []}
+            boxes = found["boxes"]
+    except Exception:  # noqa: BLE001 - face detection must never crash the photo workflow
+        return {"estado": "falha", "caixas": []}
+    height, width = image.shape[:2]
+    smallest = FACE_MIN_SIDE * max(width, height)
+    boxes = [b for b in boxes if min(b["w"] * width, b["h"] * height) >= smallest]
+    boxes = sorted(boxes, key=lambda b: -b["score"])[:MAX_FACES]
+    return {"estado": "ok" if boxes else "sem_rosto", "caixas": boxes}
+
+
+def faces_as_shown(boxes, change, width, height):
+    """The kept boxes on the photo after its crop and turn (`controls["geometry"]`).
+
+    `width` and `height` are those of the upright original, or any size with its proportion
+    (a thumbnail). Each result is 0..1 over the shown frame, around the turned box; a face cut
+    away is left out.
+    """
+    geo = geometry.normalize(change)
+    if geo is None:
+        return [dict(box) for box in boxes]
+    degrees = geo["rotate_deg"]
+    left, top, right, bottom = geometry.fit_crop(width, height, degrees, geo["crop"])
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    shown = []
+    for box in boxes:
+        xs, ys = [], []
+        for bx in (box["x"], box["x"] + box["w"]):
+            for by in (box["y"], box["y"] + box["h"]):
+                dx, dy = (bx - 0.5) * width, (by - 0.5) * height
+                xs.append(((c * dx - s * dy) / width + 0.5 - left) / (right - left))
+                ys.append(((s * dx + c * dy) / height + 0.5 - top) / (bottom - top))
+        x0, x1 = max(min(xs), 0.0), min(max(xs), 1.0)
+        y0, y1 = max(min(ys), 0.0), min(max(ys), 1.0)
+        if x1 > x0 and y1 > y0:
+            place = {"x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0}
+            shown.append({**{k: round(v, 4) for k, v in place.items()}, "score": box["score"]})
+    return shown
+
+
+# FACES-END
 
 
 def _chroma_cast(rendered):

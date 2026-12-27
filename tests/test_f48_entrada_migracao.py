@@ -46,7 +46,7 @@ def test_two_thousand_photos_migrate_with_a_checked_copy(tmp_path):
     db = old_database(tmp_path)
     before = read(db)[2]
     session._open_db(db).close()
-    assert read(db) == (13, True, before)
+    assert read(db) == (14, True, before)
     assert len(before) == PHOTOS
     assert read(db.with_name(db.name + ".v12.bak")) == (12, False, before)
 
@@ -78,13 +78,13 @@ def test_a_process_killed_in_the_middle_leaves_a_usable_database(tmp_path):
         child.stdout.close()
     assert read(db) == (12, False, before)
     session._open_db(db).close()
-    assert read(db) == (13, True, before)
+    assert read(db) == (14, True, before)
 
 
 def test_a_newer_database_is_refused_and_untouched(tmp_path):
     db = old_database(tmp_path, 1)
     with closing(sqlite3.connect(db)) as conn, conn:
-        conn.execute("PRAGMA user_version = 14")
+        conn.execute("PRAGMA user_version = 15")
     before = db.read_bytes()
     with pytest.raises(session.DatabaseTooNew, match="versão mais nova"):
         session._open_db(db)
