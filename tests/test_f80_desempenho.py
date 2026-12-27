@@ -9,6 +9,7 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "desempenho.py"
@@ -589,3 +590,171 @@ def test_a_new_window_gets_a_second_look_at_its_rhythm(tmp_path, monkeypatch):
 
     screen.edge.run = run
     assert screen.ensure_rhythm() == 60.0
+
+
+# ------------------------------------------------------------------ the saved value of a piece
+# two answers of a save and two pieces at 100%: each read of an answer ends when we say
+SAVES_PAGE = r"""
+const reads = [];
+window.fetch = async (url) => /autosave$/.test(url)
+  ? {ok: true, clone: () => ({json: () => new Promise((done) => reads.push(done))})}
+  : {blob: async () => ({name: url})};
+URL.createObjectURL = (blob) => "blob:" + blob.name;
+eval(PROBE);
+const tick = () => new Promise((done) => setTimeout(done, 5));
+async function frame() {
+  await tick();
+  const due = frames; frames = [];
+  due.forEach((run) => run(0));
+  await tick();
+}
+const save = () => window.fetch("/api/sessions/1/autosave", {method: "POST"});
+const answered = (at, value) => reads[at]({photo: {id: "p1", controls: {exposure_ev: value}}});
+const piece = (n) => window.fetch("/api/photos/p1/recorte?n=" + n, {body: "{}"});
+async function show(answer) {
+  image.src = image.attrs.src = URL.createObjectURL(await (await answer).blob());
+  await frame();
+}
+(async () => {
+  await frame();
+  await save(); answered(0, 0.2); await tick();
+  await save();                        // arrived, its json still being read
+  const first = piece(1);
+  await save(); answered(2, 0.9);      // arrives after the piece was asked
+  await tick();
+  answered(1, 0.5);
+  await show(first);
+  await show(piece(2));
+  const {mudancas} = __regua.ler();
+  console.log(JSON.stringify(mudancas.filter((c) => c.pedido).map((c) => c.valor)));
+  process.exit(0);
+})();
+"""
+
+
+def test_a_piece_without_light_waits_for_the_saves_already_answered(tmp_path):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("sem node")
+    page = FAKE_PAGE.split("eval(PROBE);")[0].replace("window.fetch = async () => ({});", "")
+    script = tmp_path / "sonda.js"
+    script.write_text(
+        f"const PROBE = {json.dumps(regua.PROBE)};\n{page}{SAVES_PAGE}", encoding="utf8"
+    )
+    out = subprocess.run([node, str(script)], capture_output=True, check=True, timeout=30)
+    assert json.loads(out.stdout.decode("utf8")) == [0.5, 0.9]
+
+
+# ------------------------------------------------------------------ the start, by the screen
+def _picture(*blocks, background=30):
+    """A small BGRA copy of a window: `blocks` are (top, left, height, width, shade)."""
+    pixels = np.full((180, 320, 4), background, np.uint8)
+    for top, left, height, width, shade in blocks:
+        pixels[top : top + height, left : left + width] = shade
+    return pixels
+
+
+TITLE_BAR = (0, 0, 14, 320, 200)
+BLANK = _picture(TITLE_BAR)
+LIST = _picture(TITLE_BAR, (40, 20, 60, 200, 180))
+ERROR_PAGE = _picture(TITLE_BAR, (70, 60, 20, 90, 120))
+CARET = _picture(TITLE_BAR, (40, 20, 60, 200, 180), (150, 30, 10, 1, 255))
+
+
+def test_the_end_of_a_start_is_the_first_copy_like_the_one_that_stays():
+    frames = [(0, BLANK), (500, LIST), (515, CARET), (1200, LIST), (2015, CARET)]
+    assert regua.settled(frames) == 500
+    assert regua.settled(frames[:-1]) is None  # not yet still for long enough
+    assert regua.settled([]) is None
+
+
+def test_a_window_with_only_its_title_bar_is_blank():
+    assert regua.blank(BLANK)
+    assert not regua.blank(LIST)
+
+
+class _Desktop:
+    """Script of a start: from each instant on, what is on the screen."""
+
+    def __init__(self, script):
+        self.script, self.now = script, 0.0
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def _state(self):
+        return [state for since, *state in self.script if since <= self.now][-1]
+
+    def window(self, pid):
+        return "janela" if self._state()[0] is not None else None
+
+    def copy(self, window):
+        return self._state()[0]
+
+    def title(self, window):
+        return self._state()[1]
+
+    def on_top(self, window):
+        return True
+
+
+class _Started:
+    """The program: its address shows up at 1 s."""
+
+    def __init__(self, desktop):
+        self.desktop, self.url = desktop, None
+        self.process = type("P", (), {"pid": 1, "poll": lambda self: None})()
+
+    def address(self):
+        return "http://127.0.0.1:1/?token=x" if self.desktop.now >= 1 else None
+
+
+def test_a_still_blank_or_unnamed_window_is_not_the_first_screen(monkeypatch):
+    monkeypatch.setattr(regua, "_answers", lambda url: True)
+    desktop = _Desktop(
+        [
+            (0, None, ""),
+            (0.2, BLANK, "Fotolote"),  # still for 3 s, nothing in it
+            (3.2, ERROR_PAGE, "127.0.0.1"),  # an error page of the browser, still for 3 s
+            (6.2, LIST, "Fotolote"),
+        ]
+    )
+    found = regua.watch_start(_Started(desktop), desktop, desktop.clock, desktop.sleep)
+    assert found["janela"] == pytest.approx(200, abs=20)
+    assert found["servidor"] == pytest.approx(1000, abs=20)
+    assert found["fim"] == pytest.approx(6200, abs=20)
+
+
+def test_a_start_that_never_settles_fails_the_case(monkeypatch):
+    monkeypatch.setattr(regua, "_answers", lambda url: False)
+    desktop = _Desktop([(0, LIST, "Fotolote")])
+    with pytest.raises(regua.Falha, match="primeira tela"):
+        regua.watch_start(_Started(desktop), desktop, desktop.clock, desktop.sleep, limit=5)
+
+
+def test_the_start_opens_the_program_as_she_does(tmp_path, monkeypatch):
+    seen = []
+
+    class Alive:
+        pid = 0
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(regua.subprocess, "Popen", lambda command, **kw: seen.append(command)
+                        or Alive())  # fmt: skip
+    program = regua.Program(tmp_path, "Fotolote.exe", window=True)
+    assert seen == [["Fotolote.exe"]] and program.url is None
+
+
+def test_without_edge_the_start_opens_nothing(tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("abriu o programa sem o Edge")
+
+    monkeypatch.setattr(regua.subprocess, "Popen", forbidden)
+    screen = regua.Screen(regua.Context(tmp_path), None)
+    with pytest.raises(regua.Falha, match="Edge"):
+        regua.case_start(screen, 1)

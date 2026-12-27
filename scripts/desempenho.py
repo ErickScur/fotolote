@@ -217,6 +217,101 @@ def comparar(before, after, variation=VARIATION):
     return lines
 
 
+# ------------------------------------------------------------------ copies of a window
+STILL_MS = 1500  # the first screen is the one that stays this long
+COPY_EVERY = 0.015
+
+
+def same_picture(a, b):
+    """Two copies of the window are the same screen: a blinking caret is not a change."""
+    import numpy as np
+
+    if a.shape != b.shape:
+        return False
+    differs = np.abs(a[..., :3].astype(np.int16) - b[..., :3]).max(axis=-1) > 24
+    return float(differs.mean()) <= 0.002
+
+
+def blank(picture):
+    """One colour below the title bar: a window that has not drawn anything yet."""
+    import numpy as np
+
+    height, width = picture.shape[:2]
+    body = picture[height * 12 // 100 : height * 98 // 100, width * 2 // 100 : width * 98 // 100]
+    colours = (body[..., :3] >> 3).reshape(-1, 3).astype(np.int32)
+    codes = colours @ np.array([1024, 32, 1])
+    return np.unique(codes, return_counts=True)[1].max() / codes.size >= 0.995
+
+
+def settled(frames, still=STILL_MS):
+    """When the picture that stays first showed, once it has stayed `still` ms; else None."""
+    if not frames:
+        return None
+    last_t, last = frames[-1]
+    first = last_t
+    for t, picture in reversed(frames):
+        if not same_picture(picture, last):
+            break
+        first = t
+    return first if last_t - first >= still else None
+
+
+def _answers(url):
+    from fotolote import launcher
+
+    return launcher.instance_alive(url)
+
+
+def watch_start(program, desktop, clock=time.perf_counter, sleep=time.sleep, limit=60):
+    """Copies the program's window until its first screen stays; times in ms of `clock`.
+
+    The end needs a still picture that is not blank, in a window already named Fotolote, with
+    the server answering. The copies live only in memory.
+    """
+    deadline = clock() + limit
+    window = opened = served = anchor = None
+    frames = []
+    while clock() < deadline:
+        turn = clock()
+        if served is None:
+            program.url = program.address()
+            if program.url:
+                served = clock() * 1000
+        if window is None:
+            if program.process.poll() is not None:
+                raise Falha("o programa fechou antes de mostrar a janela")
+            window = desktop.window(program.process.pid)
+            if window is not None:
+                opened = clock() * 1000
+        picture = None if window is None else desktop.copy(window)
+        if picture is not None:
+            now = clock() * 1000
+            frames.append((now, picture))
+            if anchor is None or not same_picture(picture, anchor[1]):
+                anchor = (now, picture)
+            elif (
+                now - anchor[0] >= STILL_MS
+                and served is not None
+                and desktop.title(window) == "Fotolote"
+                and not blank(picture)
+                and _answers(program.url)
+            ):
+                end = settled(frames)
+                if end is not None:
+                    if not desktop.on_top(window):
+                        raise Falha(HIDDEN)
+                    return {
+                        "janela": opened,
+                        "servidor": served,
+                        "fim": end,
+                        "janela_aberta": window,
+                        "tamanho": (picture.shape[1] * 4, picture.shape[0] * 4),
+                        "intervalo": round((now - frames[0][0]) / (len(frames) - 1), 1),
+                    }
+        sleep(max(0.001, COPY_EVERY - (clock() - turn)))  # a copy takes time too
+    raise Falha("a primeira tela não apareceu")
+
+
 # ------------------------------------------------------------------ minimal WebSocket (RFC 6455)
 def encode_frame(opcode, payload, mask=None):
     mask = os.urandom(4) if mask is None else mask
@@ -528,6 +623,7 @@ PROBE = r"""
   const saved = {};  // "photo|revision" -> exposure, as the program answered a save
   const current = {};  // photo -> exposure of the last save answered
   const urls = new Map();
+  let saves = Promise.resolve();  // the answers of saves already arrived, read in their order
   const now = () => performance.now();
   let pending = 0, lastActivity = now(), canvasId = 0;
   const PANES = {antes: '.pan-viewport[data-pane="before"]',
@@ -540,7 +636,8 @@ PROBE = r"""
     if (/\/(autosave|controls)$/.test(url)) {
       return realFetch.apply(this, arguments).then(function (answer) {
         if (answer.ok) {
-          answer.clone().json().then(function (d) {
+          const read = answer.clone().json();
+          saves = saves.then(() => read).then(function (d) {
             (d.photo ? [d.photo] : d.photos || []).forEach(function (ph) {
               saved[ph.id + "|" + ph.recipe_revision_id] = (ph.controls || {}).exposure_ev;
               current[ph.id] = (ph.controls || {}).exposure_ev;
@@ -558,7 +655,9 @@ PROBE = r"""
       controles: body.controls || null, foto: found ? found[1] : null,
       rev: (/[?&]rev=(\d+)/.exec(url) || [])[1] || null};
     /* the 100% piece asked without light is drawn with what was saved when it was asked */
-    p.guardado = url.indexOf("/recorte") >= 0 && found ? current[found[1]] : null;
+    if (url.indexOf("/recorte") >= 0 && found) {
+      saves.then(() => { p.guardado = current[found[1]]; });  // a later save comes after this
+    }
     pending += 1;
     lastActivity = p.t0;
     const over = () => { pending -= 1; lastActivity = now(); };
@@ -1108,7 +1207,8 @@ class Monitor:
 class Program:
     """One run of Fotolote with its own data folder."""
 
-    def __init__(self, home, executable=None):
+    def __init__(self, home, executable=None, window=False):
+        """With `window` it opens as she opens it, and nothing waits for it here."""
         from fotolote import update
 
         self.home = Path(home)
@@ -1116,9 +1216,12 @@ class Program:
         command = [executable] if executable else [sys.executable, "-m", "fotolote.launcher"]
         lock = self.home / "fotolote.lock"
         env = {**os.environ, "FOTOLOTE_HOME": str(self.home)}
+        if window:
+            env["FOTOLOTE_SEM_JANELA"] = "1"  # never a warning box waiting for someone
+            lock.unlink(missing_ok=True)  # an address left by a run we had to end
         env.pop("PYTHONDONTWRITEBYTECODE", None)  # hers does not compile again at every start
         self.process = subprocess.Popen(
-            [*command, "--no-browser"],
+            command if window else [*command, "--no-browser"],
             cwd=None if executable else ROOT,
             env=env,
             stdout=subprocess.DEVNULL,
@@ -1126,14 +1229,19 @@ class Program:
         )
         deadline = time.monotonic() + 90
         self.url = None
-        while self.url is None:
-            with contextlib.suppress(OSError, ValueError, KeyError):
-                self.url = json.loads(lock.read_text(encoding="utf8"))["url"]
+        while self.url is None and not window:
+            self.url = self.address()
             if self.url is None:
                 if self.process.poll() is not None or time.monotonic() > deadline:
                     self.stop()
                     raise Falha("o programa não abriu")
                 time.sleep(0.01)
+
+    def address(self):
+        """The address the program wrote once it was ready, or None."""
+        with contextlib.suppress(OSError, ValueError, KeyError):
+            return json.loads((self.home / "fotolote.lock").read_text(encoding="utf8"))["url"]
+        return None
 
     def stop(self):
         if self.process.poll() is None and getattr(self, "url", None):
@@ -1164,7 +1272,7 @@ def find_edge():
 class Edge:
     """A visible Edge window of our own, 1366x768, with a throwaway profile."""
 
-    def __init__(self, executable, profile, url="about:blank"):
+    def __init__(self, executable, profile):
         marker = Path(profile) / "DevToolsActivePort"
         marker.unlink(missing_ok=True)
         shown = None
@@ -1173,7 +1281,7 @@ class Edge:
         self.process = subprocess.Popen(
             [
                 executable,
-                f"--app={url}",
+                "--app=about:blank",
                 f"--user-data-dir={profile}",
                 "--no-first-run",
                 "--remote-debugging-port=0",
@@ -1198,9 +1306,7 @@ class Edge:
                 self.port, self.browser_path = int(lines[0]), lines[1]
                 request = urllib.request.Request(f"http://127.0.0.1:{self.port}/json/list")
                 for target in json.loads(_local_open(request)):
-                    # the tab we asked for, never another one Edge opened by itself
-                    wanted = "" if url == "about:blank" else url.partition("?")[0]
-                    if target.get("type") == "page" and target.get("url", "").startswith(wanted):
+                    if target.get("type") == "page":
                         self.page = Page(target["webSocketDebuggerUrl"])
                         break
             except (OSError, ValueError, IndexError):
@@ -1278,6 +1384,166 @@ def _bring_to_front(pids):
 
     callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(each)
     user.EnumWindows(callback, 0)
+
+
+# ------------------------------------------------------------------ the window on the desktop
+class Desktop:
+    """The window of a program this run started, seen from outside (Windows)."""
+
+    CLOSE_AFTER = 3.0  # under 2 s the program takes it as handed to another process
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+
+        self.ctypes, self.types = ctypes, wintypes
+        self.user, self.gdi = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+        self.dwm, self.kernel = ctypes.WinDLL("dwmapi"), ctypes.WinDLL("kernel32")
+        handle, number = ctypes.c_void_p, ctypes.c_int
+        for function, result, arguments in (
+            (self.user.GetDC, handle, [handle]),
+            (self.user.ReleaseDC, number, [handle, handle]),
+            (self.user.IsWindowVisible, wintypes.BOOL, [handle]),
+            (self.user.GetWindowThreadProcessId, wintypes.DWORD, [handle, handle]),
+            (self.user.GetClassNameW, number, [handle, wintypes.LPWSTR, number]),
+            (self.user.GetWindowTextW, number, [handle, wintypes.LPWSTR, number]),
+            (self.user.SetWindowPos, wintypes.BOOL, [handle, handle, *[number] * 4, wintypes.UINT]),
+            (self.user.SetForegroundWindow, wintypes.BOOL, [handle]),
+            (self.user.PostMessageW, wintypes.BOOL, [handle, wintypes.UINT, handle, handle]),
+            (self.user.WindowFromPoint, handle, [wintypes.POINT]),
+            (self.user.GetAncestor, handle, [handle, wintypes.UINT]),
+            (self.user.SetThreadDpiAwarenessContext, handle, [handle]),
+            (self.gdi.CreateCompatibleDC, handle, [handle]),
+            (self.gdi.CreateCompatibleBitmap, handle, [handle, number, number]),
+            (self.gdi.SelectObject, handle, [handle, handle]),
+            (self.gdi.SetStretchBltMode, number, [handle, number]),
+            (
+                self.gdi.StretchBlt,
+                wintypes.BOOL,
+                [handle, *[number] * 4, handle, *[number] * 4, wintypes.DWORD],
+            ),
+            (
+                self.gdi.GetDIBits,
+                number,
+                [handle, handle, wintypes.UINT, wintypes.UINT, handle, handle, wintypes.UINT],
+            ),
+            (self.gdi.DeleteObject, wintypes.BOOL, [handle]),
+            (self.gdi.DeleteDC, wintypes.BOOL, [handle]),
+            (
+                self.dwm.DwmGetWindowAttribute,
+                ctypes.c_long,
+                [handle, wintypes.DWORD, handle, wintypes.DWORD],
+            ),
+            (self.kernel.OpenProcess, handle, [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]),
+            (self.kernel.WaitForSingleObject, wintypes.DWORD, [handle, wintypes.DWORD]),
+            (self.kernel.TerminateProcess, wintypes.BOOL, [handle, wintypes.UINT]),
+            (self.kernel.CloseHandle, wintypes.BOOL, [handle]),
+        ):
+            function.restype, function.argtypes = result, arguments
+        self.born = {}  # window -> when it was first seen
+
+    def window(self, pid):
+        """The visible window of Edge among `pid` and its descendants, put on top; else None."""
+        ctypes, user = self.ctypes, self.user
+        pids, found = set(_process_tree(pid)), []
+
+        def each(window, _):
+            owner = self.types.DWORD()
+            user.GetWindowThreadProcessId(window, ctypes.byref(owner))
+            if owner.value in pids and user.IsWindowVisible(window):
+                name = ctypes.create_unicode_buffer(64)
+                user.GetClassNameW(window, name, 64)
+                box = self._box(window)
+                if name.value == "Chrome_WidgetWin_1" and box[2] > 300 and box[3] > 300:
+                    found.append(window)
+            return True
+
+        kind = ctypes.WINFUNCTYPE(self.types.BOOL, ctypes.c_void_p, self.types.LPARAM)
+        user.EnumWindows(kind(each), 0)
+        if not found:
+            return None
+        window = found[0]
+        self.born[window] = time.monotonic()
+        user.SetWindowPos(window, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x0001 | 0x0002)
+        user.SetForegroundWindow(window)
+        return window
+
+    def _box(self, window):
+        """(left, top, width, height) of what is seen of the window, in screen pixels."""
+        rect = self.types.RECT()
+        before = self.user.SetThreadDpiAwarenessContext(self.ctypes.c_void_p(-4))
+        try:  # 9: the frame without the invisible borders
+            self.dwm.DwmGetWindowAttribute(
+                window, 9, self.ctypes.byref(rect), self.ctypes.sizeof(rect)
+            )
+        finally:
+            self.user.SetThreadDpiAwarenessContext(before)
+        return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+
+    def copy(self, window):
+        """The window as it is on the screen, at a quarter of its size, only in memory."""
+        import numpy as np
+
+        ctypes, gdi = self.ctypes, self.gdi
+        before = self.user.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+        try:
+            left, top, width, height = self._box(window)
+            left, top, width, height = left + 8, top + 2, width - 16, height - 10
+            small_w, small_h = width // 4, height // 4
+            if small_w < 32 or small_h < 32:
+                return None
+            screen = self.user.GetDC(None)
+            memory = gdi.CreateCompatibleDC(screen)
+            bitmap = gdi.CreateCompatibleBitmap(screen, small_w, small_h)
+            old = gdi.SelectObject(memory, bitmap)
+            try:
+                gdi.SetStretchBltMode(memory, 3)  # COLORONCOLOR: same points for the same screen
+                done = gdi.StretchBlt(
+                    memory, 0, 0, small_w, small_h, screen, left, top, width, height, 0x00CC0020
+                )
+                gdi.SelectObject(memory, old)
+                header = (ctypes.c_uint32 * 11)(40, small_w, (-small_h) % 2**32, 1 | 32 << 16)
+                pixels = np.empty((small_h, small_w, 4), np.uint8)
+                lines = gdi.GetDIBits(memory, bitmap, 0, small_h, pixels.ctypes.data, header, 0)
+            finally:
+                gdi.DeleteObject(bitmap)
+                gdi.DeleteDC(memory)
+                self.user.ReleaseDC(None, screen)
+            return pixels if done and lines == small_h else None
+        finally:
+            self.user.SetThreadDpiAwarenessContext(before)
+
+    def title(self, window):
+        text = self.ctypes.create_unicode_buffer(64)
+        self.user.GetWindowTextW(window, text, 64)
+        return text.value
+
+    def on_top(self, window):
+        """Nothing covers the middle of the window."""
+        before = self.user.SetThreadDpiAwarenessContext(self.ctypes.c_void_p(-4))
+        try:
+            left, top, width, height = self._box(window)
+            point = self.types.POINT(left + width // 2, top + height // 2)
+            return self.user.GetAncestor(self.user.WindowFromPoint(point), 2) == window
+        finally:
+            self.user.SetThreadDpiAwarenessContext(before)
+
+    def close(self, window):
+        """Her click on the X, never before the program counts the window as hers."""
+        time.sleep(max(0.0, self.born.pop(window, 0) + self.CLOSE_AFTER - time.monotonic()))
+        self.user.PostMessageW(window, 0x0010, None, None)  # WM_CLOSE
+
+    def hold(self, pid):
+        """Handles of the processes we started: ending them can never reach another one."""
+        handles = [self.kernel.OpenProcess(0x00100001, False, p) for p in _process_tree(pid)]
+        return [handle for handle in handles if handle]
+
+    def end(self, handles):
+        for handle in handles:
+            if self.kernel.WaitForSingleObject(handle, 5000):
+                self.kernel.TerminateProcess(handle, 1)
+                self.kernel.WaitForSingleObject(handle, 5000)
+            self.kernel.CloseHandle(handle)
 
 
 # ------------------------------------------------------------------ what the cases share
@@ -1589,53 +1855,56 @@ def _start_in_view(screen, one, rep, attempts=4):
 
 
 def case_start(screen, reps):
-    """Double click to a usable first screen: program and window, with one shoot in the list."""
+    """Double click to a usable first screen: the program opens its own window, as for her."""
+    if sys.platform != "win32":
+        raise Falha("o início só é medido no Windows")
+    if not screen.edge_path or not os.path.exists(screen.edge_path):
+        raise Falha("sem o Edge o programa abriria o navegador dela: o início não é medido")
     screen.session("iniciar", 4, (1200, 800))
     home = screen.program.home
     screen.close()
-    profile = screen.context.work / "edge-inicio"
-
-    nudged, rates = [], []
+    desktop = Desktop()
 
     def one(rep):
-        started = time.time() * 1000
-        screen.program = Program(home, screen.context.program)
-        ready = time.time() * 1000
-        screen.edge = Edge(screen.edge_path, profile, url=screen.program.url)
-        expression = (
-            "(() => { const paint = performance.getEntriesByName('first-contentful-paint')[0];"
-            "const list = performance.getEntriesByType('resource')"
-            ".find(e => e.name.includes('/api/library'));"
-            "const nav = performance.getEntriesByType('navigation')[0];"
-            "return paint && list && list.responseEnd && nav && nav.loadEventEnd"
-            " ? [performance.timeOrigin,"
-            " Math.max(paint.startTime, list.responseEnd, nav.loadEventEnd)] : null; })()"
-        )
-        found, deadline = None, time.monotonic() + 60
-        while found is None:
-            if time.monotonic() > deadline:
-                raise Falha("a primeira tela não apareceu")
-            time.sleep(0.02)
-            # as soon as the window exists it goes on top: a covered one never paints
-            _bring_to_front(set(_process_tree(screen.edge.process.pid)))
-            if screen.edge.page.run("document.visibilityState") != "visible":
-                screen.ensure_visible()
-                nudged.append(rep)
-            found = screen.edge.page.run(expression)
-        origin, usable = found
-        if screen.edge.page.run("document.visibilityState") != "visible":
-            raise Falha(HIDDEN)
-        rates.append(screen.ensure_rhythm())  # after the time was taken
-        screen.close()
-        total = origin + usable - started
-        stages = {"servidor": ready - started, "janela": origin - ready, "tela": usable}
-        return total, stages, {}
+        started = time.perf_counter()
+        screen.program = Program(home, screen.context.program, window=True)
+        window = None
+        try:
+            found = watch_start(screen.program, desktop)
+            window = found["janela_aberta"]
+        finally:
+            _end_start(screen, desktop, window)
+        total = found["fim"] - started * 1000
+        opened = found["janela"] - started * 1000
+        stages = {"servidor": found["servidor"] - started * 1000, "janela": opened,
+                  "tela": total - opened}  # fmt: skip
+        width, height = found["tamanho"]
+        return total, stages, {"largura_janela": width, "altura_janela": height,
+                               "intervalo_copias_ms": found["intervalo"]}  # fmt: skip
 
     result = _collect(reps, partial(_start_in_view, screen, one))
-    result["quadros_por_s_antes"] = median_of(rates)
-    result["janelas_reajustadas"] = len(set(nudged))  # Edge took them as covered at start
-    result["condicao"] = "primeira_ms é com o perfil do Edge novo; as outras, já usado"
+    result["condicao"] = (
+        "primeira_ms é com o perfil do Edge novo; as outras, já usado. Fim medido pelos pontos"
+        " da tela; a memória do programa inclui a janela dele"
+    )
     return result
+
+
+def _end_start(screen, desktop, window):
+    """She closes the window and the program leaves by itself; only our processes are ended."""
+    program = screen.program
+    own = desktop.hold(program.process.pid)
+    try:
+        if window is None:
+            window = desktop.window(program.process.pid)
+        if window is not None:
+            desktop.close(window)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                program.process.wait(20)
+        program.url = program.url or program.address()
+        screen.stop_program()
+    finally:
+        desktop.end(own)
 
 
 def case_open_shoot(screen, reps):
