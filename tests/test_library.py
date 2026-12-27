@@ -76,6 +76,12 @@ def query(db, sql, args=()):
         return conn.execute(sql, args).fetchall()
 
 
+def forget_checks(db):
+    """An ensaio from before the check was kept at creation: it has none saved."""
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE sources SET check_size = NULL, check_mtime_ns = NULL")
+
+
 def tree(root):
     return {
         p.relative_to(root).as_posix(): (p.stat().st_size, p.stat().st_mtime_ns, p.read_bytes())
@@ -382,6 +388,7 @@ def test_checked_photos_are_not_read_again(tmp_path, monkeypatch):
     rev = open_one(tmp_path, source)
     db, sid = rev.db_path, rev.session_id
     rev.close()
+    forget_checks(db)
     read = counting(monkeypatch)
     reports = []
     with session.load_session(
@@ -435,6 +442,7 @@ def test_the_session_lock_is_free_while_files_are_read_and_cancel_closes(tmp_pat
         return real(path)
 
     monkeypatch.setattr(archive, "_file_digest", digest)
+    forget_checks(rev.db_path)
     rev.verify_sources()
     assert free == [True, True, True]
 
@@ -632,6 +640,7 @@ def test_checking_holds_no_server_lock_can_be_cancelled_and_loads_once(
     srv = server()
     sid = new_session(srv, folder(tmp_path, "um"))["session_id"]
     server.stop(srv)
+    forget_checks(srv.db_path)
     srv = server()
     other = new_session(srv, folder(tmp_path, "dois"))["session_id"]
     entered, release = threading.Event(), threading.Event()
@@ -1297,6 +1306,7 @@ def test_shutdown_during_a_check_stops_it_and_closes(server, tmp_path, monkeypat
     srv = server()
     sid = new_session(srv, folder(tmp_path))["session_id"]
     server.stop(srv)
+    forget_checks(srv.db_path)
     srv = server()
     entered = threading.Event()
     real = archive._file_digest

@@ -37,6 +37,7 @@ from . import (
     presets,
     stacks,
     tone,
+    vez,
 )
 from .preview import validate_outside_source
 from .selection import SelectionRefused
@@ -1281,6 +1282,7 @@ class ReviewSession:
     def _search_faces(self, folder, pending, busy, after):
         boxes = False
         for row in pending:
+            vez.esperar(self._faces_stop.is_set)  # F84: the screen goes first
             while busy is not None and busy() and not self._faces_stop.is_set():
                 self._faces_stop.wait(FACE_PAUSE_SECONDS)
             if self._faces_stop.is_set():
@@ -7456,7 +7458,9 @@ class StackManager:
     def _turn(self, run):
         """Wait for one of the reading slots; False when the search was stopped."""
         while not run.stop.is_set():
-            if run.auto and self._busy is not None and self._busy():
+            if run.auto and vez.ativa():  # F84: hers never waits; the preparation does
+                vez.esperar(run.stop.is_set)
+            elif run.auto and self._busy is not None and self._busy():
                 run.stop.wait(STACK_PAUSE_SECONDS)
             elif self._slots.acquire(timeout=0.1):
                 return True
@@ -7842,6 +7846,7 @@ def create_session(
         return opening.thumbnail_and_measure(data, item, find)
 
     # FACES-END
+    checked = {}  # F84: (size, mtime_ns) of what was read for its checksum
     manifest, values = opening.gather(
         source_root,
         session_id,
@@ -7850,6 +7855,7 @@ def create_session(
         progress=report,
         cancel=cancel,
         members=members,
+        stamps=checked,
     )
     used = {n: values[n] for n in manifest["selected"] if values.get(n) is not None}
     report("separando", 0, 1, None)
@@ -7954,8 +7960,10 @@ def create_session(
                         "INSERT INTO sources "
                         "(id, session_id, rel_path, sha256, kind, camera, capture, iso, readable, "
                         "error_reason, group_id, position, is_exception, exception_reason, "
-                        "in_sample, alerts_json, detector_status, current_revision_id) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?, 0, NULL, 0, ?, ?, NULL)",
+                        "in_sample, alerts_json, detector_status, current_revision_id, "
+                        "check_size, check_mtime_ns) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?, 0, NULL, 0, ?, ?, NULL, "
+                        "?, ?)",
                         (
                             item["id"],
                             session_id,
@@ -7969,6 +7977,7 @@ def create_session(
                             m_pos,
                             json.dumps(alert_names, ensure_ascii=False),
                             detector_status,
+                            *checked.get(rel_path, (None, None)),
                         ),
                     )
                     pure_controls = norm_controls  # F09

@@ -7816,7 +7816,7 @@ test("TELA-RAPIDA: opening a folder shows a progress panel with the folder name,
   assert.equal(h.el("status-banner").textContent, "", "no fixed line: the panel says it all");
 });
 
-test("TELA-RAPIDA: the panel asks again every ~700 ms and says the time left in plain words", async () => {
+test("TELA-RAPIDA: asks every ~200 ms, one at a time, and says the time left plainly", async () => {
   const h = harness();
   await settle();
   const srv = openServer(h, {
@@ -7828,15 +7828,24 @@ test("TELA-RAPIDA: the panel asks again every ~700 ms and says the time left in 
   });
   await startOpening(h);
   assert.equal(srv.polls().length, 0);
-  await sleep(POLL_WAIT);
+  await sleep(300);
   await settle();
   assert.equal(srv.polls().length, 1);
   assert.equal(h.el("open-progress-fill").style.width, "50%");
   assert.equal(h.el("open-progress-eta").textContent, "Falta cerca de 3 minutos");
-  await sleep(POLL_WAIT);
+  await sleep(200);
   await settle();
   assert.equal(h.el("open-progress-text").textContent, "Editando: 200 de 318");
   assert.equal(h.el("open-progress-eta").textContent, "Falta cerca de 45 segundos");
+  /* A slow answer: nothing else is asked until it arrives. */
+  let slow = 0;
+  h.extra(async (path) => {
+    if (!/^\/api\/open-jobs\/[^/]+$/.test(path) || /atual$/.test(path)) return undefined;
+    slow += 1;
+    return new Promise(() => {});
+  });
+  await sleep(900);
+  assert.equal(slow, 1);
 });
 
 test("TELA-RAPIDA: when the opening ends the session is loaded and the panel goes away", async () => {

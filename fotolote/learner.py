@@ -16,7 +16,7 @@ import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from . import alerts, applog, learning, learnstore, opening, session, tone
+from . import alerts, applog, learning, learnstore, opening, session, tone, vez
 
 SHUTDOWN_SECONDS = 0.2
 POLL_SECONDS = 0.05
@@ -195,12 +195,13 @@ class Learner:
         self._mark_trained(number)
 
     def _between_photos(self, engine):
-        """Training asked for comes first; then wait while a folder is being opened."""
+        """Training asked for comes first; then wait while a folder is being opened or the
+        screen is asking for something (F84)."""
         while True:
             self._check()
             if self._asked > self._trained:
                 self._train(engine)
-            if not self._held:
+            if not self._held and not vez.ativa():
                 break
             self._stop.wait(POLL_SECONDS)
         self._stop.wait(YIELD_SECONDS)
