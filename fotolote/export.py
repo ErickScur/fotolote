@@ -24,17 +24,18 @@ import sys
 import threading
 import time
 import unicodedata
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
+import cv2
 import numpy as np
 import rawpy
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from photoqa.core import guarded_warnings
 
-from . import color, develop, geometry, tone
+from . import color, detail, develop, features, geometry, tone, vez
 from .inventory import digest
 from .preview import _deepest_existing, validate_outside_source
 from .session import load_session
@@ -531,6 +532,73 @@ def _estimate_for(rev, plan, source_dir, target, params, disk_usage):
 # ------------------------------------------------------------------------------- rendering
 
 
+# F86-BEGIN a tela tem a vez (C8)
+SCREEN_WAIT_SECONDS = 2.0  # the most one photo waits for the screen to be quiet
+SCREEN_STRIPS = 2  # past that, strips side by side while the screen is still in use
+_LOCAL = threading.local()  # the photo being written on this thread
+
+
+class _Photo:
+    """One photo of a writing run: its waiting budget and the 8 bits its destinations share."""
+
+    def __init__(self, control, share):
+        self.control, self.share = control, share
+        self.left = SCREEN_WAIT_SECONDS
+        self.made = {}  # colour space -> (linear, picture, profile)
+
+    def stopping(self):
+        control = self.control
+        return control is not None and (control.pause_requested or control.cancel_requested)
+
+    def wait(self):
+        """Let the screen go first; no lock is held, and a request to stop ends the wait."""
+        if self.left > 0 and vez.ativa() and not self.stopping():
+            began = time.monotonic()
+            vez.esperar(self.stopping, teto=self.left)
+            self.left -= time.monotonic() - began
+
+
+@contextmanager
+def _photo_turn(control, share=False):
+    previous = getattr(_LOCAL, "photo", None)
+    _LOCAL.photo = _Photo(control, share)
+    try:
+        yield
+    finally:
+        _LOCAL.photo = previous
+
+
+def _wait_turn():
+    photo = getattr(_LOCAL, "photo", None)
+    if photo is not None:
+        photo.wait()
+
+
+class _Queue:
+    """The strips of one step on the writing's threads: all of them, or two while she works."""
+
+    def __init__(self, most=None):
+        self.most = most or STRIPS  # side by side while the screen is quiet
+        self.photo = getattr(_LOCAL, "photo", None)
+        self.running = set()
+
+    def submit(self, work, *args):
+        photo = self.photo
+        if photo is not None:
+            photo.wait()
+        while True:
+            crowded = photo is not None and not photo.stopping() and vez.ativa()
+            if len(self.running) < (min(SCREEN_STRIPS, self.most) if crowded else self.most):
+                break
+            _done, self.running = wait(self.running, return_when=FIRST_COMPLETED)
+        future = _STRIPS.submit(work, *args)
+        self.running.add(future)
+        return future
+
+
+# F86-END a tela tem a vez (C8)
+
+
 def load_full_linear(path, kind):
     """The whole photo at native size as linear sRGB (float32, upright), before any change."""
     if kind == "nef":
@@ -541,14 +609,28 @@ def load_full_linear(path, kind):
         linear = np.clip(rgb.astype(np.float32) / 65535, 0.0, 1.0)
         del rgb
     else:
-        with Image.open(path) as original:
-            size = max(original.size)
-        linear = develop.load_linear(path, "jpeg", size)
+        linear = _jpeg_linear(path)
     return linear
+
+
+def _jpeg_linear(path):
+    """`develop.load_linear` at native size, linearised by one table call on three channels."""
+    with Image.open(path) as original:
+        if original.format not in {"JPEG", "MPO"}:
+            raise ValueError("Formato inesperado")
+        if original.width * original.height > develop.MAX_PIXELS:
+            raise ValueError("Dimensões fora do limite")
+        original.seek(0)
+        original.draft("RGB", features.draft_box(original.size, max(original.size) * 2))
+        pixels, _ = color.convert(original, True)
+        pixels.info["exif"] = original.getexif().tobytes()
+        pixels = ImageOps.exif_transpose(pixels)
+    return cv2.LUT(np.asarray(pixels), features.LINEAR_8BIT.reshape(1, 256))
 
 
 def render_linear(path, kind, controls):
     """Full-resolution linear sRGB (float32, upright) with the recipe applied."""
+    _wait_turn()
     linear = load_full_linear(path, kind)
     linear = geometry.apply(linear, controls.get("geometry"))  # turn and crop before tone
     return _apply_strips(linear, controls)
@@ -556,17 +638,37 @@ def render_linear(path, kind, controls):
 
 # F44-BEGIN filtros em faixas
 STRIP_ROWS = 160  # at 256 and 192 the 24 MP rehearsal did not clearly reach 30% less peak memory
-_STRIPS = ThreadPoolExecutor(max_workers=max(1, min(4, os.cpu_count() or 1)))
+STRIP_MIN_PIXELS = 1_000_000  # manual detail is only toned in strips on a big picture
+STRIPS = max(1, min(6, os.cpu_count() or 1))
+_STRIPS = ThreadPoolExecutor(max_workers=STRIPS)  # of the writing only, never of the screen
+
+
+def _in_strips(work, rows):
+    """`work(top)` for every strip, side by side, giving the screen its turn in between."""
+    queue = _Queue()
+    for done in [queue.submit(work, top) for top in range(0, rows, STRIP_ROWS)]:
+        done.result()
+
+
+def _margin(controls):
+    """How far, in rows, the filters of a recipe without manual detail reach."""
+    noise = detail.AUTO_NOISE_REACH if controls["denoise"] > 0 else 0
+    return noise + (detail.AUTO_SHARPEN_REACH if controls["sharpen"] > 0 else 0)
 
 
 def _apply_strips(linear, controls):
     """`tone.apply` in overlapping horizontal strips: the same pixels, sooner and in less memory.
 
-    Manual detail already runs in tiles of its own, so it keeps the whole-picture path.
+    Manual detail already runs in tiles of its own: only what comes before and after it is cut.
     """
-    rows, margin = linear.shape[0], tone.DETAIL_MARGIN
-    if rows <= STRIP_ROWS or controls.get("detail"):
+    rows = linear.shape[0]
+    if controls.get("detail"):
+        if linear.shape[0] * linear.shape[1] < STRIP_MIN_PIXELS:
+            return tone.apply(linear, controls)
+        return _detail_strips(linear, controls)
+    if rows <= STRIP_ROWS:
         return tone.apply(linear, controls)
+    margin = _margin(controls)
     out = np.empty(linear.shape, np.float32)
 
     def one(top):
@@ -574,8 +676,36 @@ def _apply_strips(linear, controls):
         done = tone.apply(linear[up : top + STRIP_ROWS + margin], controls)
         out[top : top + STRIP_ROWS] = done[top - up : top - up + STRIP_ROWS]
 
-    for _ in _STRIPS.map(one, range(0, rows, STRIP_ROWS)):
-        pass
+    _in_strips(one, rows)
+    return out
+
+
+def _detail_strips(linear, controls):
+    """`tone.apply` with a manual `detail` block: tone and finish in strips, detail in its tiles."""
+    toned = np.empty(linear.shape, np.float32)
+
+    def tone_one(top):
+        toned[top : top + STRIP_ROWS] = tone._toned(linear[top : top + STRIP_ROWS], controls)
+
+    _in_strips(tone_one, linear.shape[0])
+    out = detail.run(toned, controls, queue=_Queue(detail.WORKERS))
+    toned = None  # its memory is free before the finish
+    vibrance = float(controls.get("vibrance", 0.0))
+    mono = controls.get("bw", False)
+
+    def finish(top):  # the end of `tone.apply`, pixel by pixel; the tests compare both
+        x = out[top : top + STRIP_ROWS]
+        if vibrance != 0.0 and not mono:
+            high, low = x.max(axis=-1), x.min(axis=-1)
+            saturation = np.clip((high - low) / np.maximum(high, 1e-6), 0, 1)
+            y = (x @ tone.LUMA)[..., None]
+            x = y + (x - y) * (1 + np.float32(vibrance) * (1 - saturation))[..., None]
+        if mono:
+            gray = x @ tone.LUMA
+            x = np.stack([gray, gray, gray], axis=-1)
+        out[top : top + STRIP_ROWS] = np.clip(x, 0, 1)
+
+    _in_strips(finish, linear.shape[0])
     return out
 
 
@@ -669,13 +799,60 @@ def srgb_profile():
     )
 
 
+def _adobe8(x):
+    """The Adobe RGB curve in 8 bits, for x in 0..1: what the table repeats bit by bit."""
+    return np.rint(x ** (1 / _ADOBE_GAMMA) * 255).astype(np.uint8)
+
+
+@functools.cache
+def _adobe_table():
+    """As the sRGB table of `develop`: `(entry + low 16 bits) >> 16` is the level."""
+    one = int(np.float32(1).view(np.int32))
+    levels = np.arange(1, 256)
+    first, high = np.zeros(255, np.int64), np.full(255, one, np.int64)
+    while (first < high).any():
+        middle = (first + high) // 2
+        reached = _adobe8(middle.astype(np.int32).view(np.float32)) >= levels
+        high = np.where(reached, middle, high)
+        first = np.where(reached, first, middle + 1)
+    starts = np.arange((one >> 16) + 1) << 16
+    table = (np.searchsorted(first, starts, "left") << 16).astype(np.int32)
+    table[first >> 16] += (0x10000 - (first & 0xFFFF)).astype(np.int32)
+    return table
+
+
+def _adobe_encode(linear):
+    linear = np.asarray(linear, dtype=np.float32)
+    out = np.empty(linear.shape, np.uint8)
+    table = _adobe_table()
+
+    def one(top):
+        x = np.clip(linear[top : top + STRIP_ROWS], 0.0, 1.0) @ _SRGB_TO_ADOBE.T
+        x = np.fmin(np.fmax(x, 0, out=x), 1, out=x)  # not a number is black
+        x += np.float32(0)  # no negative zero: its bits are not an index
+        bits = x.view(np.int32)
+        value = table.take(bits >> 16)
+        bits &= 0xFFFF
+        value += bits
+        value >>= 16
+        out[top : top + STRIP_ROWS] = value
+
+    _in_strips(one, linear.shape[0])
+    return Image.fromarray(out, "RGB")
+
+
 def _to_image(linear, color_space):
+    photo = getattr(_LOCAL, "photo", None)
+    made = photo.made.get(color_space) if photo is not None else None
+    if made is not None and made[0] is linear:
+        return made[1], made[2]
     if color_space == "srgb":
-        return develop.encode(linear), srgb_profile()
-    x = np.clip(np.asarray(linear, dtype=np.float32), 0.0, 1.0)
-    x = np.clip(x @ _SRGB_TO_ADOBE.T, 0.0, 1.0)
-    encoded = np.rint(x ** (1 / _ADOBE_GAMMA) * 255).astype(np.uint8)
-    return Image.fromarray(encoded, "RGB"), adobe_rgb_profile()
+        image, icc = develop.encode(linear, pool=_Queue()), srgb_profile()
+    else:
+        image, icc = _adobe_encode(linear), adobe_rgb_profile()
+    if photo is not None and photo.share:  # another destination takes the very same picture
+        photo.made[color_space] = (linear, image, icc)
+    return image, icc
 
 
 # ---------------------------------------------------------------------------- metadata/JPEG
@@ -1261,7 +1438,8 @@ def _loop(ctx, plan, rows):
             return "pausada", PAUSE_USER
         if ctx["heartbeat"].lost or not rev.export_renew_lease(ctx["owner"]):
             return "pausada", PAUSE_LEASE
-        pause = _process_photo(ctx, plan_item, rows[plan_item["source_id"]])
+        with _photo_turn(control):
+            pause = _process_photo(ctx, plan_item, rows[plan_item["source_id"]])
         if pause is not None:
             return "pausada", pause
     return "concluida", None
@@ -1560,12 +1738,13 @@ def _run_lines(rev, runs, plan, control, owner, heartbeat, memos):
             return
         for memo in memos:
             memo.clear()
-        for run in list(active):
-            pause = _process_photo(run["ctx"], plan_item, run["rows"][plan_item["source_id"]])
-            if pause is not None:  # this destination stops now; the others go on
-                run["state"], run["reason"] = "pausada", pause
-                rev.export_set_job_state(run["line"]["job"]["id"], "pausada", pause)
-                active.remove(run)
+        with _photo_turn(control, share=len(active) > 1):
+            for run in list(active):
+                pause = _process_photo(run["ctx"], plan_item, run["rows"][plan_item["source_id"]])
+                if pause is not None:  # this destination stops now; the others go on
+                    run["state"], run["reason"] = "pausada", pause
+                    rev.export_set_job_state(run["line"]["job"]["id"], "pausada", pause)
+                    active.remove(run)
     for run in active:
         run["state"] = "concluida"
 

@@ -210,7 +210,7 @@ def _sharpen(x, legacy, block, filters=EXACT):
     return tone.scale(x, np.where(delta == 0, 1.0, ratio).astype(np.float32))
 
 
-def _tiles(x, work, out):
+def _tiles(x, work, out, queue=None):
     """Run `work` on overlapping tiles of `x` and keep the middle of each one in `out`."""
     margin = reach()
     height, width = x.shape[:2]
@@ -229,13 +229,16 @@ def _tiles(x, work, out):
     corners = [(t, left) for t in range(0, height, TILE) for left in range(0, width, across)]
     if len(corners) == 1:
         one(corners[0])
-    else:
+    elif queue is None:
         for _ in _POOL.map(one, corners):
             pass
+    else:  # F86: the caller's own queue, anything with `submit`
+        for done in [queue.submit(one, corner) for corner in corners]:
+            done.result()
     return out
 
 
-def run(x, controls):
+def run(x, controls, queue=None):
     """Noise and sharpening of a recipe with a `detail` block, on linear RGB after the curve."""
     block, denoise, legacy = controls["detail"], controls["denoise"], controls["sharpen"]
     if x.ndim != 3:
@@ -244,7 +247,7 @@ def run(x, controls):
     def work(piece):
         return _sharpen(_noise(piece, denoise, block), legacy, block)
 
-    return _tiles(x, work, np.empty_like(x))
+    return _tiles(x, work, np.empty_like(x), queue)
 
 
 def mask(x, controls):
