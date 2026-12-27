@@ -4,11 +4,12 @@
 
   /* REPARO-RASCUNHO: only a slider draft (`lastCounts`) may be dropped for a newer one; the
      crop picture and the preview of an alert fix are always drawn. */
-  async function requestDraftBlob(sourceId, draftControls, signal, lastCounts) {
+  async function requestDraftBlob(sourceId, draftControls, signal, lastCounts, sharp) {
     const path = "/api/sessions/" + encodeURIComponent(state.sessionId)
       + "/preview/" + encodeURIComponent(sourceId);
     const body = { controls: draftControls };
     if (lastCounts) body.ultimo_vale = true;
+    if (sharp) body.tamanho = "detalhe";  /* MOTOR-LIGADO: the size of the zoom */
     const opts = {
       method: "POST",
       headers: {
@@ -290,8 +291,20 @@
     draftRun.want = { photo: photo, controls: draftControls(), reqSeq: reqSeq };
     draftRun.owed = photo ? photo.id : null;
     loupeSync();  /* DETALHE */
-    /* A steady pace: moving again never puts the next draft off, it only changes what it asks. */
-    if (!draftDebounceTimer) draftDebounceTimer = setTimeout(draftSend, DRAFT_PACE_MS);
+    if (motorMove()) { draftDrop(); return; }  /* MOTOR-LIGADO: the card draws it */
+    /* A steady pace: moving again never puts the next draft off, it only changes what it asks.
+       With nothing on its way there is no pace to keep. */
+    if (!draftDebounceTimer) {
+      draftDebounceTimer = setTimeout(draftSend, draftRun.busy ? DRAFT_PACE_MS : 0);
+    }
+  }
+
+  /* What waited for its turn to go to the server no longer has to. */
+  function draftDrop() {
+    if (draftDebounceTimer) clearTimeout(draftDebounceTimer);
+    draftDebounceTimer = null;
+    draftRun.next = null;
+    draftSettled();
   }
 
   /* Asks for the last position wanted: light while she drags, `full` once she lets go. */
@@ -300,6 +313,11 @@
     const want = draftRun.want;
     if (!want || !want.photo || !want.photo.readable || !state.sessionId
         || state.currentStep !== 2 || want.reqSeq !== viewerRequestSeq) {
+      draftSettled();
+      return;
+    }
+    /* DETALHE: at 100% the screen picture is out of sight; only the complete one is made. */
+    if (loupe.open && full !== true) {
       draftSettled();
       return;
     }
@@ -332,6 +350,7 @@
     draftRun.next = null;
     if (draftRun.ctrl) draftRun.ctrl.abort();
     draftRun.ctrl = null;
+    motor.pending = false;  /* MOTOR-LIGADO: what comes next takes the place of the canvas */
   }
 
   async function draftPump() {
@@ -355,19 +374,32 @@
     const photo = job.photo;
     const ctrl = typeof AbortController === "function" ? new AbortController() : null;
     draftRun.ctrl = ctrl;
+    const sharp = motorDetail();  /* MOTOR-LIGADO */
     try {
       const blob = await requestDraftBlob(
-        photo.id, job.controls, ctrl ? ctrl.signal : undefined, !job.full
+        photo.id, job.controls, ctrl ? ctrl.signal : undefined, !job.full, sharp
       );
       if (blob === DRAFT_REPLACED || job.nav !== draftRun.nav) return;
       if (!blob && job.reqSeq !== viewerRequestSeq) return;
       /* A position she already passed still shows while the next one is on its way: only her
          moves may have happened since. Drafts go one by one, so none covers a newer one. */
       const wanted = function () {
+        /* MOTOR-LIGADO: over the canvas only the complete picture of where the controls are */
+        if (motor.pending && !(job.full && job.reqSeq === viewerRequestSeq)) return false;
+        if (!sharp && motorDetail()) return false;  /* she zoomed: too small for the screen */
         return job.nav === draftRun.nav && state.selectedPhotoId === photo.id
           && (job.reqSeq === viewerRequestSeq || viewerRequestSeq === draftRun.lastSeq);
       };
       if (await decodeImage("after", "img-after", blob, job.reqSeq, photo.id, wanted)) {
+        /* MOTOR-LIGADO-BEGIN */
+        if (sharp && typeof viewerDetailArrived === "function") {
+          viewerDetailArrived("after", "after");
+        }
+        if (job.full && job.reqSeq === viewerRequestSeq) {
+          motor.pending = false;
+          motorYield("after", byId("img-after"));
+        }
+        /* MOTOR-LIGADO-END */
         applyTransformToImages();
         if (job.reqSeq !== viewerRequestSeq) return;
         viewerBusy(false);
@@ -386,6 +418,10 @@
           }
         }
       }
+      /* MOTOR-LIGADO: a complete picture left out for being small is asked in the size of the
+         zoom. */
+      if (job.full && !sharp && motorDetail() && job.reqSeq === viewerRequestSeq
+          && job.nav === draftRun.nav && !draftRun.next) draftRun.next = job;
     } catch (_err) {
       if (job.reqSeq === viewerRequestSeq && job.nav === draftRun.nav) {
         viewerBusy(false);
@@ -402,6 +438,191 @@
     }
   }
   /* TELA-RAPIDA-END */
+
+  /* MOTOR-LIGADO-BEGIN: light and colour drawn on the canvas over the adjusted photo while she
+     moves a control; the picture of the server takes its place when she lets go. Without the
+     card, or when it fails, everything goes by the drafts of the server. */
+  const MOTOR_QUIET_MS = 150;
+  /* `loaded` and `asked` name the base on the card and the one on its way; `shown`: the canvas is
+     on show; `pending`: it is ahead of the picture under it; `turn` counts its drawings.
+     `failed`: the base of the open photo that did not come; `refusals`: times in a row the card
+     did not take one (at two it is left alone until the page is loaded again). */
+  const motor = {
+    loaded: null, asked: null, ctrl: null, timer: null, frame: 0, shown: false, pending: false,
+    turn: 0, failed: null, refusals: 0,
+  };
+
+  function motorAtivo() {
+    return motor.shown;
+  }
+
+  function motorDetail() {
+    return typeof viewerWantsDetail === "function" && Boolean(viewerWantsDetail());
+  }
+
+  /* What a base is good for: another photo, crop, turn, white balance or size asks another. */
+  function motorKey(photo, detail) {
+    return JSON.stringify([state.sessionId, photo.id, photo.geometria || null,
+      (photo.controls || {}).wb || null, detail]);
+  }
+
+  function motorShow(on) {
+    if (motor.shown === on) return;
+    motor.shown = on;
+    byId("canvas-after").classList.toggle("hidden", !on);
+    if (on) viewerLayout();
+  }
+
+  function motorUsable() {
+    return motor.refusals < 2 && motorGrafico.disponivel();
+  }
+
+  /* The base is asked as soon as a photo opens, without waiting for its pictures. */
+  function motorSchedule() {
+    if (!motorUsable()) return;
+    if (motor.timer) clearTimeout(motor.timer);
+    motor.timer = setTimeout(motorPrepare, MOTOR_QUIET_MS);
+  }
+
+  async function motorPrepare() {
+    motor.timer = null;
+    const photo = currentPhoto();
+    if (state.currentStep !== 2 || stacksMode() || !photo || !photo.readable || !state.sessionId
+        || motor.shown || !motorUsable()) return;
+    const detail = motorDetail();
+    const key = motorKey(photo, detail);
+    if (motor.loaded === key || motor.asked === key || motor.failed === key) return;
+    if (motor.ctrl) motor.ctrl.abort();
+    motor.ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    motor.asked = key;
+    motor.loaded = null;
+    motorGrafico.soltar();  /* one base only */
+    const body = { controls: draftControls() };
+    if (detail) body.tamanho = "detalhe";
+    try {
+      const resp = await fetch("/api/sessions/" + encodeURIComponent(state.sessionId)
+        + "/base/" + encodeURIComponent(photo.id), {
+        method: "POST",
+        headers: { "X-Fotolote-Token": authKey, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: motor.ctrl ? motor.ctrl.signal : undefined,
+      });
+      if (!resp.ok) {
+        motor.failed = key;
+        return;
+      }
+      const header = JSON.parse(resp.headers.get("X-Fotolote-Base"));
+      const bytes = await resp.arrayBuffer();
+      const now = currentPhoto();
+      if (motor.asked !== key || !now || motorKey(now, detail) !== key) return;  /* too late */
+      if (!motorGrafico.carregar(byId("canvas-after"), header, bytes)) {
+        motor.failed = key;
+        motor.refusals += 1;
+        return;
+      }
+      motor.refusals = 0;
+      motor.loaded = key;
+      if (draftRun.owed === now.id && motorMove()) draftDrop();  /* she is already moving */
+    } catch (_e) {
+      /* no base: the drafts of the server go on as before */
+      if (motor.asked === key) motor.failed = key;  /* not one she left behind */
+    } finally {
+      if (motor.asked === key) motor.asked = null;
+    }
+  }
+
+  /* A movement of hers. True when the card draws it on the next frame; without its base yet,
+     the base is asked at once and the server draws until it comes. */
+  function motorMove() {
+    if (motor.timer) clearTimeout(motor.timer);
+    motor.timer = null;
+    if (typeof viewerPrepareCancel === "function") viewerPrepareCancel();
+    const photo = currentPhoto();
+    /* With no picture at all on show the canvas would have no place to lie on. */
+    if (state.currentStep !== 2 || !photo || !byId("img-after").src
+        || motor.loaded !== motorKey(photo, motorDetail())) {
+      motor.pending = false;
+      motorShow(false);
+      motorPrepare();
+      return false;
+    }
+    motor.pending = true;
+    if (!motor.frame) motor.frame = requestAnimationFrame(motorFrame);
+    return true;
+  }
+
+  /* One drawing a frame, always with where the controls are now. */
+  function motorFrame() {
+    motor.frame = 0;
+    const photo = currentPhoto();
+    if (!motor.pending || state.currentStep !== 2 || !photo) return;
+    const key = motorKey(photo, motorDetail());
+    if (motor.loaded !== key) {
+      motorFail();
+      return;
+    }
+    if (!motorGrafico.desenhar(draftControls())) {
+      motor.failed = key;  /* a card that does not draw it is not given the same base again */
+      motorFail();
+      return;
+    }
+    motor.turn += 1;
+    motorShow(true);
+    viewerBusy(false);
+    viewerMissing("");
+    proposalReady = true;
+    updateDecisionButtons();
+  }
+
+  /* The card gave up: the same position goes to the server. Once she let go, the complete
+     picture is already asked. */
+  function motorFail() {
+    motor.loaded = null;
+    motor.pending = false;
+    motorShow(false);
+    const photo = currentPhoto();
+    if (!photo || !(draftRun.owed === photo.id || sumShows(photo))) return;
+    draftRun.lastSeq = viewerRequestSeq;
+    draftRun.want = { photo: photo, controls: draftControls(), reqSeq: viewerRequestSeq };
+    draftSend();
+  }
+
+  /* A picture of the server was put under the canvas: the canvas leaves once it is painted. */
+  function motorYield(slot, imgEl) {
+    if (slot !== "after") return;
+    motorSchedule();
+    if (!motor.shown) return;
+    const turn = motor.turn;
+    const leave = function () {
+      if (turn !== motor.turn || motor.pending) return;
+      motorShow(false);
+      viewerLayout();  /* the zoom looks again at what is now on show */
+      motorSchedule();
+    };
+    const painted = typeof imgEl.decode === "function" ? imgEl.decode() : Promise.resolve();
+    painted.then(leave, leave);
+  }
+
+  /* Another photo, or none: the base goes and the card gives the memory back. */
+  function motorDrop() {
+    if (motor.ctrl) motor.ctrl.abort();
+    if (motor.timer) clearTimeout(motor.timer);
+    motor.ctrl = motor.timer = motor.loaded = motor.asked = motor.failed = null;
+    motor.pending = false;
+    motorShow(false);
+    motorGrafico.soltar();
+  }
+
+  byId("canvas-after").addEventListener("webglcontextlost", function () {
+    if (motor.pending || motor.shown) motorFail();
+    motor.loaded = null;
+  });
+  /* The zoom changes the size of the base: looked at again once she is done with it. */
+  [["pane-after", "pointerup"], ["pane-after", "wheel"], ["zoom-range", "change"],
+    ["btn-zoom-reset", "click"], ["btn-zoom-actual", "click"]].forEach(function (pair) {
+    byId(pair[0]).addEventListener(pair[1], motorSchedule);
+  });
+  /* MOTOR-LIGADO-END */
 
   /* The viewer places every photo itself (see VIEWER-ZOOM): kept as the one name callers use. */
   function applyTransformToImages() {
@@ -437,6 +658,7 @@
     whiteCancel();  /* CONTA-GOTAS */
     cropClose(false);
     loupeClose(false);  /* DETALHE */
+    motorDrop();  /* MOTOR-LIGADO */
     if (draftDebounceTimer) clearTimeout(draftDebounceTimer);
     draftDebounceTimer = null;
     draftCallOff();  /* TELA-RAPIDA */

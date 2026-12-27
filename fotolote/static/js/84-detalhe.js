@@ -269,15 +269,17 @@
   const loupe = {
     open: false, photoId: null, x: 0.5, y: 0.5, mode: "com", box: null, url: null,
     sig: "", turn: 0, busy: false, dirty: false, ctrl: null, drag: null, opener: null, size: "",
-    slow: null,
+    /* `turn` counts every change; `era` only those that void what is on its way. */
+    slow: null, era: 0, place: "",
   };
   const LOUPE_SLOW_MS = 400;
+  const LOUPE_LOADING = "Carregando a foto em tamanho real…";
 
   /* "Carregando" is said only when the wait is long, and once per wait. */
   function loupeWaiting() {
     if (loupe.slow) return;
     loupe.slow = setTimeout(function () {
-      if (loupe.open) byId("loupe-status").textContent = "Carregando a foto em tamanho real…";
+      if (loupe.open) byId("loupe-status").textContent = LOUPE_LOADING;
     }, LOUPE_SLOW_MS);
   }
 
@@ -330,6 +332,35 @@
     loupe.url = null;
     loupe.box = null;
     byId("loupe-img").removeAttribute("src");
+    byId("loupe-img").classList.remove("provisional");
+  }
+
+  /* Until the first piece comes, the picture already on screen stands in for it, stretched to
+     the real size at the same place. It is marked and "Carregando" is said: never taken for
+     the real one. */
+  function loupeProvisional() {
+    if (!loupe.open || loupe.box || loupe.mode !== "com" || byId("loupe-error").textContent) {
+      return;
+    }
+    const photo = currentPhoto();
+    if (!photo || photo.id !== loupe.photoId) return;
+    const size = viewerPhotoSize(photo);
+    if (!size) {
+      viewerAskSize(photo);  /* calls back here when it comes */
+      return;
+    }
+    const screen = byId("img-after");
+    if (!screen.src) return;
+    if (slotPhoto.after !== photo.id && !screen.classList.contains("provisional")) return;
+    const img = byId("loupe-img");
+    img.src = screen.src;
+    img.classList.add("provisional");
+    loupe.box = {
+      x0: 0, y0: 0, largura: size.largura, altura: size.altura,
+      foto_largura: size.largura, foto_altura: size.altura, vista: loupeAskedSize(),
+    };
+    byId("loupe-status").textContent = LOUPE_LOADING;
+    loupeMoveTo(loupe.x * size.largura, loupe.y * size.altura);
   }
 
   function loupeWords() {
@@ -380,11 +411,14 @@
     loupe.y = Math.min(1, Math.max(0, at.y));
     loupe.mode = "com";
     loupe.sig = "";
+    loupe.era += 1;
+    viewerPrepareCancel();  /* what she asked for comes first */
     loupe.opener = loupeOpener();
     byId("loupe-error").textContent = "";
     byId("loupe-stage").classList.remove("hidden");
     if (byButton) byId("loupe-view").focus();
     loupeSync();
+    loupeProvisional();
   }
 
   const LOUPE_PARTS = ["loupe-view", "btn-loupe-compare", "btn-loupe-mask", "btn-loupe-close"];
@@ -395,6 +429,7 @@
     const inside = LOUPE_PARTS.some(function (id) { return byId(id) === held; });
     loupe.open = false;
     loupe.turn += 1;
+    loupe.era += 1;
     loupe.dirty = false;
     loupe.drag = null;
     if (loupe.ctrl) loupe.ctrl.abort();
@@ -423,6 +458,11 @@
     if (sig === loupe.sig) return;
     loupe.sig = sig;
     loupe.turn += 1;  /* an answer on its way is now of an older picture */
+    const place = JSON.stringify(photo.geometria || null);
+    if (place !== loupe.place) {
+      loupe.place = place;
+      loupe.era += 1;  /* and after a new crop or turn it is of another frame: not shown */
+    }
     loupeWords();
     loupeAsk();
   }
@@ -440,6 +480,7 @@
     while (loupe.open && loupe.dirty) {
       loupe.dirty = false;
       const turn = loupe.turn;
+      const era = loupe.era;
       const photo = currentPhoto();
       if (!photo || photo.id !== loupe.photoId) break;
       const ctrl = typeof AbortController === "function" ? new AbortController() : null;
@@ -462,8 +503,9 @@
             signal: ctrl ? ctrl.signal : undefined,
           }
         );
-        if (turn !== loupe.turn) continue;
-        if (resp.status === 409) {  /* asked once more; the second time it is said */
+        if (resp.status === 409) {
+          if (turn !== loupe.turn) continue;  /* a newer one is asked next */
+          /* asked once more; the second time it is said */
           if (conflict) loupeFailed(LOUPE_FAIL);
           else loupe.dirty = true;
           conflict = !conflict;
@@ -471,6 +513,7 @@
         }
         conflict = false;
         if (!resp.ok) {
+          if (turn !== loupe.turn) continue;
           let words = LOUPE_FAIL;
           try { words = (await resp.json()).erro || words; } catch (_e) { /* the usual words */ }
           if (turn === loupe.turn) loupeFailed(words);
@@ -478,8 +521,9 @@
         }
         const box = JSON.parse(resp.headers.get("X-Fotolote-Recorte"));
         const blob = await resp.blob();
-        if (turn !== loupe.turn) continue;
-        loupeShow(blob, box);
+        /* One request at a time: a position she already passed is never put over a newer one,
+           so it is shown while she is still moving. */
+        await loupeShow(blob, box, era);
       } catch (_err) {
         if (turn === loupe.turn) loupeFailed(LOUPE_FAIL);
       }
@@ -493,12 +537,23 @@
     byId("loupe-error").textContent = words;
   }
 
-  function loupeShow(blob, box) {
+  async function loupeShow(blob, box, era) {
+    const url = URL.createObjectURL(blob);
+    /* Decoded aside first: the picture and its new place change in the same frame. */
+    const probe = document.createElement("img");
+    probe.src = url;
+    if (typeof probe.decode === "function") await probe.decode();
+    if (era !== loupe.era) {
+      URL.revokeObjectURL(url);
+      return;
+    }
     const img = byId("loupe-img");
     const previous = loupe.url;
-    loupe.url = URL.createObjectURL(blob);
+    if (loupe.box && loupe.box.vista) byId("loupe-status").textContent = "";  /* provisional out */
+    loupe.url = url;
     loupe.box = box;
-    img.src = loupe.url;
+    img.src = url;
+    img.classList.remove("provisional");
     if (previous) URL.revokeObjectURL(previous);
     byId("loupe-error").textContent = "";
     /* The centre she can reach with this size of piece: no dead travel at the borders. */
@@ -508,11 +563,13 @@
   /* The centre, in points of the photo, kept where the piece stays inside the photo. */
   function loupeMoveTo(px, py) {
     const box = loupe.box;
+    const piece = box.vista || box;  /* the provisional picture is the whole photo */
     const inside = function (at, size, whole) {
+      size = Math.min(size, whole);
       return Math.min(whole - size / 2, Math.max(size / 2, at)) / whole;
     };
-    loupe.x = inside(px, box.largura, box.foto_largura);
-    loupe.y = inside(py, box.altura, box.foto_altura);
+    loupe.x = inside(px, piece.largura, box.foto_largura);
+    loupe.y = inside(py, piece.altura, box.foto_altura);
     loupePlace();
   }
 
@@ -559,9 +616,10 @@
     if (!loupe.box) loupeRetry();
     else {
       const share = ev.shiftKey ? 0.5 : 0.15;
+      const piece = loupe.box.vista || loupe.box;
       loupeMove(
-        loupe.x * loupe.box.foto_largura + way[0] * loupe.box.largura * share,
-        loupe.y * loupe.box.foto_altura + way[1] * loupe.box.altura * share
+        loupe.x * loupe.box.foto_largura + way[0] * piece.largura * share,
+        loupe.y * loupe.box.foto_altura + way[1] * piece.altura * share
       );
     }
     return true;
@@ -569,6 +627,7 @@
 
   function loupeMode(mode) {
     loupe.mode = loupe.mode === mode ? "com" : mode;
+    loupe.era += 1;
     loupeFree();  /* never a picture under the words of another */
     loupeSync();
   }

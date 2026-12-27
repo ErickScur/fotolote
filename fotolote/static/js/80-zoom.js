@@ -19,13 +19,57 @@
   };
   const viewer = {
     cx: 0.5, cy: 0.5, photoId: null, rects: {}, drag: null, actualPending: false,
-    detail: { epoch: 0, ctrl: null, have: {}, failed: {}, loading: {}, slot: {} },
+    detail: { epoch: 0, ctrl: null, have: {}, failed: {}, loading: {}, slot: {}, drafted: "" },
+    prepare: { timer: null, ctrl: null, key: "", waited: 0, ready: new Map() },
   };
   const viewerPorts = Array.prototype.slice.call(document.querySelectorAll(".pan-viewport"));
 
   function viewerPort(pane) {
     return viewerPorts.find(function (vp) { return vp.getAttribute("data-pane") === pane; }) || null;
   }
+
+  /* TAMANHO-BEGIN: the size the photo will be recorded with (turn and crop included), read from
+     its header: the real size of a small photo and of the view at 100%. */
+  const viewerSizes = new Map();
+
+  function viewerSizeKey(photo) {
+    return state.sessionId + "|" + photo.id + "|" + JSON.stringify(photo.geometria || null);
+  }
+
+  function viewerPhotoSize(photo) {
+    const entry = photo ? viewerSizes.get(viewerSizeKey(photo)) : null;
+    return entry ? entry.value : null;
+  }
+
+  function viewerAskSize(photo) {
+    if (!photo || !photo.readable || !state.sessionId) return;
+    const key = viewerSizeKey(photo);
+    if (viewerSizes.has(key)) return;
+    const entry = { value: null };
+    viewerSizes.set(key, entry);
+    fetch(
+      "/api/sessions/" + encodeURIComponent(state.sessionId)
+      + "/photos/" + encodeURIComponent(photo.id) + "/tamanho",
+      { headers: { "X-Fotolote-Token": authKey } },
+    ).then(function (resp) {
+      return resp.ok ? resp.json() : null;
+    }).then(function (size) {
+      if (!size || !(size.largura > 0 && size.altura > 0)) {
+        viewerSizes.delete(key);  /* asked again the next time it is needed */
+        return;
+      }
+      entry.value = size;
+      const open = currentPhoto();
+      if (!open || viewerSizeKey(open) !== key) return;
+      if (viewer.actualPending && state.zoom > VIEWER_MIN) {
+        state.zoom = viewerClampZoom(viewerActualZoom());
+        viewerClampPrimary();
+        viewerLayout();
+      }
+      loupeProvisional();
+    }).catch(function () { viewerSizes.delete(key); });
+  }
+  /* TAMANHO-END */
 
   /* Pane size and the size the photo has when it fits it; null while the pane is not shown. */
   function viewerGeometry(pane) {
@@ -155,6 +199,7 @@
       box.style.height = r.h.toFixed(2) + "px";
       box.style.left = r.left.toFixed(2) + "px";
       box.style.top = r.top.toFixed(2) + "px";
+      if (pane === "after") viewerLayoutCanvas(box);
       g.port.classList.toggle("zoomed", state.zoom > VIEWER_MIN);
     });
     /* Relative to the whole photo (the "100%" button is the real size: another thing). */
@@ -162,6 +207,16 @@
       ? "Inteira" : "×" + (state.zoom / 100).toFixed(1).replace(".", ",");
     byId("zoom-range").value = String(Math.round(state.zoom));
     viewerDetailCheck();
+  }
+
+  /* The canvas of the drawing engine lies exactly over the adjusted photo. */
+  function viewerLayoutCanvas(img) {
+    const canvas = byId("canvas-after");
+    if (!canvas) return;
+    canvas.classList.add("viewer-box");
+    ["width", "height", "left", "top"].forEach(function (name) {
+      canvas.style[name] = img.style[name];
+    });
   }
 
   /* The rectangle a photo is drawn in, inside its viewport: for the tools laid over it. */
@@ -182,6 +237,7 @@
   function viewerPhotoChanged(photoId) {
     if (photoId === viewer.photoId) return;
     viewer.photoId = photoId;
+    viewer.prepare.ready.clear();  /* PREPARO: only the open photo is kept */
     state.zoom = VIEWER_MIN;
     viewer.actualPending = false;
     viewer.cx = 0.5;
@@ -200,16 +256,23 @@
     const pane = viewerFirstPane();
     const g = pane ? viewerGeometry(pane) : null;
     if (!g) return VIEWER_MIN_ACTUAL;
+    const photo = currentPhoto();
+    viewerAskSize(photo);
+    /* The detail is never bigger than the photo: a small one is not made bigger. */
+    const size = viewerPhotoSize(photo);
     const dpr = Number(window.devicePixelRatio) || 1;
     const have = Boolean(viewer.detail.have[pane]);
     const sc = viewerScene();
     let zoom;
     if (!sc) {
-      const nw = have ? g.nw : g.nw * VIEWER_DETAIL_PX / Math.max(g.nw, g.nh);
+      const long = size
+        ? Math.min(VIEWER_DETAIL_PX, Math.max(size.largura, size.altura)) : VIEWER_DETAIL_PX;
+      const nw = have ? g.nw : g.nw * long / Math.max(g.nw, g.nh);
       zoom = (nw / dpr / g.fw) * 100;
     } else {
       const unitsWide = viewerAdjusted(pane) ? sc.wU : sc.A;
-      const perUnit = have ? g.nw / unitsWide : VIEWER_DETAIL_PX / Math.max(sc.A, 1);
+      let perUnit = have ? g.nw / unitsWide : VIEWER_DETAIL_PX / Math.max(sc.A, 1);
+      if (!have && size) perUnit = Math.min(perUnit, size.largura / sc.wU);
       const ref = Math.min(g.vw / sc.wU, g.vh / sc.hU);
       zoom = (perUnit / dpr / ref) * 100;
     }
@@ -313,11 +376,116 @@
     viewerDetailNote();
   }
 
+  /* ---- contract C10: what the controls ask of the viewer ---- */
+  function viewerWantsDetail() {
+    return state.currentStep === 2 && state.zoom > VIEWER_MIN;
+  }
+
+  /* The picture just put in this pane is already the sharp one: it is not asked for, and an
+     older one still on its way does not take its place. */
+  function viewerDetailArrived(pane, variant) {
+    const d = viewer.detail;
+    d.slot[pane] = (d.slot[pane] || 0) + 1;
+    d.have[pane] = variant || viewerDetailVariant(pane);
+    delete d.failed[pane];
+    delete d.loading[pane];
+    viewerDetailNote();
+  }
+
+  /* PREPARO-BEGIN: with the open photo still for a moment, its enlarged picture and its size are
+     asked ahead, one side at a time. A movement, another photo or step, or a zoom calls it off;
+     what has already come is used when she zooms. */
+  const VIEWER_PREPARE_MS = 500;
+  const VIEWER_PREPARE_TRIES = 6;  /* pauses in a row found busy before giving up */
+
+  const VIEWER_SHARP_KEPT = 4;  /* sharp pictures of the open photo held in the page */
+
+  function viewerReadyKey(photo, variant) {
+    return state.sessionId + "|" + previewKey(photo, variant);
+  }
+
+  function viewerKeepSharp(key, blob) {
+    const ready = viewer.prepare.ready;
+    ready.delete(key);
+    ready.set(key, blob);
+    while (ready.size > VIEWER_SHARP_KEPT) ready.delete(ready.keys().next().value);
+  }
+
+  function viewerPrepareCancel() {
+    const p = viewer.prepare;
+    clearTimeout(p.timer);
+    if (p.ctrl) p.ctrl.abort();
+    p.timer = null;
+    p.ctrl = null;
+    p.key = "";
+    p.waited = 0;
+  }
+
+  function viewerPreparePhoto() {
+    const photo = visibleStepPhoto();
+    if (!photo || !photo.readable || !state.sessionId || stacksMode()) return null;
+    if (photo.id !== viewer.photoId) return null;
+    return state.currentStep === 2 || state.currentStep === 3 ? photo : null;
+  }
+
+  function viewerPrepareArm() {
+    const photo = viewerPreparePhoto();
+    if (!photo) return;
+    const key = viewerReadyKey(photo, "after");
+    if (key === viewer.prepare.key) return;  /* waiting or done: the pause is not started over */
+    viewerPrepareCancel();
+    viewer.prepare.key = key;
+    viewer.prepare.timer = setTimeout(viewerPrepareRun, VIEWER_PREPARE_MS);
+  }
+
+  async function viewerPrepareRun() {
+    const p = viewer.prepare;
+    const photo = viewerPreparePhoto();
+    p.timer = null;
+    if (!photo) return;
+    const waited = p.waited;
+    p.waited = 0;
+    const panes = Object.keys(VIEWER_PANES).filter(function (pane) {
+      return viewerPaneShown(pane) && viewerGeometry(pane) && byId(VIEWER_PANES[pane].img).src
+        && slotPhoto[pane] === photo.id;
+    }).sort(function (a) { return a === "before" ? 1 : -1; });  /* the adjusted one first */
+    /* Her requests come first: not while a picture, a save or the view at 100% is busy. */
+    const busy = draftDebounceTimer || draftLoading > 0 || auto.pending;
+    if (busy && waited < VIEWER_PREPARE_TRIES) {
+      p.waited = waited + 1;
+      p.timer = setTimeout(viewerPrepareRun, VIEWER_PREPARE_MS);
+      return;
+    }
+    if (busy || !panes.length || loupe.open) {
+      p.key = "";  /* the next look at the screen starts the pause again */
+      return;
+    }
+    viewerAskSize(photo);
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    p.ctrl = ctrl;
+    for (const pane of panes) {
+      const variant = viewerDetailVariant(pane);
+      const key = viewerReadyKey(photo, variant);
+      if (p.ready.has(key) || viewer.detail.have[pane] === variant) continue;
+      if (pane === "after" && viewerUnsaved(photo)) continue;  /* the saved one is not shown */
+      const blob = await fetchImageBlob(
+        photo.id, variant, photo.recipe_revision_id, ctrl ? ctrl.signal : undefined, "detalhe",
+        true,
+      ).catch(function () { return null; });
+      if (p.ctrl !== ctrl) return;  /* called off */
+      if (blob) viewerKeepSharp(key, blob);
+    }
+    p.ctrl = null;
+  }
+  /* PREPARO-END */
+
   /* A new set of pictures is on show: whatever was known about the detail is void. */
   function viewerDetailReset() {
     viewerDetailCancel();
+    viewerPrepareCancel();
     viewer.detail.have = {};
     viewer.detail.failed = {};
+    viewer.detail.drafted = "";
     viewer.actualPending = false;
   }
 
@@ -327,6 +495,41 @@
     delete d.have[pane];
     delete d.failed[pane];
     d.slot[pane] = (d.slot[pane] || 0) + 1;
+    d.drafted = "";
+    viewerDetailRestore(pane);
+  }
+
+  /* The adjusted photo on screen is more than what is saved: a sum not applied, or controls
+     whose save has not come back. */
+  function viewerUnsaved(photo) {
+    if (state.currentStep !== 2) return false;
+    return (typeof sumShows === "function" && sumShows(photo)) || auto.pending
+      || !autosaveMatches(photo);
+  }
+
+  /* A smaller picture was just put where she is zoomed. When the sharp one of what is saved is
+     already here it goes back in the same turn, before anything is painted. */
+  function viewerDetailRestore(pane) {
+    if (state.zoom <= VIEWER_MIN || !viewerPaneShown(pane)) return;
+    const photo = visibleStepPhoto();
+    if (!photo || photo.id !== viewer.photoId) return;
+    if (pane === "after" && viewerUnsaved(photo)) return;
+    if (viewer.prepare.ready.has(viewerReadyKey(photo, viewerDetailVariant(pane)))) {
+      viewerDetailLoad(pane, photo);
+    }
+  }
+
+  /* The sharp picture of what is not saved is a draft in the size of the zoom: asked by the way
+     of the drafts, once for each picture of the screen. */
+  function viewerDetailDraft(photo) {
+    const d = viewer.detail;
+    const controls = draftControls();
+    const key = JSON.stringify([photo.id, photo.geometria || null, controls]);
+    if (key === d.drafted || draftRun.owed === photo.id) return;
+    d.drafted = key;
+    draftRun.lastSeq = viewerRequestSeq;
+    draftRun.want = { photo: photo, controls: controls, reqSeq: viewerRequestSeq };
+    draftSend(true);
   }
 
   function viewerPaneShown(pane) {
@@ -344,29 +547,44 @@
     const token = d.epoch;
     const slotToken = d.slot[pane] || 0;
     const variant = viewerDetailVariant(pane);
+    const key = viewerReadyKey(photo, variant);
     if (!d.ctrl && typeof AbortController === "function") d.ctrl = new AbortController();
-    d.loading[pane] = true;
+    const mine = {};  /* a load started after this one keeps its own mark */
+    d.loading[pane] = mine;
     viewerDetailNote();
     let arrived = false;
     try {
-      const blob = await fetchImageBlob(
-        photo.id, variant, photo.recipe_revision_id, d.ctrl ? d.ctrl.signal : undefined, "detalhe",
-      );
+      const blob = viewer.prepare.ready.get(key)
+        || await fetchImageBlob(
+          photo.id, variant, photo.recipe_revision_id, d.ctrl ? d.ctrl.signal : undefined,
+          "detalhe",
+        );
       if (!blob) throw new Error("detail unavailable");
       if (token !== d.epoch || slotToken !== (d.slot[pane] || 0)) return;
+      if (pane === "after" && viewerUnsaved(photo)) {  /* it is of the saved photo */
+        if (!draftDebounceTimer && !draftLoading) viewerDetailDraft(photo);
+        return;
+      }
       const el = byId(VIEWER_PANES[pane].img);
       setSlotImage(pane, el, blob);
       await el.decode();
       if (token !== d.epoch || slotToken !== (d.slot[pane] || 0)) return;
       d.have[pane] = variant;
+      viewerKeepSharp(key, blob);
       arrived = true;
     } catch (_e) {
-      /* the screen picture stays and is not asked for again until another photo is opened */
-      if (token === d.epoch) d.failed[pane] = true;
+      /* Only the picture still wanted can fail: one cut short by a newer picture did not.
+         Failed, the screen picture stays and is not asked for again until another photo. */
+      if (token === d.epoch && slotToken === (d.slot[pane] || 0)) {
+        d.failed[pane] = true;
+        viewer.prepare.ready.delete(key);
+      }
     } finally {
-      if (token === d.epoch) {
+      if (token === d.epoch && d.loading[pane] === mine) {
         delete d.loading[pane];
         viewerDetailNote();
+        /* overtaken by a picture of the screen: nothing else looks at this side again */
+        if (slotToken !== (d.slot[pane] || 0)) viewerDetailCheck();
       }
     }
     if (token !== d.epoch) return;
@@ -384,8 +602,10 @@
     const d = viewer.detail;
     if (state.zoom <= VIEWER_MIN) {
       if (Object.keys(d.loading).length) viewerDetailCancel();
+      viewerPrepareArm();
       return;
     }
+    viewerPrepareCancel();
     const photo = visibleStepPhoto();
     if (!photo || !photo.readable || !state.sessionId || stacksMode()) return;
     if (photo.id !== viewer.photoId || (state.currentStep !== 2 && state.currentStep !== 3)) return;
@@ -393,9 +613,12 @@
       if (d.loading[pane] || d.failed[pane] || d.have[pane] === viewerDetailVariant(pane)) return;
       if (!viewerPaneShown(pane)) return;  /* the single view shows one side: ask for that one */
       if (!byId(VIEWER_PANES[pane].img).src || !viewerGeometry(pane)) return;
+      /* the canvas of the drawing engine is what shows the adjusted photo */
+      if (pane === "after" && typeof motorAtivo === "function" && motorAtivo()) return;
       /* the adjusted picture of a draft is not what the server holds: wait for it to settle */
       if (viewerAdjusted(pane) && (draftDebounceTimer || draftLoading > 0)) return;
-      viewerDetailLoad(pane, photo);
+      if (pane === "after" && viewerUnsaved(photo)) viewerDetailDraft(photo);
+      else viewerDetailLoad(pane, photo);
     });
   }
 

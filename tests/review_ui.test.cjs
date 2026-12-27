@@ -10286,7 +10286,7 @@ test("F30 tela: arrows and dragging move the piece; the photo does not change", 
   assert.equal(h.cropCalls.length, before, "the arrows of a slider stay with the slider");
 });
 
-test("F30 tela: one request at a time, the newest wins and the old answer is dropped", async () => {
+test("F30 tela: one request at a time; an answer on the way shows, and the newest ends it", async () => {
   const { h } = await bench30();
   const waiting = [];
   h.crop((body) => {
@@ -10302,12 +10302,15 @@ test("F30 tela: one request at a time, the newest wins and the old answer is dro
   assert.equal(h.cropCalls.length, 1);
   waiting[0].d.resolve(cropAnswer(waiting[0].body));
   await settle();
-  assert.equal(h.el("loupe-img").src, "", "an answer to an older adjustment is never shown");
+  const between = h.el("loupe-img").src;
+  assert.ok(between, "F82: the view follows the control instead of freezing until she lets go");
+  assert.notEqual(h.el("loupe-status").textContent, "", "and still says the right one is coming");
   assert.equal(h.cropCalls.length, 2);
   assert.equal(lastCrop(h).controls.detail.luma.amount, 0.7);
   waiting[1].d.resolve(cropAnswer(waiting[1].body));
   await settle();
   assert.ok(h.el("loupe-img").src);
+  assert.notEqual(h.el("loupe-img").src, between, "the newest takes its place");
   assert.equal(h.el("loupe-status").textContent, "");
 });
 
