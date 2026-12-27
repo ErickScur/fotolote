@@ -80,13 +80,52 @@ ENCODE_MIN_PIXELS = 1_000_000
 _ENCODE_POOL = ThreadPoolExecutor(max_workers=max(1, min(4, os.cpu_count() or 1)))
 
 
-def _encode_band(linear, out):
-    x = np.clip(np.asarray(linear, dtype=np.float32), 0, 1)
+def _srgb8(x):
+    """The sRGB curve in 8 bits, for x in 0..1: what the table below repeats bit by bit."""
     srgb = np.where(x <= 0.0031308, 12.92 * x, 1.055 * x ** (1 / 2.4) - 0.055)
-    out[...] = np.rint(srgb * 255).astype(np.uint8)
+    return np.rint(srgb * 255).astype(np.uint8)
 
 
-def encode(linear):
+def _srgb8_table():
+    """One entry per 65,536 neighbouring float32 of 0..1 (never more than one step inside).
+
+    `(entry + low 16 bits) >> 16` is the level: the low bits carry over exactly from the first
+    float that reaches the next level. Measured on this machine's own formula, at import.
+    """
+    one = int(np.float32(1).view(np.int32))
+    levels = np.arange(1, 256)
+    first, high = np.zeros(255, np.int64), np.full(255, one, np.int64)
+    while (first < high).any():
+        middle = (first + high) // 2
+        reached = _srgb8(middle.astype(np.int32).view(np.float32)) >= levels
+        high = np.where(reached, middle, high)
+        first = np.where(reached, first, middle + 1)
+    starts = np.arange((one >> 16) + 1) << 16
+    table = (np.searchsorted(first, starts, "left") << 16).astype(np.int32)
+    table[first >> 16] += (0x10000 - (first & 0xFFFF)).astype(np.int32)
+    return table
+
+
+_SRGB8 = _srgb8_table()
+_CHUNK = 1 << 16  # values per turn: the temporaries stay in the processor's cache
+
+
+def _encode_band(linear, out):
+    linear, flat = np.asarray(linear, dtype=np.float32).reshape(-1), out.reshape(-1)
+    for start in range(0, linear.size, _CHUNK):
+        x = np.fmax(linear[start : start + _CHUNK], 0)  # a new array; not a number is black
+        np.fmin(x, 1, out=x)
+        x += np.float32(0)  # no negative zero: its bits are not an index
+        bits = x.view(np.int32)
+        value = _SRGB8.take(bits >> 16)
+        bits &= 0xFFFF
+        value += bits
+        value >>= 16
+        flat[start : start + _CHUNK] = value
+
+
+def encode(linear, pool=None):
+    """8-bit sRGB picture; a big one is split on `pool` (the shared queue when None)."""
     linear = np.asarray(linear)
     out = np.empty(linear.shape, dtype=np.uint8)
     rows = linear.shape[0]
@@ -94,7 +133,8 @@ def encode(linear):
         _encode_band(linear, out)
     else:  # numpy lets go of the interpreter in these loops: the bands run in parallel
         bands = [slice(r, min(r + ENCODE_ROWS, rows)) for r in range(0, rows, ENCODE_ROWS)]
-        for done in [_ENCODE_POOL.submit(_encode_band, linear[b], out[b]) for b in bands]:
+        queue = _ENCODE_POOL if pool is None else pool
+        for done in [queue.submit(_encode_band, linear[b], out[b]) for b in bands]:
             done.result()
     return Image.fromarray(out, "RGB")
 
