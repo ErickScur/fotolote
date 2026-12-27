@@ -105,10 +105,10 @@ Fichas criadas a partir da [pesquisa](pesquisa/oportunidades-2026-12.md). O [L13
 | [F78](features/F78.md) | Luz automática pelos rostos | F22, F58, F77 | Proposta |
 | [F79](features/F79.md) | Comparar já no rosto | F59, F77 | Em validação |
 | [F80](features/F80.md) | Régua de desempenho de ponta a ponta | F43 | Em execução |
-| [F81](features/F81.md) | Cor e luz acompanham o dedo | F46, F80, F83 | Proposta |
+| [F81](features/F81.md) | Cor e luz acompanham o dedo | F46, F80, F83 | Em execução |
 | [F82](features/F82.md) | Zoom e 100% sem engasgo | F30, F46, F80, F83 | Proposta |
-| [F83](features/F83.md) | Cálculo de imagem que usa o processador inteiro | F44, F80 | Proposta |
-| [F84](features/F84.md) | Abrir, navegar e usar bem a memória | F46, F80 | Proposta |
+| [F83](features/F83.md) | Cálculo de imagem que usa o processador inteiro | F44, F80 | Em execução |
+| [F84](features/F84.md) | Abrir, navegar e usar bem a memória | F46, F80 | Em execução |
 | [F85](features/F85.md) | Janela e início ajustados ao Windows | F80 | Proposta |
 | [F86](features/F86.md) | Gravar mais rápido, com os mesmos bytes | F44, F45, F80 | Proposta |
 

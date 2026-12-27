@@ -81,6 +81,23 @@ def _unlock(handle):
         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
+@contextlib.contextmanager
+def keep_awake(set_state=None):
+    """Asks Windows to keep the screen on while measuring; no power setting is changed."""
+    if set_state is None and sys.platform == "win32":
+        import ctypes
+
+        set_state = ctypes.WinDLL("kernel32").SetThreadExecutionState
+    if set_state is None:
+        yield
+        return
+    set_state(0x80000003)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+    try:
+        yield
+    finally:
+        set_state(0x80000000)  # ES_CONTINUOUS alone: the request is over
+
+
 # ------------------------------------------------------------------ pure rules of the ruler
 def percentile(values, q):
     ordered = sorted(values)
@@ -127,31 +144,76 @@ def drag_delays(inputs, pictures):
     return delays
 
 
+def _beyond(old, new, old_value, new_value, variation):
+    """+1 when `new` is higher than the variation of both sides explains, -1 lower, else 0.
+
+    Higher or lower means more than `variation` of the old value and at least 9 in 10 pairs of
+    samples agreeing: a case that jumps between two levels moves its median without doing so.
+    """
+    difference = new_value - old_value
+    if abs(difference) <= abs(old_value) * variation:
+        return 0
+    way = 1 if difference > 0 else -1
+    pairs = [((b > a) - (b < a)) * way for a in old or [old_value] for b in new or [new_value]]
+    return way if sum(pairs) / len(pairs) >= 0.8 else 0
+
+
+def _worse(old, new, variation):
+    """What got worse besides the median: p95, pictures per second, blur."""
+    found = []
+    first, second = old.get("p95_ms"), new.get("p95_ms")
+    if first is not None and second is not None:
+        a, b = old.get("amostras_p95_ms"), new.get("amostras_p95_ms")
+        if a and b:
+            worse = _beyond(a, b, first, second, variation) > 0
+        else:  # one stray sample is not a worse p95
+            top = max(old.get("amostras_ms") or [first]) * (1 + variation)
+            above = sum(value > top for value in new.get("amostras_ms") or [second])
+            worse = second > first * (1 + variation) and above >= 2
+        if worse:
+            found.append("p95")
+    first, second = old.get("imagens_por_s"), new.get("imagens_por_s")
+    if first is not None and second is not None:
+        a, b = old.get("amostras_imagens_por_s"), new.get("amostras_imagens_por_s")
+        if _beyond(a, b, first, second, variation) < 0:
+            found.append("imagens por segundo")
+    a, b = old.get("amostras_borradas"), new.get("amostras_borradas")
+    more = bool(a and b) and _beyond(a, b, sum(a) / len(a), sum(b) / len(b), variation) > 0
+    if more or (new.get("borrou") and not old.get("borrou")):
+        found.append("borrão")
+    return found
+
+
 def comparar(before, after, variation=VARIATION):
-    """One line per case in both; a difference inside the variation between rounds is "igual"."""
+    """One line per case in either report; what cannot be compared is said, never dropped."""
     lines = []
-    for name, old in before.get("casos", {}).items():
-        new = after.get("casos", {}).get(name)
-        if not new or old.get("mediana_ms") is None or new.get("mediana_ms") is None:
-            continue
-        first, second = old["mediana_ms"], new["mediana_ms"]
-        spread = sum(
-            percentile(s, 75) - percentile(s, 25)
-            for s in (old.get("amostras_ms"), new.get("amostras_ms"))
-            if s
+    old_cases, new_cases = before.get("casos", {}), after.get("casos", {})
+    for name in dict.fromkeys([*old_cases, *new_cases]):
+        old, new = old_cases.get(name), new_cases.get(name)
+        line = {"caso": name, "motivos": []}
+        for key, source in (("antes", old or {}), ("depois", new or {})):
+            line[f"{key}_ms"] = source.get("mediana_ms")
+            line[f"p95_{key}"] = source.get("p95_ms")
+            line[f"ips_{key}"] = source.get("imagens_por_s")
+            line[f"borrao_{key}"] = source.get("borrou")
+        first, second = line["antes_ms"], line["depois_ms"]
+        line["diferenca_pct"] = (
+            round((second - first) / first * 100, 1) if first and second is not None else None
         )
-        noise = max(first * variation, spread / 2)
-        difference = second - first
-        word = "igual" if abs(difference) <= noise else "perda" if difference > 0 else "ganho"
-        lines.append(
-            {
-                "caso": name,
-                "antes_ms": first,
-                "depois_ms": second,
-                "diferenca_pct": round(difference / first * 100, 1) if first else None,
-                "resultado": word,
-            }
-        )
+        lines.append(line)
+        if old is None or new is None:
+            line["resultado"] = "ausente antes" if old is None else "ausente depois"
+        elif old.get("modo") and new.get("modo") and old["modo"] != new["modo"]:
+            line["resultado"] = "não comparável"
+            line["motivos"] = [f"{old['modo']} com {new['modo']}"]
+            line["diferenca_pct"] = None
+        elif first is None or second is None:
+            missing = [w for w, v in (("antes", first), ("depois", second)) if v is None]
+            line["resultado"] = "sem medida " + " e ".join(missing)
+        else:
+            way = _beyond(old.get("amostras_ms"), new.get("amostras_ms"), first, second, variation)
+            line["motivos"] = (["mediana"] if way > 0 else []) + _worse(old, new, variation)
+            line["resultado"] = "perda" if line["motivos"] else "ganho" if way < 0 else "igual"
     return lines
 
 
@@ -245,22 +307,48 @@ def _power_plan():
     return next((name for guid, name in POWER_PLANS.items() if guid in text), "outro")
 
 
+def program_version(path):
+    """The version written inside the built executable (Windows), or None."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    api, name = ctypes.WinDLL("version"), str(path)
+    size = api.GetFileVersionInfoSizeW(name, None)
+    if not size:
+        return None
+    data = ctypes.create_string_buffer(size)
+    pointer, length = ctypes.c_void_p(), wintypes.UINT()
+    if not api.GetFileVersionInfoW(name, 0, size, data) or not api.VerQueryValueW(
+        data, "\\", ctypes.byref(pointer), ctypes.byref(length)
+    ):
+        return None
+    words = ctypes.cast(pointer, ctypes.POINTER(wintypes.DWORD))
+    high, low = words[2], words[3]
+    return f"{high >> 16}.{high & 0xFFFF}.{low >> 16}"
+
+
 def environment(program):
     import platform
 
     from fotolote.version import __version__
 
     commit = None
-    with contextlib.suppress(OSError, subprocess.SubprocessError):
-        out = subprocess.run(
-            ["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"],
-            capture_output=True,
-            check=False,
-        )
-        commit = out.stdout.decode("ascii", "ignore").strip() or None
+    if program:  # the source tree here says nothing about what was built
+        version = program_version(program) or "desconhecida"
+    else:
+        version = __version__
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            out = subprocess.run(
+                ["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"],
+                capture_output=True,
+                check=False,
+            )
+            commit = out.stdout.decode("ascii", "ignore").strip() or None
     memory = _memory_status()
     return {
-        "programa": {"versao": __version__, "commit": commit, "montado": bool(program)},
+        "programa": {"versao": version, "commit": commit, "montado": bool(program)},
         "maquina": {
             "sistema": f"{platform.system()} {platform.release()}",
             "processador": _processor(),
@@ -436,10 +524,12 @@ def measure_server(context, names, reps):
 PROBE = r"""
 (function () {
   if (window.__regua) return;
-  const R = window.__regua = {eventos: [], mudancas: [], quadros: null};
+  const R = window.__regua = {eventos: [], mudancas: [], quadros: null, oculta: false};
+  const saved = {};  // "photo|revision" -> exposure, as the program answered a save
+  const current = {};  // photo -> exposure of the last save answered
   const urls = new Map();
   const now = () => performance.now();
-  let pending = 0, waiting = 0, lastActivity = now(), canvasId = 0;
+  let pending = 0, lastActivity = now(), canvasId = 0;
   const PANES = {antes: '.pan-viewport[data-pane="before"]',
     depois: '.pan-viewport[data-pane="after"]', cem: '#loupe-view'};
   const seen = {};
@@ -447,12 +537,28 @@ PROBE = r"""
   const realFetch = window.fetch;
   window.fetch = function (input, options) {
     const url = String(input && input.url || input);
+    if (/\/(autosave|controls)$/.test(url)) {
+      return realFetch.apply(this, arguments).then(function (answer) {
+        if (answer.ok) {
+          answer.clone().json().then(function (d) {
+            (d.photo ? [d.photo] : d.photos || []).forEach(function (ph) {
+              saved[ph.id + "|" + ph.recipe_revision_id] = (ph.controls || {}).exposure_ev;
+              current[ph.id] = (ph.controls || {}).exposure_ev;
+            });
+          }).catch(function () { });
+        }
+        return answer;
+      });
+    }
     if (!/\/(preview|recorte)(\?|\/|$)/.test(url)) return realFetch.apply(this, arguments);
     let body = {};
     try { body = JSON.parse((options && options.body) || "{}"); } catch (_e) { }
     const found = url.match(/\/(?:preview|photos)\/([A-Za-z0-9_]+)/);
     const p = {t0: now(), leve: body.ultimo_vale === true && url.indexOf("/preview/") >= 0,
-      controles: body.controls || null, foto: found ? found[1] : null};
+      controles: body.controls || null, foto: found ? found[1] : null,
+      rev: (/[?&]rev=(\d+)/.exec(url) || [])[1] || null};
+    /* the 100% piece asked without light is drawn with what was saved when it was asked */
+    p.guardado = url.indexOf("/recorte") >= 0 && found ? current[found[1]] : null;
     pending += 1;
     lastActivity = p.t0;
     const over = () => { pending -= 1; lastActivity = now(); };
@@ -484,28 +590,68 @@ PROBE = r"""
     });
   };
 
-  /* canvas: keep what was drawn readable and count the drawings */
+  /* canvas (contract C6): what it shows is what it says it drew (data-desenho, data-base), and
+     the pixels are read right after the drawing, while the browser still holds them. The options
+     of the context are the ones the page asked for. */
   const getContext = HTMLCanvasElement.prototype.getContext;
-  HTMLCanvasElement.prototype.getContext = function (kind, options) {
-    if (/webgl/.test(kind)) {
-      options = Object.assign({}, options, {preserveDrawingBuffer: true});
+  const sample = document.createElement("canvas");
+  sample.width = sample.height = 128;
+  let pen = null;
+  /* a hash of four pieces at their own size: noise and sharpening change it */
+  function signature(el, w, h) {
+    if (!pen) pen = getContext.call(sample, "2d", {willReadFrequently: true});
+    pen.clearRect(0, 0, 128, 128);
+    [[0.5, 0.5], [0.25, 0.25], [0.75, 0.35], [0.35, 0.75]].forEach(function (at, i) {
+      pen.drawImage(el, Math.max(0, Math.round(w * at[0] - 32)),
+        Math.max(0, Math.round(h * at[1] - 32)), 64, 64, (i % 2) * 64, (i >> 1) * 64, 64, 64);
+    });
+    const data = pen.getImageData(0, 0, 128, 128).data;
+    let hash = 2166136261, opaque = false;
+    for (let i = 0; i < data.length; i += 1) {
+      hash = Math.imul(hash ^ data[i], 16777619);
+      if (i % 4 === 3 && data[i]) opaque = true;
     }
-    return getContext.call(this, kind, options);
-  };
+    return {sig: w + "x" + h + ":" + (hash >>> 0), opaque: opaque};
+  }
+  function read(canvas) {
+    if (!canvas.closest || !canvas.closest(".pan-viewport, #loupe-view")) return;
+    const before = canvas.__quadro;
+    let drawing = null, found = {sig: "?", opaque: true};
+    try { drawing = JSON.parse(canvas.getAttribute("data-desenho")); } catch (_e) { }
+    try { found = signature(canvas, canvas.width, canvas.height); } catch (_e) { }
+    const base = /^(\d+)x(\d+)$/.exec(canvas.getAttribute("data-base") || "");
+    const valor = drawing && typeof drawing.exposure_ev === "number" ? drawing.exposure_ev : null;
+    const same = Boolean(before) && before.sig === found.sig;
+    canvas.__quadro = {n: before ? before.n + 1 : 1, sig: found.sig, vazio: !found.opaque,
+      valor: valor, w: base ? Number(base[1]) : 0, h: base ? Number(base[2]) : 0,
+      /* it says another position and the pixels stayed the same */
+      errada: same && (before.errada || (valor !== null && before.valor !== null
+        && Math.abs(valor - before.valor) > 1e-6))};
+  }
+  function drawn(canvas) {
+    if (!canvas || canvas === sample || canvas.__pendente) return;
+    canvas.__pendente = true;  // one reading when this turn ends, with the attributes written
+    queueMicrotask(function () { canvas.__pendente = false; read(canvas); });
+  }
   function counted(type, names) {
     if (!type) return;
     names.forEach(function (name) {
       const real = type.prototype[name];
       if (!real) return;
       type.prototype[name] = function () {
-        if (this.canvas) this.canvas.__desenhos = (this.canvas.__desenhos || 0) + 1;
-        return real.apply(this, arguments);
+        const done = real.apply(this, arguments);
+        /* drawing into a buffer of its own shows nothing yet */
+        if (!this.FRAMEBUFFER_BINDING || !this.getParameter(this.FRAMEBUFFER_BINDING)) {
+          drawn(this.canvas);
+        }
+        return done;
       };
     });
   }
-  counted(window.WebGL2RenderingContext, ["drawArrays", "drawElements", "blitFramebuffer"]);
-  counted(window.WebGLRenderingContext, ["drawArrays", "drawElements"]);
-  counted(window.CanvasRenderingContext2D, ["drawImage", "putImageData"]);
+  counted(window.WebGL2RenderingContext,
+    ["clear", "drawArrays", "drawElements", "blitFramebuffer"]);
+  counted(window.WebGLRenderingContext, ["clear", "drawArrays", "drawElements"]);
+  counted(window.CanvasRenderingContext2D, ["clearRect", "drawImage", "putImageData"]);
   counted(window.ImageBitmapRenderingContext, ["transferFromImageBitmap"]);
 
   ["pointerdown", "pointerup", "keydown", "input", "wheel"].forEach(function (name) {
@@ -523,35 +669,24 @@ PROBE = r"""
     return box.width > 0 && box.height > 0 && getComputedStyle(el).visibility !== "hidden";
   }
   R.visivel = (selector) => visible(document.querySelector(selector));
+  function opaque(el) {
+    for (let node = el; node; node = node.parentElement) {
+      if (parseFloat(getComputedStyle(node).opacity) < 0.05) return false;
+    }
+    return true;
+  }
 
   function shown(port) {
     let found = null;
     port.querySelectorAll("img, canvas").forEach(function (el) {
-      if (!visible(el)) return;
+      if (!visible(el) || !opaque(el)) return;
       if (el.tagName === "IMG") {
         if (el.getAttribute("src") && el.complete && el.naturalWidth > 0) found = el;
-      } else if (el.__desenhos) {
+      } else if (el.__quadro && !el.__quadro.vazio) {
         found = el;
       }
     });
     return found;
-  }
-
-  const sample = document.createElement("canvas");
-  sample.width = sample.height = 64;
-  let pen = null;
-  /* a hash of four pieces at their own size: noise and sharpening change it */
-  function signature(el, w, h) {
-    if (!pen) pen = getContext.call(sample, "2d", {willReadFrequently: true});
-    let hash = 2166136261;
-    [[0.5, 0.5], [0.25, 0.25], [0.75, 0.35], [0.35, 0.75]].forEach(function (at) {
-      pen.clearRect(0, 0, 64, 64);
-      pen.drawImage(el, Math.max(0, Math.round(w * at[0] - 32)),
-        Math.max(0, Math.round(h * at[1] - 32)), 64, 64, 0, 0, 64, 64);
-      const data = pen.getImageData(0, 0, 64, 64).data;
-      for (let i = 0; i < data.length; i += 1) hash = Math.imul(hash ^ data[i], 16777619);
-    });
-    return w + "x" + h + ":" + (hash >>> 0);
   }
 
   function afterPaint(run) {
@@ -562,36 +697,62 @@ PROBE = r"""
 
   function watch(stamp) {
     if (R.quadros) R.quadros.push(stamp);
+    requestAnimationFrame(watch);
+    afterPaint(look);  // after this frame is painted, with every drawing made in it
+  }
+  function look() {
+    if (document.hidden) R.oculta = true;
     Object.keys(PANES).forEach(function (pane) {
       const port = document.querySelector(PANES[pane]);
-      const el = port && visible(port) ? shown(port) : null;
-      if (!el) { seen[pane] = null; return; }
+      const on = Boolean(port) && visible(port);
+      const el = on ? shown(port) : null;
+      if (!el) {
+        if (on && seen[pane]) {
+          R.mudancas.push({painel: pane, t: now(), nada: true, w: 0, h: 0, valor: null,
+            sig: "nada", prov: false, leve: false, pedido: null});
+          lastActivity = now();
+        }
+        seen[pane] = null;
+        return;
+      }
       const img = el.tagName === "IMG";
       if (!img && !el.__id) el.__id = ++canvasId;
-      const key = img ? el.src : el.__id + ":" + el.__desenhos;
+      const q = img ? null : el.__quadro;
+      const key = img ? el.src : el.__id + ":" + q.n;
       if (seen[pane] === key) return;
       seen[pane] = key;
-      const p = img ? urls.get(el.src) : null;
-      const slider = document.getElementById("ctrl-exposure");
-      const change = {painel: pane, w: img ? el.naturalWidth : el.width,
-        h: img ? el.naturalHeight : el.height, prov: el.classList.contains("provisional"),
-        leve: p ? p.leve : false, pedido: p || null,
-        valor: p ? (p.controles && p.controles.exposure_ev)
-          : (slider ? parseFloat(slider.value) : null)};
-      waiting += 1;
+      const p = img ? urls.get(el.src) || null : null;
+      const change = {painel: pane, t: now(), w: img ? el.naturalWidth : q.w,
+        h: img ? el.naturalHeight : q.h, prov: el.classList.contains("provisional"),
+        leve: p ? p.leve : false, pedido: p, valor: null};
+      if (img) {
+        try { change.sig = signature(el, change.w, change.h).sig; } catch (_e) { change.sig = key; }
+      } else {
+        Object.assign(change, {canvas: true, sig: q.sig, valor: q.valor, errada: q.errada});
+      }
+      R.mudancas.push(change);
       lastActivity = now();
-      afterPaint(function () {
-        waiting -= 1;
-        change.t = now();
-        try { change.sig = signature(el, change.w, change.h); } catch (_e) { change.sig = key; }
-        R.mudancas.push(change);
-      });
     });
-    requestAnimationFrame(watch);
   }
   requestAnimationFrame(watch);
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) R.oculta = true;
+  });
 
-  R.zerar = function () { R.eventos = []; R.mudancas = []; return now(); };
+  /* what was seen; the position of an <img> comes from the request that brought it */
+  R.ler = function () {
+    R.mudancas.forEach(function (c) {
+      if (c.canvas || c.nada) return;
+      const p = c.pedido;
+      let v = p && p.controles ? p.controles.exposure_ev : undefined;
+      if (v === undefined && p) v = p.rev !== null ? saved[p.foto + "|" + p.rev] : p.guardado;
+      c.valor = typeof v === "number" ? v : null;
+    });
+    return {eventos: R.eventos, mudancas: R.mudancas, oculta: R.oculta};
+  };
+  R.zerar = function () {
+    R.eventos = []; R.mudancas = []; R.oculta = Boolean(document.hidden); return now();
+  };
   /* resolves with the time of the first painted frame in which `test` holds */
   R.ate = function (test, limit) {
     const end = now() + limit;
@@ -607,8 +768,7 @@ PROBE = r"""
   };
   R.quieto = function (still, limit) {
     const since = now();
-    return R.ate(() => pending === 0 && waiting === 0
-      && now() - Math.max(lastActivity, since) > still, limit);
+    return R.ate(() => pending === 0 && now() - Math.max(lastActivity, since) > still, limit);
   };
   R.gradePronta = function () {
     const grid = document.querySelector("#ov-grid");
@@ -679,6 +839,38 @@ class Socket:
             self.sock.close()
 
 
+HIDDEN = (
+    "a janela não está à vista: deixe a tela ligada e desbloqueada, sem nada por cima,"
+    " e rode de novo"
+)
+
+
+OFF_RHYTHM = "os quadros da janela não saem no ritmo da tela: rode de novo com ela à vista"
+# animation frames per second of the page, over half a second; 0 when they do not come
+FRAME_RATE = (
+    "new Promise((resolve) => { let count = 0, first = 0, last = 0;"
+    " const end = () => resolve(count > 1 ? (count - 1) * 1000 / (last - first) : 0);"
+    " const step = (t) => { if (!count) first = t; last = t; count += 1;"
+    " if (t - first < 500) requestAnimationFrame(step); else end(); };"
+    " requestAnimationFrame(step); setTimeout(end, 1500); })"
+)
+
+
+def _screen_hz():
+    if sys.platform != "win32":
+        return 60
+    import ctypes
+
+    user, gdi = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+    user.GetDC.restype = ctypes.c_void_p
+    gdi.GetDeviceCaps.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    user.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    screen = user.GetDC(None)
+    rate = gdi.GetDeviceCaps(screen, 116)  # VREFRESH
+    user.ReleaseDC(None, screen)
+    return rate if rate > 1 else 60
+
+
 class Page:
     """One tab: commands, script and the gestures of the mouse and keyboard."""
 
@@ -728,7 +920,10 @@ class Page:
         return self.run("__regua.zerar()")
 
     def events(self):
-        return self.run("({eventos: __regua.eventos, mudancas: __regua.mudancas})")
+        data = self.run("__regua.ler()")
+        if data["oculta"]:
+            raise Falha(HIDDEN)
+        return data
 
     def box(self, selector):
         found = self.run(
@@ -920,10 +1115,12 @@ class Program:
         update.save_preference(self.home, False)  # a measurement never goes to the network
         command = [executable] if executable else [sys.executable, "-m", "fotolote.launcher"]
         lock = self.home / "fotolote.lock"
+        env = {**os.environ, "FOTOLOTE_HOME": str(self.home)}
+        env.pop("PYTHONDONTWRITEBYTECODE", None)  # hers does not compile again at every start
         self.process = subprocess.Popen(
             [*command, "--no-browser"],
             cwd=None if executable else ROOT,
-            env={**os.environ, "FOTOLOTE_HOME": str(self.home)},
+            env=env,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -1103,6 +1300,32 @@ class Screen:
             self.edge.prepare()
         return self.edge
 
+    def ensure_visible(self, seconds=10):
+        """A hidden window paints late or never: brings it up or gives up the case."""
+        deadline = time.monotonic() + seconds
+        while self.page.run("document.visibilityState") != "visible":
+            if time.monotonic() > deadline:
+                raise Falha(HIDDEN)
+            window = self.page.call("Browser.getWindowForTarget")["windowId"]
+            # a new size makes Edge look again at whether it is covered
+            for bounds in ({"windowState": "normal"}, {"height": 767}, {"height": 768}):
+                self.page.call("Browser.setWindowBounds", windowId=window, bounds=bounds)
+            self.page.call("Page.bringToFront")
+            _bring_to_front(set(_process_tree(self.edge.process.pid)))
+            time.sleep(0.25)
+
+    def ensure_rhythm(self, seconds=15):
+        """A page that draws far below the screen's rate would give a slow, false number."""
+        deadline = time.monotonic() + seconds
+        while True:  # a window just made takes a few seconds to get into step
+            with contextlib.suppress(Falha):
+                rate = self.page.run(FRAME_RATE)
+                if rate >= 0.8 * _screen_hz():
+                    return round(rate, 1)
+            if time.monotonic() > deadline:
+                raise Falha(OFF_RHYTHM)
+            time.sleep(0.2)
+
     def stop_program(self):
         if self.program is not None:
             self.program.stop()
@@ -1244,6 +1467,9 @@ class Screen:
         )
         return self.slider_x(fraction)
 
+    def slider_value(self):
+        return self.page.run("parseFloat(document.querySelector('#ctrl-exposure').value)")
+
     def move_and_release(self):
         """A short drag to a new position, let go at once, as she does."""
         page = self.page
@@ -1255,9 +1481,11 @@ class Screen:
             self.moves += 1
             end = self.slider_x(0.20 + 0.60 * (self.moves * 0.618034 % 1))
         page.mouse("mousePressed", start, y, buttons=1)
-        for step in range(1, 9):
+        for step in range(1, 8):
             page.mouse("mouseMoved", start + (end - start) * step / 8, y, button="left", buttons=1)
             time.sleep(0.03)
+        # the last position and the release go together: its picture cannot be painted before
+        page.mouse("mouseMoved", end, y, wait=False, button="left", buttons=1)
         page.mouse("mouseReleased", end, y)
 
 
@@ -1274,6 +1502,23 @@ def _changes(data, pane):
 
 def _long_side(change):
     return max(change["w"], change["h"])
+
+
+def check_final(change, position=None):
+    """Fails unless the picture left on the screen is the right one; `position` of the slider."""
+    if change.get("nada"):
+        raise Falha("a foto sumiu da tela")
+    if change.get("canvas"):
+        if not change["w"] or (position is not None and change["valor"] is None):
+            raise Falha("o canvas não disse o que desenhou (data-desenho e data-base)")
+        if change.get("errada"):
+            raise Falha("o canvas diz que desenhou outra posição e os pixels não mudaram")
+    if change.get("leve"):
+        raise Falha("a imagem que ficou é a de rascunho")
+    if position is not None:
+        value = change["valor"]
+        if value is None or abs(value - position) > 1e-6:
+            raise Falha("a imagem que ficou não é a da posição final")
 
 
 def _request_stages(change, gesture):
@@ -1299,6 +1544,8 @@ def _collect(reps, one):
     samples, stages, extras, first = [], {}, {}, None
     for rep in range(reps + 1):
         ms, row, extra = one(rep)
+        if ms < 0:
+            raise Falha("tempo negativo: a imagem contada é de antes do gesto")
         if not rep:
             first = round(ms, 1)
             continue
@@ -1315,12 +1562,13 @@ def _collect(reps, one):
     }
 
 
-def _settled_picture(data, gesture, panes):
+def _settled_picture(data, gesture, panes, position=None):
     """When the last of the panes got the picture that stays."""
     ends = []
     for pane in panes:
         change = final_change(_changes(data, pane))
         if change:
+            check_final(change, position)
             ends.append(change)
     if not ends:
         raise Falha("nenhuma imagem mudou")
@@ -1329,12 +1577,25 @@ def _settled_picture(data, gesture, panes):
 
 
 # ------------------------------------------------------------------ the cases on the screen
+def _start_in_view(screen, one, rep, attempts=4):
+    """Now and then Edge keeps a brand new window as covered: that start is thrown away."""
+    for attempt in range(attempts):
+        try:
+            return one(rep)
+        except Falha as error:
+            if str(error) != HIDDEN or attempt == attempts - 1:
+                raise
+            screen.close()
+
+
 def case_start(screen, reps):
     """Double click to a usable first screen: program and window, with one shoot in the list."""
     screen.session("iniciar", 4, (1200, 800))
     home = screen.program.home
     screen.close()
     profile = screen.context.work / "edge-inicio"
+
+    nudged, rates = [], []
 
     def one(rep):
         started = time.time() * 1000
@@ -1357,14 +1618,22 @@ def case_start(screen, reps):
             time.sleep(0.02)
             # as soon as the window exists it goes on top: a covered one never paints
             _bring_to_front(set(_process_tree(screen.edge.process.pid)))
+            if screen.edge.page.run("document.visibilityState") != "visible":
+                screen.ensure_visible()
+                nudged.append(rep)
             found = screen.edge.page.run(expression)
         origin, usable = found
+        if screen.edge.page.run("document.visibilityState") != "visible":
+            raise Falha(HIDDEN)
+        rates.append(screen.ensure_rhythm())  # after the time was taken
         screen.close()
         total = origin + usable - started
         stages = {"servidor": ready - started, "janela": origin - ready, "tela": usable}
         return total, stages, {}
 
-    result = _collect(reps, one)
+    result = _collect(reps, partial(_start_in_view, screen, one))
+    result["quadros_por_s_antes"] = median_of(rates)
+    result["janelas_reajustadas"] = len(set(nudged))  # Edge took them as covered at start
     result["condicao"] = "primeira_ms é com o perfil do Edge novo; as outras, já usado"
     return result
 
@@ -1431,7 +1700,7 @@ def _asked_at(inputs, change):
 def _drag(screen, reps, seconds=3.0):
     """Continuous drag: delay of each picture, pictures per second and late frames."""
     page = screen.page
-    medians, every, rates, late, stages = [], [], [], [], {}
+    medians, every, rates, late, stages, tails = [], [], [], [], {}, []
     for rep in range(reps + 1):
         page.quiet()
         _, y, _ = screen.slider()
@@ -1455,6 +1724,11 @@ def _drag(screen, reps, seconds=3.0):
         down, up = _first(data, "pointerdown"), _first(data, "pointerup")
         inputs = [(e["t"], e["v"]) for e in data["eventos"] if e["tipo"] == "input"]
         shown = [c for c in _changes(data, "depois") if down < c["t"] <= up]
+        for change in shown:
+            if change.get("canvas") and (change["valor"] is None or not change["w"]):
+                raise Falha("o canvas não disse o que desenhou (data-desenho e data-base)")
+            if change.get("errada"):
+                raise Falha("o canvas diz que desenhou outra posição e os pixels não mudaram")
         pictures = [(c["t"], c["valor"]) for c in shown if c["valor"] is not None]
         delays = drag_delays(inputs, pictures)
         if not rep:
@@ -1468,18 +1742,23 @@ def _drag(screen, reps, seconds=3.0):
             late.append(sum(1 for gap in gaps if gap > normal * 1.5) / len(gaps) * 100)
         if delays:
             medians.append(percentile(delays, 50))
+            tails.append(round(percentile(delays, 95), 1))
             every.extend(delays)
         for change in shown:
             moved = _asked_at(inputs, change)
             if moved is not None:
                 for name, value in _request_stages(change, moved).items():
                     stages.setdefault(name, []).append(value)
+    if not medians:
+        raise Falha("nenhuma imagem mostrada no arrasto disse a sua posição")
     rate = median_of(rates)
     result = stats(medians)
     result["p95_ms"] = round(percentile(every, 95), 1) if every else None
     return {
         **result,
+        "amostras_p95_ms": tails,
         "imagens_por_s": rate,
+        "amostras_imagens_por_s": [round(value, 2) for value in rates],
         "intervalo_entre_imagens_ms": round(1000 / rate, 1) if rate else None,
         "quadros_atrasados_pct": median_of(late),
         "etapas": {name: median_of(values) for name, values in stages.items()},
@@ -1533,9 +1812,7 @@ def case_release(screen, reps):
         page.quiet()
         data = page.events()
         gesture = _first(data, "pointerup")
-        ms, last = _settled_picture(data, gesture, ("depois",))
-        if ms < 0:
-            raise Falha("nada mudou depois de soltar")
+        ms, last = _settled_picture(data, gesture, ("depois",), screen.slider_value())
         return ms, _request_stages(last, gesture), {}
 
     return {**_collect(reps, one), "condicao": "quente"}
@@ -1570,6 +1847,12 @@ def case_zoom_cold(screen, reps):
                 sharp.append(first)
         if not sharp:
             raise Falha("o zoom não ficou nítido")
+        for pane in ("antes", "depois"):
+            left = final_change(_changes(data, pane))
+            if left:
+                check_final(left)
+                if _long_side(left) < 2000:
+                    raise Falha("a foto com zoom não ficou nítida")
         last = max(sharp, key=lambda change: change["t"])
         both = {"depois_pronta": next((c["t"] - gesture for c in sharp
                                        if c["painel"] == "depois"), None)}  # fmt: skip
@@ -1584,6 +1867,7 @@ def case_zoom_adjust(screen, reps):
     screen.open_photo(0)
     _zoom_in(screen)
     page = screen.page
+    counts = []
 
     def one(rep):
         page.quiet()
@@ -1593,14 +1877,17 @@ def case_zoom_adjust(screen, reps):
         data = page.events()
         gesture = _first(data, "pointerup")
         changes = _changes(data, "depois")
-        ms, last = _settled_picture(data, gesture, ("depois",))
+        ms, last = _settled_picture(data, gesture, ("depois",), screen.slider_value())
         if _long_side(last) < 2000:
             raise Falha("a foto com zoom não voltou a ficar nítida")
         blurred = sum(1 for c in changes if _long_side(c) < 2000 and c["t"] < last["t"])
+        if rep:
+            counts.append(blurred)
         return ms, _request_stages(last, gesture), {"imagens_borradas_no_meio": blurred}
 
     result = _collect(reps, one)
-    result["borrou"] = bool(result.get("imagens_borradas_no_meio"))
+    result["borrou"] = any(counts)
+    result["amostras_borradas"] = counts
     return {**result, "condicao": "quente: zoom já aberto"}
 
 
@@ -1611,7 +1898,7 @@ def _open_loupe(screen):
     at = page.centre("#btn-detail-view")
     page.reset()
     page.click_at(*at)
-    page.until("__regua.mudancas.some(c => c.painel === 'cem')", 90)
+    page.until("__regua.mudancas.some(c => c.painel === 'cem' && !c.nada)", 90)
     page.quiet()
     return page.events()
 
@@ -1625,6 +1912,8 @@ def case_full_cold(screen, reps):
         gesture = _first(data, "pointerup")
         shown = [c for c in data["mudancas"] if c["painel"] == "cem"]
         last = final_change(shown)
+        check_final(last)
+        shown = [c for c in shown if not c.get("nada")]
         extra = {"algo_na_tela_ms": shown[0]["t"] - gesture, "largura": last["w"],
                  "altura": last["h"]}  # fmt: skip
         screen.page.click("#btn-loupe-close")
@@ -1646,8 +1935,8 @@ def case_full_adjust(screen, reps):
         page.quiet()
         data = page.events()
         gesture = _first(data, "pointerup")
-        ms, last = _settled_picture(data, gesture, ("cem",))
-        return max(ms, 0.0), _request_stages(last, gesture), {
+        ms, last = _settled_picture(data, gesture, ("cem",), screen.slider_value())
+        return ms, _request_stages(last, gesture), {
             "largura": last["w"], "altura": last["h"]
         }  # fmt: skip
 
@@ -1724,12 +2013,21 @@ CASES = {
 EXTRA_CASES = {"controle": ("controle-gravando", case_drag_recording)}
 
 
+def repetitions(name, reps):
+    """Cases whose time jumps between two levels need more samples for a steady median."""
+    more = {"soltar": 3, "cem-ajuste": 3, "zoom-ajuste": 2.5}
+    return round(reps * more.get(name, 1))
+
+
 def measure_screen(context, edge_path, names, reps, report_window):
     """Every asked case on the real screen; one broken case never loses the others."""
     screen = Screen(context, edge_path)
     cases = {}
     screen.window()
+    with contextlib.suppress(Falha):  # each case tries again and says it
+        screen.ensure_visible()
     report_window.update(screen.edge.describe())
+    report_window["tela_hz"] = _screen_hz()
     todo = []
     for name in names:
         todo.append((name, CASES[name]))
@@ -1740,8 +2038,11 @@ def measure_screen(context, edge_path, names, reps, report_window):
         began = time.perf_counter()
         try:
             screen.window()
+            screen.ensure_visible()
+            rhythm = screen.ensure_rhythm()
             with Monitor(screen.pids) as monitor:
-                result = function(screen, reps)
+                result = function(screen, repetitions(name, reps))
+            result.setdefault("quadros_por_s_antes", rhythm)
             cases[name] = {"modo": "tela", **result, "maquina": monitor.result()}
         except Exception as exc:  # noqa: BLE001
             said = str(exc) if isinstance(exc, Falha) else None
@@ -1762,7 +2063,7 @@ def executar(out, measure, *, lock_path=LOCK_PATH, work_parent=None, size=LARGE_
     out = Path(out)
     if os.path.lexists(out):
         raise ValueError("A pasta de saída já existe. Informe uma pasta nova.")
-    with trava(lock_path):
+    with trava(lock_path), keep_awake():
         out.mkdir(parents=True)  # ours from here: removed again if nothing is written
         work = context = None
         try:
@@ -1798,11 +2099,25 @@ def _read_report(path):
 
 
 def _print_comparison(lines):
-    for line in lines:
-        print(
-            f"{line['caso']:18} {line['antes_ms']:>9} -> {line['depois_ms']:>9} ms"
-            f"  {line['diferenca_pct']:>7}%  {line['resultado']}"
+    def pair(first, second):
+        words = {None: "-", True: "sim", False: "não"}
+        return " -> ".join(
+            words[v] if v is None or isinstance(v, bool) else str(v) for v in (first, second)
         )
+
+    for line in lines:
+        text = f"{line['caso']:18} mediana {pair(line['antes_ms'], line['depois_ms'])} ms"
+        if line["diferenca_pct"] is not None:
+            text += f" ({line['diferenca_pct']:+}%)"
+        text += f"; p95 {pair(line['p95_antes'], line['p95_depois'])}"
+        if line["ips_antes"] is not None or line["ips_depois"] is not None:
+            text += f"; imagens/s {pair(line['ips_antes'], line['ips_depois'])}"
+        if line["borrao_antes"] is not None or line["borrao_depois"] is not None:
+            text += f"; borrou {pair(line['borrao_antes'], line['borrao_depois'])}"
+        text += f"; {line['resultado'].upper()}"
+        if line["motivos"]:
+            text += f" ({', '.join(line['motivos'])})"
+        print(text)
 
 
 def main(argv=None, *, size=LARGE_SIZE, lock_path=LOCK_PATH, work_parent=None):
@@ -1822,12 +2137,17 @@ def main(argv=None, *, size=LARGE_SIZE, lock_path=LOCK_PATH, work_parent=None):
     parser.add_argument("--programa", help="caminho do executável montado")
     parser.add_argument("--repeticoes", type=int, default=5)
     args = parser.parse_args(argv)
+    if args.programa and args.so_servidor:
+        parser.error("--so-servidor mede o código-fonte: não combina com --programa")
     names = [name for name in every if not args.so or name in args.so]
 
     def measure(context):
         report = environment(context.program)
         edge = None if args.so_servidor else find_edge()
-        if edge is None:
+        if edge is None and context.program:
+            print("Sem o Edge, o programa montado não pode ser medido.", file=sys.stderr)
+            report["janela"], report["casos"] = None, {}
+        elif edge is None:
             if not args.so_servidor:
                 print("Sem o Edge: mede só o servidor.", file=sys.stderr)
             report["janela"] = None
@@ -1839,8 +2159,13 @@ def main(argv=None, *, size=LARGE_SIZE, lock_path=LOCK_PATH, work_parent=None):
             report["casos"] = measure_screen(
                 context, edge, names, args.repeticoes, report["janela"]
             )
-            server = measure_server(
-                context, [n for n in names if n in SERVER_CASES], args.repeticoes
+            # by function it is the source code that runs: not said of a built program
+            server = (
+                {}
+                if context.program
+                else measure_server(
+                    context, [n for n in names if n in SERVER_CASES], args.repeticoes
+                )
             )
             for name, case in server.items():
                 report["casos"].setdefault(name, {})["servidor"] = case
