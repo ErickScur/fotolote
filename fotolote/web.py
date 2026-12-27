@@ -2838,13 +2838,15 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
     def _handle_closeup(self, session_id, source_id, payload):
         """F59: the piece of this photo that matches a point of `referencia`; only reads.
 
-        F79: `rosto: n` in place of x and y is that face of `referencia`, left to right.
+        F79: `rosto: n` in place of x and y is that face of `referencia`, left to right;
+        `rosto: "maior"` is the largest one that shows.
         """
         try:
             number = payload.get("rosto")
             sent = {key: payload.get(key) for key in ("x", "y", "largura", "altura")}
             if number is not None:
-                if type(number) is not int or number < 0 or (sent["x"], sent["y"]) != (None, None):
+                known = number == "maior" or (type(number) is int and number >= 0)
+                if not known or (sent["x"], sent["y"]) != (None, None):
                     raise ValueError(CROP_REFUSED_TEXT)
                 sent.update(x=0, y=0)  # the face gives the point
             x, y, width, height, _ = self._crop_request(sent)
@@ -2856,7 +2858,9 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             other = info if reference_id == source_id else rev.get_source_for_preview(reference_id)
             searched = rev.face_boxes(reference_id)
             faces = searched["caixas"]
-            points = self._face_points(other, faces) if faces else []
+            points, largest = self._face_points(other, faces) if faces else ([], 0)
+            if number == "maior":
+                number = largest
             if number is not None:
                 if number >= len(points):
                     text = closeup.NO_SUCH_FACE_TEXT
@@ -2908,7 +2912,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         )
 
     def _face_points(self, info, boxes):
-        """F79: where each face of this photo is as shown, left to right."""
+        """F79: where each face of this photo is as shown, and which one is the largest."""
         height, width = self._reduced(info).shape[:2]
         return closeup.face_points(boxes, width, height, info["controls"].get("geometry"))
 

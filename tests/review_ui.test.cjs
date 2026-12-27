@@ -3098,7 +3098,7 @@ test("F21: the adapt dialog shows the server text and fixed sentences by measure
     const t = modalText(h);
     assert.match(t, /será ajustada para ficar com a luz da foto de referência/);
     assert.match(t, /Os ajustes vêm da foto p1\./);
-    assert.equal(/Sem detecção de rosto, o programa mede a luz pelo centro da foto/.test(t), centro, medida);
+    assert.equal(/O programa mede a luz pelo centro da foto/.test(t), centro, medida);
     if (centro) assert.match(t, /Confira as fotos em que o assunto está no canto\./);
     assert.doesNotMatch(t, /preservadas/);
   }

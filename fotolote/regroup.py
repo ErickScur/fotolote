@@ -290,18 +290,30 @@ def _span(seconds):
     return " ".join(parts)
 
 
-def _clock_text(camera, seconds, moved, applied, changed):
+def _clock_text(camera, seconds, moved, inside, applied, changed):
+    """`moved` groups change place; `inside` = some group changes the order of its photos."""
     if seconds:
         state = "atrasado" if seconds > 0 else "adiantado"
         first = f"O relógio da {camera} está {_span(seconds)} {state}."
     else:
         first = "Os relógios das duas câmeras marcam a mesma hora."
     if not changed:
-        return f"{first} As fotos já estão nessa ordem. Nada mudou."
+        return f"{first} A ordem das fotos não muda. Nada mudou."
+    if not moved and not inside:  # only the difference is stored
+        if applied:
+            return (
+                f"{first} A ordem das fotos não mudou na tela. A diferença entre os relógios "
+                "foi guardada. Use Desfazer para voltar."
+            )
+        return (
+            f"{first} A ordem das fotos não muda na tela. "
+            "Só a diferença entre os relógios fica guardada."
+        )
     if applied:
-        return f"{first} A ordem foi acertada. Use Desfazer para voltar."
+        order = "A ordem" if moved else "A ordem das fotos dentro dos grupos"
+        return f"{first} {order} foi acertada. Use Desfazer para voltar."
     if not moved:
-        return f"{first} Nenhum grupo muda de lugar."
+        return f"{first} Os grupos ficam no lugar; muda a ordem das fotos dentro deles."
     verb = "grupo muda" if moved == 1 else "grupos mudam"
     return f"{first} {moved} {verb} de lugar."
 
@@ -357,7 +369,7 @@ def clock(rev, photos, apply):
             "diferenca": seconds,
             "grupos_mudam": moved,
             "aplicado": apply,
-            "texto": _clock_text(label, seconds, moved, apply, changed),
+            "texto": _clock_text(label, seconds, moved, sorted_inside, apply, changed),
         }
         if apply:
             answer["state"] = rev.get_state()

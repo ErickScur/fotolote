@@ -1,4 +1,4 @@
-# Pendências de F01 a F76
+# Pendências de F01 a F79
 
 Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.md); o detalhe de cada item, na ficha de origem. Destino é a ficha que cobre o item, no todo ou em parte; "sem ficha" não tem dono. Ao fechar um lote, retire o resolvido e acrescente o novo.
 
@@ -30,6 +30,10 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 | Contraste, Matiz, Vibração e conta-gotas em quadra verde e palco | [F56](features/F56.md) | sem ficha |
 | Luz pelo rosto em palco e contraluz, com peles diferentes: conferir alvo de 0,30 e teto de 0,70 EV | [F58](features/F58.md) | sem ficha |
 | Ver de perto em rajadas dela: acha o rosto que virou ou mudou de expressão? NEF e notebook dela | [F59](features/F59.md) | sem ficha |
+| Contar rostos perdidos e falsos em um ensaio dela, com NEF | [F77](features/F77.md) | sem ficha |
+| Rajadas dela no maior rosto: quantas ficam sem sugestão por um rosto não achado | [F79](features/F79.md) | sem ficha |
+| Uma festa com as duas câmeras | [F66](features/F66.md) | sem ficha |
+| Endireitar por linha em cinco fotos dela, com mouse real | [F68](features/F68.md) | sem ficha |
 | Festa em contraluz ainda estoura: calibrar a Exposição do modelo | [F76](features/F76.md) | [F55](features/F55.md) |
 
 ## Windows e máquina alvo
@@ -50,7 +54,14 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 
 | Pendência | Origem | Destino |
 |---|---|---|
-| Ver de perto erra com objeto parado colado no rosto ou janelas idênticas; exige rajadas reais | [F59](features/F59.md) | sem ficha |
+| Ver de perto num ponto fora de rosto erra com objeto parado ou janelas idênticas; exige rajadas reais | [F59](features/F59.md) | sem ficha |
+| JPEG cortado no meio, com perfil de cor, derruba a abertura do ensaio (já existia) | [F77](features/F77.md) | sem ficha |
+| Fechar entre a procura de parecidas e a nova medida deixa as sugestões sem rosto até ela procurar de novo | [F77](features/F77.md) | sem ficha |
+| Foto trocada no disco mantém a caixa velha; NEF da D7000 é visto a 821 px; cada ensaio aberto tem a própria busca | [F77](features/F77.md) | sem ficha |
+| Aviso dos rostos: para de se atualizar após um minuto sem avanço; ao sumir, a grade sobe 20 px | [F77](features/F77.md) | sem ficha |
+| Proteções sem teste: busca de rostos com gravação, fechamento, restauração e hash; quatro guardas da tela do relógio | [F66](features/F66.md), [F77](features/F77.md) | sem ficha |
+| Relógio: com três câmeras pode dizer "marcam a mesma hora" sem ser o caso; a contagem inclui os grupos só empurrados; o botão diz "Acertar a ordem" mesmo sem mudança na tela | [F66](features/F66.md) | sem ficha |
+| Corte em foto 4:3: arrastar a borda e voltar grava 3:2; "Voltar ao original" ativo sem nada salvo; Enter em "Traçar linha" conclui o corte; "Salvando..." aparece ao traçar | [F68](features/F68.md) | sem ficha |
 | "Só nesta foto" depois de acertar pelo rosto arredonda a Exposição em até 0,02 EV | [F58](features/F58.md) | sem ficha |
 | Corrigir só Contraste, Matiz ou Vibração conta como foto vista e aceita: ensina que os seis tons estavam certos e baixa a conta de fotos corrigidas | [F09](features/F09.md), [F56](features/F56.md) | [F57](features/F57.md) |
 | Banlek, e exFAT ou FAT32 no Mac: queda entre criar o arquivo vazio e registrá-lo deixa o vazio, avisado pelo nome | [F06](features/F06.md), [F45](features/F45.md), [F50](features/F50.md) | sem ficha |
@@ -98,6 +109,9 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 | Dizer quanto estouro ela aceita em palco e contraluz; tratar canal saturado | [F22](features/F22.md) | [F57](features/F57.md) |
 | Aprovar o reconhecimento de pessoas e a licença do modelo | [F42](features/F42.md) | sem ficha |
 | Rever a licença do modelo de rosto antes de vender o programa | D61 | [F72](features/F72.md) |
+| Dizer se endireitar uma foto 4:3 deve também cortar em 3:2, como hoje | [F68](features/F68.md) | sem ficha |
+| Separar palco, contraluz e estúdio reais, com peles diferentes, para tentar de novo a luz pelos rostos; dizer se Realces pode mudar junto | [F78](features/F78.md) | [F78](features/F78.md) |
+| Confirmar a versão do Mac de desenvolvimento: o OpenCV só vem pronto do macOS 15 em diante | [F77](features/F77.md) | sem ficha |
 | Dizer se o aviso de JPG pequeno aparece e se a câmera pode gravar JPG Grande | [F67](features/F67.md) | [F67](features/F67.md) |
 | Consertar `accept-safe` antes de ter tela: endireita de novo a foto em que ela voltou ao original, mexe em foto deixada de fora e gira foto reta com linhas de quadra | [F26](features/F26.md) | [F69](features/F69.md) |
 | Autorizar o uso das entregas antigas no aprendizado | [F60](features/F60.md) | [F60](features/F60.md) |

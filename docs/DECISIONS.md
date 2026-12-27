@@ -70,6 +70,8 @@ Uma linha por decisão. Motivo, evidência e condição de revisão estão no [h
 | D59 | Rosto por clique dela, sem detector; a F60 espera medida e autorização | Aprovada com o lote |
 | D60 | O L19 entra no L18; F64 e F65 vão para o L25, depois do L16 | Aprovada pelo dono em 26/12/2026 |
 | D61 | Detector de rosto autorizado (OpenCV e YuNet) e primeiro do L18; substitui a D59 na parte do clique | Aprovada pelo dono em 26/12/2026 |
+| D62 | A luz automática pelos rostos (F78) saiu do L18 pela regra de descarte; palco e contraluz seguem com o clique | Aprovada com o lote |
+| D63 | Nitidez nas parecidas: cada foto mede o próprio rosto, sem união das caixas; com região herdada não há sugestão | Decisão da execução, a confirmar |
 
 ## Perguntas abertas
 

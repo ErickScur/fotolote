@@ -285,7 +285,7 @@
     }
     if (reach.medida === "centro" || reach.medida === "mista") {
       parts.push(
-        "Sem detecção de rosto, o programa mede a luz pelo centro da foto. "
+        "O programa mede a luz pelo centro da foto. "
         + "Confira as fotos em que o assunto está no canto."
       );
     }
@@ -882,6 +882,67 @@
     select.value = ov.group || "";
   }
 
+  /* FACES-NOTICE-BEGIN: how the search for faces is going. The state of the ensaio only comes
+     back after something she does, so while it says "procurando" it is read again here; only
+     `rostos` is taken from the answer, never the whole state over what she is doing. A search
+     may stand still (folder away): after some equal answers it is left alone. */
+  const FACES_WAIT_MS = 10000;
+  const FACES_MAX_SAME = 6;
+  const facesUi = { line: null, data: null, timer: null, same: 0 };
+
+  function facesText(faces) {
+    if (!faces) return "";
+    if (faces.estado === "indisponivel") {
+      return "Não foi possível procurar rostos nas fotos. O resto funciona como sempre.";
+    }
+    if (faces.estado !== "procurando") return "";
+    return "Rostos procurados em " + formatCount(faces.feitas) + " de "
+      + countWords(faces.total, "foto", "fotos") + ".";
+  }
+
+  function facesRender() {
+    const text = facesText((state.data || {}).rostos);
+    if (!facesUi.line) {
+      if (!text) return;
+      facesUi.line = document.createElement("p");
+      facesUi.line.setAttribute("role", "status");
+      facesUi.line.classList.add("ov-guide");
+      byId("ov-guide").after(facesUi.line);
+    }
+    const changed = facesUi.line.classList.contains("hidden") === Boolean(text);
+    facesUi.line.classList.toggle("hidden", !text);
+    saveSetText(facesUi.line, text);
+    if (changed && ovGridActive()) drawGrid();  /* the grid has another height now */
+  }
+
+  function facesWatch() {
+    if (facesUi.data !== state.data) {
+      facesUi.data = state.data;
+      facesUi.same = 0;
+    }
+    const faces = (state.data || {}).rostos;
+    if (facesUi.timer || !faces || faces.estado !== "procurando") return;
+    if (facesUi.same < FACES_MAX_SAME) facesUi.timer = setTimeout(facesAsk, FACES_WAIT_MS);
+  }
+
+  async function facesAsk() {
+    facesUi.timer = null;
+    if (!ovGridActive()) return;  /* coming back to the grid draws the head, which asks again */
+    const asked = state.data;
+    let faces = null;
+    try {
+      faces = (await requestServer(ovBase(), "GET")).rostos;
+    } catch (_e) {
+      /* counts as an equal answer */
+    }
+    if (state.data !== asked) return facesWatch();
+    const same = !faces || JSON.stringify(faces) === JSON.stringify(asked.rostos);
+    facesUi.same = same ? facesUi.same + 1 : 0;
+    if (faces) asked.rostos = faces;
+    if (ovGridActive()) renderOvHead();
+  }
+  /* FACES-NOTICE-END */
+
   function renderOvHead() {
     const r = ovSummary();
     byId("ov-summary").textContent = r ? ovSummaryText(r) : (ov.error ? "" : "Buscando as fotos…");
@@ -901,5 +962,7 @@
     byId("ov-empty").classList.toggle("hidden", !empty);
     byId("ov-error-text").textContent = ov.error;
     byId("ov-error").classList.toggle("hidden", !ov.error);
+    facesRender();
+    facesWatch();
   }
 

@@ -23,6 +23,9 @@ Só o que muda como se trabalha. O que virou regra, teste ou comando sai daqui. 
 | Teste que usa um lote, ficha ou versão "que ainda não existe" quebra quando ela nasce: usar número distante | L15 | Executor |
 | Procura automática precisa de caso com sósia, em que a resposta certa é "não achei": a procura da F59 acertava 199 de 199 e aceitava outra pessoa quando a certa sumia | L17 | Plano |
 | Botão novo no painel: medir no programa real, em 1366×768, o que ele empurra para fora, antes de entregar | L17 | Executor |
+| Regra de luz por cena precisa, no plano, da cena parecida em que nada deve mudar: palco e estúdio de fundo preto têm a mesma medida, e isso derrubou a F78 | L18 | Plano |
+| Regra de descarte escrita antes, com casos concretos, fez a retirada da F78 ser rápida e sem discussão. Toda ficha que mexe no automático leva uma | L18 | Plano |
+| Contrato entre servidor e tela: conferir frase por frase contra a ficha antes de despachar. Faltou o "maior rosto", e custou um reparo | L18 | Ondas |
 
 ## Como fechar uma lição
 

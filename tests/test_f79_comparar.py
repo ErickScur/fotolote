@@ -256,6 +256,43 @@ def test_the_second_face_from_the_left_with_crop_and_turn(pair):
     assert error((other["x"], other["y"]), there, (1024, 1536)) < 0.01
 
 
+BIG = box(0.55, 0.30, 0.20, 0.36)
+
+
+@pytest.mark.parametrize("turn", [0.0, 8.0])
+def test_the_largest_face_answers_its_number_from_the_left(pair, turn):
+    made, sid, a, b, rev = pair
+    keep(rev, a, BIG, LEFT)
+    keep(rev, b, shifted(BIG), shifted(LEFT))
+    if turn:
+        crop = {"rotate_deg": turn, "crop": [0.1, 0.1, 0.9, 0.9], "origem": "manual"}
+        save_geometry(made, sid, a, crop)
+    for photo in (a, b):
+        code, got, _ = face(made, sid, photo, a, "maior")
+        assert code == 200 and got["achou"], got
+        assert (got["rostos"], got["rosto"]) == (2, 1)
+    assert (got["ref_x"], got["ref_y"]) == tuple(face(made, sid, a, a, 1)[1][k] for k in "xy")
+
+
+def test_the_largest_face_is_the_largest_that_shows(pair):
+    """The crop leaves a strip of the big face: less of it shows than of the small one."""
+    made, sid, a, _b, rev = pair
+    keep(rev, a, box(0.20, 0.35, 0.30, 0.40), box(0.65, 0.40, 0.20, 0.35))
+    code, got, _ = face(made, sid, a, a, "maior")
+    assert code == 200 and got["rosto"] == 0
+    crop = {"rotate_deg": 0.0, "crop": [0.34, 0.0, 1.0, 1.0], "origem": "manual"}
+    save_geometry(made, sid, a, crop)
+    code, got, _ = face(made, sid, a, a, "maior")
+    assert code == 200 and (got["rostos"], got["rosto"]) == (2, 1)
+
+
+def test_no_face_to_be_the_largest(pair):
+    made, sid, a, b, rev = pair
+    keep(rev, a)
+    code, body, _ = face(made, sid, b, a, "maior")
+    assert code == 400 and body == {"erro": closeup.NO_FACE_TEXT, "rostos": 0}
+
+
 def test_a_click_answers_the_faces_too(pair):
     made, sid, a, b, _ = pair
     code, got, _ = ask(made, sid, b, a, x=0.4, y=0.5)
@@ -302,7 +339,16 @@ def test_a_photo_not_examined_does_not_claim_there_is_no_face(pair, monkeypatch,
 
 
 @pytest.mark.parametrize(
-    "extra", [{"rosto": -1}, {"rosto": True}, {"rosto": 1.0}, {"rosto": "0"}, {"x": 0.5}]
+    "extra",
+    [
+        {"rosto": -1},
+        {"rosto": True},
+        {"rosto": 1.0},
+        {"rosto": "0"},
+        {"rosto": "Maior"},
+        {"rosto": ""},
+        {"x": 0.5},
+    ],
 )
 def test_a_bad_face_number_is_refused(pair, extra):
     made, sid, a, b, _ = pair

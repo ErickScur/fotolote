@@ -279,9 +279,15 @@ test("Esc leaves close up first, then closes; a click and the button leave too",
 });
 
 test("Z opens at the centre of the active side, then at the last spot, and leaves", async () => {
-  const h = await near();
+  /* F79: Z asks for the largest face first; with no face it opens at the centre. */
+  const none = { erro: "Nenhum rosto achado nesta foto.", rostos: 0 };
+  const h = await near((a) =>
+    a.rosto === undefined ? answer(a) : { ok: false, status: 400, json: async () => none });
   await h.key("z");
-  assert.deepEqual([h.asked[0].referencia, h.asked[0].x, h.asked[0].y], ["p1", 0.5, 0.5]);
+  assert.deepEqual([h.asked[0].referencia, h.asked[0].rosto], ["p1", "maior"]);
+  assert.deepEqual(h.asked.slice(-2).map((a) => [a.photo, a.x, a.y]),
+    [["p1", 0.5, 0.5], ["p2", 0.5, 0.5]]);
+  assert.equal(isNear(h), true);
   await h.key("Z");
   assert.equal(isNear(h), false);
   await click(h, "right", 302, 152);

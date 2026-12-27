@@ -365,3 +365,45 @@ def test_the_turn_of_midnight(tmp_path):
     ) as rev:
         assert mark(rev)["diferenca"] == 300
         assert groups_of(rev) == [["b1"], ["a1"], ["a2"], ["b2"], ["a3"]]
+
+
+def said(rev, apply):
+    return mark(rev, apply=apply)["texto"].split("atrasado. ", 1)[1]
+
+
+def test_text_when_groups_change_place(tmp_path):
+    with shoot(tmp_path) as rev:
+        assert said(rev, False) == "3 grupos mudam de lugar."
+        assert said(rev, True) == "A ordem foi acertada. Use Desfazer para voltar."
+
+
+def test_text_when_only_the_order_inside_the_groups_changes(tmp_path):
+    with shoot(tmp_path) as rev:
+        order_inside(rev)
+        assert said(rev, False) == (
+            "Os grupos ficam no lugar; muda a ordem das fotos dentro deles."
+        )
+        assert said(rev, True) == (
+            "A ordem das fotos dentro dos grupos foi acertada. Use Desfazer para voltar."
+        )
+
+
+def test_text_when_the_order_she_sees_stays_the_same(tmp_path):
+    """One group per camera: groups are not mixed, so nothing on the screen moves."""
+    with shoot(tmp_path) as rev:
+        first, second = rev.get_state()["groups"][:2]  # b1, b2
+        rev.merge_groups(first["id"], second["id"])
+        for _ in range(2):  # a1, a2, a3
+            _, one, other = rev.get_state()["groups"][:3]
+            rev.merge_groups(one["id"], other["id"])
+        before = groups_of(rev)
+        assert before == [["b1", "b2"], ["a1", "a2", "a3"]]
+        assert said(rev, False) == (
+            "A ordem das fotos não muda na tela. Só a diferença entre os relógios fica guardada."
+        )
+        assert said(rev, True) == (
+            "A ordem das fotos não mudou na tela. A diferença entre os relógios foi guardada. "
+            "Use Desfazer para voltar."
+        )
+        assert groups_of(rev) == before
+        assert said(rev, True) == "A ordem das fotos não muda. Nada mudou."

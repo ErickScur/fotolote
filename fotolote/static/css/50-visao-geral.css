@@ -292,6 +292,15 @@
   white-space: nowrap;
 }
 
+/* RELOGIO: with one more button it does not fit in 1280; it breaks instead of cutting. */
+.selection-bar:has(#btn-clock:not(.hidden)) {
+  flex-wrap: wrap;
+}
+
+.selection-bar:has(#btn-clock:not(.hidden)) .sel-source {
+  flex: 1 1 0;
+}
+
 .bulk-result {
   background: var(--ok-surface);
 }

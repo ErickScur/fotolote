@@ -510,7 +510,7 @@
     const extra = [applySourceText(photo)];
     if (reach.medida === "centro" || reach.medida === "mista") {
       extra.push(
-        "Sem detecção de rosto, o programa mede a luz pelo centro da foto. "
+        "O programa mede a luz pelo centro da foto. "
         + "Confira as fotos em que o assunto está no canto."
       );
     }

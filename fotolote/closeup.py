@@ -191,12 +191,28 @@ def box_at(boxes, point):
 
 
 def face_points(boxes, width, height, geo):
-    """(x, y) of each face on the photo as shown, left to right; a face cut away is left out."""
-    points = (
-        to_shown((b["x"] + b["w"] / 2, b["y"] + FACE_HEIGHT * b["h"]), width, height, geo)
-        for b in boxes
-    )
-    return sorted(p for p in points if 0 <= p[0] <= 1 and 0 <= p[1] <= 1)
+    """(x, y) of each face on the photo as shown, left to right, and the number of the largest.
+
+    A face cut away is left out; the size is that of what shows after crop and turn.
+    """
+    faces = []
+    for b in boxes:
+        middle = (b["x"] + b["w"] / 2, b["y"] + FACE_HEIGHT * b["h"])
+        point = to_shown(middle, width, height, geo)
+        if not (0 <= point[0] <= 1 and 0 <= point[1] <= 1):
+            continue
+        corners = (
+            to_shown((x, y), width, height, geo)
+            for x in (b["x"], b["x"] + b["w"])
+            for y in (b["y"], b["y"] + b["h"])
+        )
+        area = 1.0
+        for axis in zip(*corners, strict=True):
+            area *= min(max(axis), 1) - max(min(axis), 0)
+        faces.append((point, area))
+    faces.sort()
+    largest = max(range(len(faces)), key=lambda n: faces[n][1], default=0)
+    return [point for point, _ in faces], largest
 
 
 def relocate(

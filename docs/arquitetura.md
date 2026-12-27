@@ -23,7 +23,7 @@ Teste: `tests/test_<módulo>.py`, salvo indicação.
 | `fotolote/` | Faz | Entradas principais | Teste |
 |---|---|---|---|
 | `__main__`, `__main_app__` | CLI do inventário; entrada do executável | `main`, `run` | `inventory_cli`, `f27_launcher` |
-| `alerts` | Medidas por foto e detector facial opcional (sem OpenCV nas dependências) | `YuNetFaceDetector`, `evaluate_alerts` | |
+| `alerts` | Medidas por foto e rostos (OpenCV e YuNet, modelo em `fotolote/modelos/`); caixas na foto como aparece | `YuNetFaceDetector`, `find_faces`, `faces_as_shown`, `evaluate_alerts` | |
 | `applog`, `diagnostics` | Log e pacote sem dados privados | `log_event`, `sanitize`, `build_package` | |
 | `archive` | Religar pasta, cópia e restauração | `RelinkManager`, `RestoreManager` | |
 | `autoadjust` | Adaptar foto à referência | `adapt`, `solve_exposure` | |
@@ -33,7 +33,7 @@ Teste: `tests/test_<módulo>.py`, salvo indicação.
 | `export` | JPEG final, retomável e seguro | `run_export`, `run_export_multi`, `summarize` | `export`, `export_cli` |
 | `features` | Medidas na miniatura linear | `linear_thumbnail`, `measure`, `subject` | |
 | `folderpicker`, `frozen` | Diálogo nativo; caminhos no executável | `pick_folder`, `static_dir` | |
-| `groups`, `regroup` | Grupos de luz; juntar parecidos | `build`, `join_similar`, `RegroupManager` | |
+| `groups`, `regroup` | Grupos de luz; juntar parecidos; relógio das câmeras | `build`, `join_similar`, `clock`, `RegroupManager` | |
 | `inventory`, `opening`, `selection` | Manifesto, leitura única, escolha de arquivos | `scan`, `gather`, `SelectionManager` | `selection` em `f32` |
 | `launcher` | Instância única, pasta de dados, janela | `main`, `acquire_lock` | |
 | `learning`, `learnstore`, `learner` | Modelo, exemplos e perfis, thread | `fit`, `personalize`, `train`, `Learner` | também `learning_use` |
@@ -44,7 +44,7 @@ Teste: `tests/test_<módulo>.py`, salvo indicação.
 | `queue` | Fila de gravação | `QueueStore`, `QueueRunner` | |
 | `session` | SQLite: receitas, Desfazer, lote, biblioteca | `create_session`, `load_session`, `ReviewSession` | `session`, `library` |
 | `even` | Igualar luz e calor de uma rajada: sequências, degrau na captura, medida do quadro por blocos | `sequences`, `targets` | `f54_igualar` |
-| `closeup` | Ver de perto: achar o mesmo detalhe em outra foto, com ida e volta; ponto entre tela e original | `find`, `relocate` | `f59_perto` |
+| `closeup` | Ver de perto: achar o mesmo detalhe em outra foto, com ida e volta; ponto entre tela e original; rostos em ordem | `find`, `relocate`, `face_points` | `f59_perto` |
 | `stacks` | Fotos parecidas | `build`, `sharpness` | |
 | `tone` | Proposta e aplicação de tom e cor | `propose`, `fit`, `resolve`, `apply` | |
 | `web` | HTTP local | `create_server`, `ExportManager`, `OpenJobManager` | |
@@ -81,7 +81,7 @@ Tela: `tests/review_ui.test.cjs` (Node, um DOM falso `harness()`).
 - Parecidas `STACKS-UI`; biblioteca `F33-BEGIN: "Seus`; seletor `F32-`; aplicar `F36-`, `F21-UI`
 - Modelos `PRESETS-SIMPLE`; corte `CROP-UI`; juntar `F31-`; detalhe `DETALHE-`
 - Foco `FOCUS-UI`; atualização `UPDATE-UI`; presença `PRESENCA`; partida `libStart`
-- Escolher por teclado: `walkFrom` em `js/20`; ajuste por tecla e barra de somar: `js/86`; modelos dela: `js/70`; conta-gotas e luz pelo rosto: `PICKS` e `whiteAsk` em `js/68`; ver de perto: `nearAsk` em `js/56`
+- Escolher por teclado: `walkFrom` em `js/20`; ajuste por tecla e barra de somar: `js/86`; modelos dela: `js/70`; conta-gotas e luz pelo rosto: `PICKS` e `whiteAsk` em `js/68`; ver de perto: `nearAsk` e `nextFace` em `js/56`; relógio: `RELOGIO` em `js/36`; aviso dos rostos: `FACES-NOTICE` em `js/32`
 - Sem marca: `function requestServer`, `function scheduleDraftPreview`, `function setStep`, `renderAll`
 
 `TELA-RAPIDA`, `VIEWER-ZOOM`, `F33` e `F34` se repetem: inclua o texto após o nome.
