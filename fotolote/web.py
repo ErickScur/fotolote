@@ -43,6 +43,7 @@ from . import (
     session,
     tone,
     update,
+    vez,
 )
 from . import queue as fila
 from .color import SRGB
@@ -1327,8 +1328,14 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         log_dir=None,
         diagnostics_dir=None,
         queue_options=None,
+        listener=None,
     ):
-        super().__init__(server_address, handler_cls)
+        super().__init__(server_address, handler_cls, bind_and_activate=listener is None)
+        if listener is not None:  # F85: the socket the launcher already has listening
+            self.socket.close()
+            self.socket = listener
+            self.server_address = listener.getsockname()
+            self.server_name, self.server_port = self.server_address[:2]
         from .selection import SelectionManager
 
         self.selections = SelectionManager()
@@ -1568,6 +1575,7 @@ class FotoloteHTTPServer(ThreadingHTTPServer):
         self.relinks.shutdown()
         self.restores.shutdown()
         self.learner.shutdown()  # F09: never waits for the work
+        self.cache.close()  # F84: no more bases made in the background
         busy = self.queue.shutdown(self.queue_timeout)
         busy = busy | self.exports.shutdown()
         with self._lock:
@@ -1845,9 +1853,17 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, rev.get_state())
                 return
 
+            m_size = re.fullmatch(
+                r"/api/sessions/([A-Za-z0-9_]+)/photos/([A-Za-z0-9_]+)/tamanho", path
+            )
+            if m_size:
+                self._handle_size(*m_size.groups())
+                return
+
             m_prev = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)/preview/([A-Za-z0-9_]+)", path)
             if m_prev:
                 sid, source_id = m_prev.group(1), m_prev.group(2)
+                vez.marcar()  # F84: the screen goes first
                 variant = (query.get("variant") or ["after"])[0]
                 asked_size = (query.get("size") or [None])[0]
                 if asked_size not in (None, "detalhe"):
@@ -1871,6 +1887,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                         controls=info["controls"],
                         variant=variant,
                         size=None if asked_size is None else preview.DETAIL_SIZE,
+                        prepare=True,
                     )
                 self._send_bytes(
                     200,
@@ -2062,6 +2079,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 r"/api/sessions/([A-Za-z0-9_]+)/photos/([A-Za-z0-9_]+)/recorte", path
             )
             if m_crop:
+                vez.marcar()
                 self._handle_crop(m_crop.group(1), m_crop.group(2), payload)
                 return
 
@@ -2069,7 +2087,14 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 r"/api/sessions/([A-Za-z0-9_]+)/photos/([A-Za-z0-9_]+)/de-perto", path
             )
             if m_close:
+                vez.marcar()  # asked when she compares
                 self._handle_closeup(m_close.group(1), m_close.group(2), payload)
+                return
+
+            m_base = re.fullmatch(r"/api/sessions/([A-Za-z0-9_]+)/base/([A-Za-z0-9_]+)", path)
+            if m_base:
+                vez.marcar()
+                self._handle_base(m_base.group(1), m_base.group(2), payload)
                 return
 
             m_draft_prev = re.fullmatch(
@@ -2077,6 +2102,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
             )
             if m_draft_prev:
                 sid, source_id = m_draft_prev.group(1), m_draft_prev.group(2)
+                vez.marcar()
                 rev = self.server.get_session(sid)
                 info = rev.get_source_for_preview(
                     source_id, draft_controls=payload.get("controls") or {}
@@ -2087,6 +2113,10 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 # replaced is not drawn. Other previews on this route (the crop picture, the
                 # preview of an alert fix) are always drawn (REPARO-RASCUNHO).
                 light = payload.get("ultimo_vale") is True  # F46: the slider draft
+                asked_size = payload.get("tamanho")
+                if asked_size not in (None, "detalhe"):
+                    self._send_json(400, {"erro": "Tamanho de prévia inválido."})
+                    return
 
                 def draw():
                     with _saying_why(PREVIEW_FAILED_TEXT):
@@ -2098,6 +2128,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                             info["sha256"],
                             controls=info["controls"],
                             variant="after",
+                            size=None if asked_size is None else preview.DETAIL_SIZE,
                             draft=light,
                         )[1]
 
@@ -2129,6 +2160,7 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 r"/api/sessions/([A-Za-z0-9_]+)/photos/([A-Za-z0-9_]+)/controls", path
             )
             if m_photo_ctrl:
+                vez.marcar()
                 rev = self.server.get_session(m_photo_ctrl.group(1))
                 updated = rev.apply_individual_controls(
                     m_photo_ctrl.group(2), payload.get("controls") or {}
@@ -2762,6 +2794,47 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
 
     # CONTA-GOTAS-END
 
+    # BASE-PLACA-BEGIN: what the window's graphics card starts from, and the size of the photo
+    def _handle_base(self, session_id, source_id, payload):
+        asked, controls = payload.get("tamanho"), payload.get("controls")
+        if asked not in (None, "detalhe") or not (controls is None or type(controls) is dict):
+            self._send_json(400, {"erro": BAD_BODY_TEXT})
+            return
+        rev = self.server.get_session(session_id)
+        info = rev.get_source_for_preview(source_id, draft_controls=controls or {})
+        gains = (info["controls"].get("wb") or {}).get("gains") or [1.0, 1.0, 1.0]
+        with _saying_why(PREVIEW_FAILED_TEXT):
+            data, width, height = self.server.cache.gpu_base(
+                info["source_dir"],
+                info["rel_path"],
+                info["kind"],
+                info["sha256"],
+                info["controls"].get("geometry"),
+                None if asked is None else preview.DETAIL_SIZE,
+            )
+        meta = {"v": 1, "formato": "rgb16f", "largura": width, "altura": height}
+        meta["ganhos"] = [float(gain) for gain in gains]
+        self._send_bytes(
+            200,
+            "application/octet-stream",
+            data,
+            extra_headers={"Cache-Control": "no-store", "X-Fotolote-Base": json.dumps(meta)},
+        )
+
+    def _handle_size(self, session_id, source_id):
+        """Size of the recorded photo, after crop and turn; reads only the file's header."""
+        rev = self.server.get_session(session_id)
+        info = rev.get_source_for_preview(source_id)
+        with _saying_why(PREVIEW_FAILED_TEXT):
+            self._check_unchanged(info)
+            width, height = session.ReviewSession._frame_size(
+                info["source_dir"] / info["rel_path"], info["kind"]
+            )
+            width, height = preview.shaped_size(width, height, info["controls"].get("geometry"))
+        self._send_json(200, {"largura": width, "altura": height})
+
+    # BASE-PLACA-END
+
     # DETALHE-BEGIN: a piece of the photo at 100%, never under the server lock
     def _handle_crop(self, session_id, source_id, payload):
         try:
@@ -3263,7 +3336,12 @@ def create_server(
     log_dir=None,
     diagnostics_dir=None,
     queue_options=None,
+    listener=None,
 ):
+    """`listener`: a socket already bound to 127.0.0.1 and listening, used instead of a new
+    one (`host` and `port` are then ignored)."""
+    if listener is not None:
+        host, port = listener.getsockname()[:2]
     if host != "127.0.0.1":
         raise ValueError("O servidor local só pode escutar em 127.0.0.1")
     if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
@@ -3289,6 +3367,7 @@ def create_server(
         log_dir=log_dir,
         diagnostics_dir=diagnostics_dir,
         queue_options=queue_options,
+        listener=listener,
     )
 
 
