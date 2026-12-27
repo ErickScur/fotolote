@@ -59,6 +59,7 @@ SCREEN_PARTS = {
             "08-aprendizado.js",
             "12-salvamento.js",
             "16-imagens.js",
+            "18-motor-grafico.js",
             "20-grupos-e-foto.js",
             "24-tira-e-paineis.js",
             "28-ajuste-guardado.js",
