@@ -1,7 +1,10 @@
   /* MOTOR-GRAFICO-BEGIN: light and colour of the photo on show, worked out by the graphics card
      of the window. It repeats tone._toned, vibrance, black and white and develop.encode; noise
-     and sharpening come with the picture of the server. Every answer of `false` means: ask the
-     server, as before. Nothing is asked of the card until someone calls. */
+     and sharpening come with the picture of the server. The card draws on a canvas of its own, at
+     the size of the base; the canvas of the photo gets a 2D copy with the dots it takes on the
+     screen: shrunk by the page instead, fine texture would not look as it does in the picture.
+     Every answer of `false` means: ask the server, as before. Nothing is asked of the card until
+     someone calls. */
   const motorGrafico = (function () {
     const EMULATED = /swiftshader|basic render|llvmpipe|softpipe|software|warp/i;
     /* the numbers of tone.py */
@@ -87,8 +90,12 @@ void main() {
 
     let usable = null;  /* whether the card of this window serves; asked once */
     let failures = 0;   /* lost context or a refusal of the card; the second one ends it */
-    let screen = null;  /* the canvas of the photo and its context */
+    let screen = null;  /* the canvas of the photo and its 2D context */
+    let pen = null;
+    let card = null;    /* the canvas of the card, never on the page, and its context */
     let gl = null;
+    let dots = null;    /* {width, height} the photo takes on the screen; null: not laid out */
+    let last = null;    /* the controls of the drawing on show */
     let program = null;
     let uniforms = null;
     let texture = null;
@@ -119,7 +126,7 @@ void main() {
     }
 
     function forget() {
-      base = null;
+      base = last = null;
       if (screen) {
         screen.removeAttribute("data-desenho");
         screen.removeAttribute("data-base");
@@ -131,31 +138,34 @@ void main() {
       if (!screen) return;
       if (texture) gl.deleteTexture(texture);
       texture = null;
-      screen.width = screen.height = 1;
+      card.width = card.height = screen.width = screen.height = 1;
     }
 
     function listen(canvas) {
-      if (canvas.motorOuvido) return;
-      canvas.motorOuvido = true;
       canvas.addEventListener("webglcontextlost", function (event) {
         event.preventDefault();  /* without this the browser never gives the context back */
         failures += 1;
-        if (canvas !== screen) return;
         forget();
         program = texture = null;
+        /* the page listens where the photo is */
+        screen.dispatchEvent(new Event("webglcontextlost"));
       });
     }
 
     function attach(canvas) {
       if (canvas === screen) return true;
       soltar();
-      if (program) gl.deleteProgram(program);
-      program = null;
       screen = null;
-      gl = canvas.getContext("webgl2", CONTEXT);
-      if (!gl) return false;
+      const made = canvas.getContext("2d");
+      if (!made) return false;
+      if (!gl) {
+        card = document.createElement("canvas");
+        gl = card.getContext("webgl2", CONTEXT);
+        if (!gl) return false;
+        listen(card);
+      }
       screen = canvas;
-      listen(canvas);
+      pen = made;
       return true;
     }
 
@@ -218,8 +228,8 @@ void main() {
           gl.getParameter(gl.MAX_VIEWPORT_DIMS)[0], gl.getParameter(gl.MAX_VIEWPORT_DIMS)[1]);
         if (width > limit || height > limit) return false;
         if (!program && !build()) return failed();
-        screen.width = width;
-        screen.height = height;
+        card.width = width;
+        card.height = height;
         if (gl.drawingBufferWidth !== width || gl.drawingBufferHeight !== height) {
           soltar();
           return false;
@@ -291,14 +301,56 @@ void main() {
         gl.uniform1f(uniforms.uVibracao, c.vibrance);
         gl.uniform1i(uniforms.uPB, c.bw ? 1 : 0);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
+        copy();
       } catch (_e) {
         return false;
       }
+      last = c;
       screen.setAttribute("data-desenho", JSON.stringify(c));
       screen.setAttribute("data-base", base.width + "x" + base.height);
       return true;
     }
 
-    return { disponivel: disponivel, carregar: carregar, desenhar: desenhar, soltar: soltar };
+    /* The size of the copy: the dots on the screen when that shrinks the base, else the base. */
+    function sized() {
+      return dots && dots.width < base.width ? dots : base;
+    }
+
+    function copy() {
+      const size = sized();
+      if (screen.width !== size.width || screen.height !== size.height) {
+        screen.width = size.width;
+        screen.height = size.height;
+      }
+      pen.imageSmoothingQuality = "medium";  /* as an <img> is shrunk; a new size forgets it */
+      pen.drawImage(card, 0, 0, size.width, size.height);
+    }
+
+    /* The canvas was just laid over `img`: it takes the same whole dots of the screen the browser
+       gives that picture, and a drawing already on show is made again for a new size. */
+    function assentar(canvas, img) {
+      if (!disponivel()) return;  /* without a card nothing is ever drawn there */
+      const box = img.getBoundingClientRect();
+      if (!(box.width > 0 && box.height > 0)) return;
+      const ratio = window.devicePixelRatio || 1;
+      const left = Math.round(box.left * ratio);
+      const top = Math.round(box.top * ratio);
+      dots = {
+        width: Math.max(1, Math.round(box.right * ratio) - left),
+        height: Math.max(1, Math.round(box.bottom * ratio) - top),
+      };
+      canvas.style.left = (parseFloat(img.style.left) || 0) + left / ratio - box.left + "px";
+      canvas.style.top = (parseFloat(img.style.top) || 0) + top / ratio - box.top + "px";
+      canvas.style.width = dots.width / ratio + "px";
+      canvas.style.height = dots.height / ratio + "px";
+      if (!last || canvas !== screen) return;
+      const size = sized();
+      if (screen.width !== size.width || screen.height !== size.height) desenhar(last);
+    }
+
+    return {
+      disponivel: disponivel, carregar: carregar, desenhar: desenhar, soltar: soltar,
+      assentar: assentar,
+    };
   }());
   /* MOTOR-GRAFICO-END */

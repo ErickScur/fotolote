@@ -170,6 +170,16 @@ test("the canvas gets the same style as the adjusted picture", () => {
   assert.equal(canvas.classList.contains("viewer-box"), true);
 });
 
+test("the engine places the canvas over the adjusted picture at every layout", () => {
+  const p = page();
+  const placed = [];
+  p.context.motorGrafico = { assentar: (canvas, img) => placed.push([canvas, img]) };
+  p.context.viewerLayout();
+  assert.ok(placed.length > 0);
+  assert.equal(placed.at(-1)[0], p.byId("canvas-after"));
+  assert.equal(placed.at(-1)[1], p.byId("img-after"));
+});
+
 test("the viewer wants the detail only when zoomed on step 2", () => {
   const p = page();
   assert.equal(p.context.viewerWantsDetail(), false);
@@ -553,3 +563,65 @@ for (const [name, act] of Object.entries(changes)) {
     assert.equal(p.of("crop").length, 2);
   });
 }
+
+/* "Is it saved?" with the real functions, and controls that only stop at their steps like the
+   browser's: the automatic edit keeps values in between. */
+function savedCheck(controls) {
+  const source = (file, name) => {
+    const text = fs.readFileSync("fotolote/static/js/" + file, "utf8").replace(/\r\n/g, "\n");
+    const from = text.indexOf("  function " + name + "(");
+    return text.slice(from, text.indexOf("\n  }\n", from) + 4);
+  };
+  const elements = new Map();
+  const byId = (id) => {
+    if (!elements.has(id)) {
+      const step = id === "ctrl-exposure" ? 0.05 : 1;
+      const min = id === "ctrl-exposure" ? -3 : -100;
+      let value = "0";
+      const input = element();
+      Object.defineProperty(input, "value", {
+        get: () => value,
+        set: (x) => {
+          const at = min + Math.round((Number(x) - min) / step) * step;
+          value = String(Number(at.toFixed(2)));
+        },
+      });
+      elements.set(id, input);
+    }
+    return elements.get(id);
+  };
+  const context = { state: {}, byId, auto: { touched: null, failed: new Map() } };
+  vm.createContext(context);
+  vm.runInContext(["readSliders", "populateSliders", "vibranceSync"]
+    .map((name) => source("16-imagens.js", name)).join("\n")
+    + source("28-ajuste-guardado.js", "autosaveMatches"), context);
+  const photo = { id: "p1", controls };
+  context.populateSliders(controls);
+  return { context, photo, matches: () => context.autosaveMatches(photo) };
+}
+
+const AUTOMATIC = { exposure_ev: 0.964, shadows: 0.1234, highlights: 0.375, temperature: -0.0551 };
+
+test("a value saved between two steps of its control counts as saved", () => {
+  assert.equal(savedCheck(AUTOMATIC).matches(), true);
+  assert.equal(savedCheck({ exposure_ev: 0.975, highlights: 0.125 }).matches(), true);
+  const moved = savedCheck(AUTOMATIC);
+  moved.context.byId("ctrl-exposure").value = "1.00";
+  assert.equal(moved.matches(), false);
+  const shadows = savedCheck(AUTOMATIC);
+  shadows.context.byId("ctrl-shadows").value = "13";
+  assert.equal(shadows.matches(), false);
+});
+
+test("while she holds a control, or after its save failed, it is not saved", () => {
+  const held = savedCheck(AUTOMATIC);
+  held.context.auto.touched = { photoId: "p1", keys: { exposure_ev: true } };
+  assert.equal(held.matches(), false);
+  held.context.auto.touched = { photoId: "p2", keys: { exposure_ev: true } };
+  assert.equal(held.matches(), true, "of another photo");
+  held.context.auto.touched = { photoId: "p1", keys: { det_sharpen: true } };
+  assert.equal(held.matches(), true, "the light stays saved while she moves the detail");
+  const failed = savedCheck(AUTOMATIC);
+  failed.context.auto.failed.set("p1", { exposure_ev: 0.95 });
+  assert.equal(failed.matches(), false);
+});

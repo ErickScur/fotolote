@@ -1,5 +1,6 @@
 /* F81, contract C4: the drawing engine on the card, with a WebGL that only writes down what was
-   asked of it. The colours themselves are compared in Edge, not here. */
+   asked of it. The card draws on a canvas of its own; the canvas of the photo gets a 2D copy. The
+   colours themselves, and how the copy looks on the screen, are compared in Edge, not here. */
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -60,8 +61,16 @@ function fakeGl(card, canvas) {
 function fakeCanvas(card) {
   const listeners = {};
   const canvas = {
-    width: 300, height: 150, attributes: {}, gl: null, asked: null,
+    width: 300, height: 150, attributes: {}, style: {}, gl: null, asked: null, copies: [],
     getContext(kind, options) {
+      if (kind === "2d") {
+        const pen = {
+          drawImage(source, x, y, w, h) {
+            canvas.copies.push({ source, at: [x, y, w, h], quality: pen.imageSmoothingQuality });
+          },
+        };
+        return pen;
+      }
       if (kind !== "webgl2" || !card.webgl) return null;
       canvas.asked = options;
       if (!canvas.gl) canvas.gl = fakeGl(card, canvas);
@@ -70,6 +79,7 @@ function fakeCanvas(card) {
     addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
     setAttribute(name, value) { canvas.attributes[name] = String(value); },
     removeAttribute(name) { delete canvas.attributes[name]; },
+    dispatchEvent(event) { (listeners[event.type] || []).forEach((fn) => fn(event)); },
     fire(type) {
       const event = { prevented: false, preventDefault() { event.prevented = true; } };
       (listeners[type] || []).forEach((fn) => fn(event));
@@ -98,8 +108,13 @@ function setup(over) {
       return canvas;
     },
   };
-  const motor = new Function("document", `${SOURCE}\nreturn motorGrafico;`)(document);
-  return { motor, card, made, canvas: fakeCanvas(card) };
+  const window = { devicePixelRatio: 1 };
+  const motor = new Function("document", "window", `${SOURCE}\nreturn motorGrafico;`)(
+    document, window);
+  /* made[0] is the probe; the next one is the canvas the card draws on */
+  const env = { motor, card, made, window, canvas: fakeCanvas(card) };
+  Object.defineProperty(env, "drawer", { get: () => made[1] });
+  return env;
 }
 
 const head = (over) => Object.assign(
@@ -149,24 +164,24 @@ for (const name of [
 test("it asks the browser to refuse a slow context", () => {
   const env = setup();
   assert.equal(load(env), true);
-  assert.equal(env.canvas.asked.failIfMajorPerformanceCaveat, true);
+  assert.equal(env.drawer.asked.failIfMajorPerformanceCaveat, true);
   assert.equal(env.made[0].asked.failIfMajorPerformanceCaveat, true);
 });
 
 test("an odd and tall base goes to the card byte by byte", () => {
   const env = setup();
   assert.equal(load(env), true);
-  assert.deepEqual([env.canvas.width, env.canvas.height], [401, 601]);
-  assert.equal(env.canvas.gl.align, 1);
-  assert.deepEqual([env.canvas.gl.upload.w, env.canvas.gl.upload.h], [401, 601]);
-  assert.equal(env.canvas.gl.upload.data.length, 401 * 601 * 3);
+  assert.deepEqual([env.drawer.width, env.drawer.height], [401, 601]);
+  assert.equal(env.drawer.gl.align, 1);
+  assert.deepEqual([env.drawer.gl.upload.w, env.drawer.gl.upload.h], [401, 601]);
+  assert.equal(env.drawer.gl.upload.data.length, 401 * 601 * 3);
 });
 
 test("bytes may come as a view of the answer", () => {
   const env = setup();
   const h = head();
   assert.equal(env.motor.carregar(env.canvas, h, new Uint8Array(bytes(h))), true);
-  assert.equal(env.canvas.gl.upload.data.length, 401 * 601 * 3);
+  assert.equal(env.drawer.gl.upload.data.length, 401 * 601 * 3);
 });
 
 const REFUSED = {
@@ -191,7 +206,7 @@ for (const [label, [header, data]] of Object.entries(REFUSED)) {
     const given = data === undefined ? (header ? bytes(header) : new ArrayBuffer(6)) : data;
     assert.equal(env.motor.carregar(env.canvas, header, given), false);
     assert.equal(env.motor.desenhar(SLIDERS), false);
-    assert.equal(env.canvas.gl.textures.size, 0);
+    assert.equal(env.drawer.gl.textures.size, 0);
     assert.deepEqual(env.canvas.attributes, {});
     assert.equal(env.motor.disponivel(), true);
   });
@@ -208,7 +223,7 @@ test("drawing writes on the canvas what was drawn and on which base", () => {
   load(env);
   assert.deepEqual(env.canvas.attributes, {});
   assert.equal(env.motor.desenhar(SLIDERS), true);
-  assert.equal(env.canvas.gl.draws, 1);
+  assert.equal(env.drawer.gl.draws, 1);
   assert.deepEqual(JSON.parse(env.canvas.attributes["data-desenho"]), SLIDERS);
   assert.equal(env.canvas.attributes["data-base"], "401x601");
 });
@@ -224,7 +239,7 @@ test("the gains of the photo, warmth, tint and Exposure go in one gain", () => {
     (green / light) * 2,
     0.5 * 2 ** -0.35 * (side / light) * 2,
   ];
-  env.canvas.gl.uniforms.uGanho.forEach((v, i) => assert.ok(Math.abs(v - wanted[i]) < 1e-9));
+  env.drawer.gl.uniforms.uGanho.forEach((v, i) => assert.ok(Math.abs(v - wanted[i]) < 1e-9));
 });
 
 test("values past the limits are held at the limits of the program", () => {
@@ -235,20 +250,20 @@ test("values past the limits are held at the limits of the program", () => {
     temperature: 0, tint: 0, vibrance: -3, bw: 1,
   };
   assert.equal(env.motor.desenhar(wild), true);
-  assert.deepEqual(env.canvas.gl.uniforms.uGanho, [32, 8, 2]);
+  assert.deepEqual(env.drawer.gl.uniforms.uGanho, [32, 8, 2]);
   assert.deepEqual(JSON.parse(env.canvas.attributes["data-desenho"]), {
     exposure_ev: 3, highlights: -1, shadows: 1, whites: 1, blacks: -1, contrast: 1,
     temperature: 0, tint: 0, vibrance: -1, bw: true,
   });
   env.motor.desenhar({ exposure_ev: -9 });
-  assert.deepEqual(env.canvas.gl.uniforms.uGanho, [0.5, 0.125, 0.03125]);
+  assert.deepEqual(env.drawer.gl.uniforms.uGanho, [0.5, 0.125, 0.03125]);
 });
 
 test("each control reaches the card, black and white included", () => {
   const env = setup();
   load(env);
   env.motor.desenhar(Object.assign({}, SLIDERS, { bw: true }));
-  const u = env.canvas.gl.uniforms;
+  const u = env.drawer.gl.uniforms;
   assert.deepEqual(
     [u.uSombras, u.uRealces, u.uBrancos, u.uPretos, u.uContraste, u.uVibracao, u.uPB],
     [0.2, -0.3, 0.1, -0.1, 0.5, 0.6, 1],
@@ -262,7 +277,7 @@ for (const bad of [NaN, Infinity, "1"]) {
     load(env);
     assert.equal(env.motor.desenhar({ shadows: bad }), false);
     assert.equal(env.motor.desenhar(null), false);
-    assert.equal(env.canvas.gl.draws, 0);
+    assert.equal(env.drawer.gl.draws, 0);
   });
 }
 
@@ -271,11 +286,11 @@ test("one photo at a time, and letting go gives the memory back", () => {
   load(env);
   env.motor.desenhar(SLIDERS);
   load(env, { largura: 1024, altura: 683 });
-  assert.equal(env.canvas.gl.textures.size, 1);
+  assert.equal(env.drawer.gl.textures.size, 1);
   assert.deepEqual(env.canvas.attributes, {});
   env.motor.desenhar(SLIDERS);
   env.motor.soltar();
-  assert.equal(env.canvas.gl.textures.size, 0);
+  assert.equal(env.drawer.gl.textures.size, 0);
   assert.deepEqual([env.canvas.width, env.canvas.height], [1, 1]);
   assert.deepEqual(env.canvas.attributes, {});
   assert.equal(env.motor.desenhar(SLIDERS), false);
@@ -290,7 +305,7 @@ test("another canvas takes the photo and the first one is emptied", () => {
   const first = env.canvas;
   env.canvas = fakeCanvas(env.card);
   assert.equal(load(env), true);
-  assert.equal(first.gl.textures.size, 0);
+  assert.equal(env.drawer.gl.textures.size, 1);
   assert.equal(first.width, 1);
 });
 
@@ -304,18 +319,18 @@ test("a lost context stops the drawing, allows one more try and ends at the seco
   const env = setup();
   load(env);
   env.motor.desenhar(SLIDERS);
-  const event = env.canvas.lose();
+  const event = env.drawer.lose();
   assert.equal(event.prevented, true);
   assert.equal(env.motor.desenhar(SLIDERS), false);
   assert.deepEqual(env.canvas.attributes, {});
   assert.equal(load(env), false);
   assert.equal(env.motor.disponivel(), true);
-  env.canvas.restore();
+  env.drawer.restore();
   assert.equal(load(env), true);
   assert.equal(env.motor.desenhar(SLIDERS), true);
-  env.canvas.lose();
+  env.drawer.lose();
   assert.equal(env.motor.disponivel(), false);
-  env.canvas.restore();
+  env.drawer.restore();
   assert.equal(load(env), false);
   assert.equal(env.motor.desenhar(SLIDERS), false);
 });
@@ -323,16 +338,16 @@ test("a lost context stops the drawing, allows one more try and ends at the seco
 test("a context found lost before its notice draws nothing", () => {
   const env = setup();
   load(env);
-  env.canvas.gl.lost = true;
+  env.drawer.gl.lost = true;
   assert.equal(env.motor.desenhar(SLIDERS), false);
 });
 
 test("a card that turned emulated after a loss is refused", () => {
   const env = setup();
   load(env);
-  env.canvas.lose();
+  env.drawer.lose();
   env.card.name = "Google SwiftShader";
-  env.canvas.restore();
+  env.drawer.restore();
   assert.equal(load(env), false);
   assert.equal(env.motor.disponivel(), false);
 });
@@ -343,8 +358,65 @@ for (const [label, over] of [["refuses the photo", { uploadError: 1285 }],
     const env = setup(over);
     assert.equal(load(env), false);
     assert.equal(env.motor.disponivel(), true);
-    assert.equal(env.canvas.gl.textures.size, 0);
+    assert.equal(env.drawer.gl.textures.size, 0);
     assert.equal(load(env), false);
     assert.equal(env.motor.disponivel(), false);
   });
 }
+
+/* The canvas of the photo lies over the picture; shrunk by the page it would look different, so
+   it takes the dots of the screen that picture takes and the copy is shrunk into them. */
+const picture = (left, top, width, height) => ({
+  style: { left: "4.00px", top: "6.00px", width: width + "px", height: height + "px" },
+  getBoundingClientRect: () => ({
+    left, top, width, height, right: left + width, bottom: top + height,
+  }),
+});
+
+test("the copy has the dots the picture has on the screen, filtered like a picture", () => {
+  const env = setup();
+  env.window.devicePixelRatio = 1.25;
+  load(env, { largura: 2400, altura: 1600 });
+  env.motor.assentar(env.canvas, picture(10.37, 10.61, 613.25, 409));
+  env.motor.desenhar(SLIDERS);
+  assert.deepEqual([env.canvas.width, env.canvas.height], [767, 512]);
+  const copy = env.canvas.copies.at(-1);
+  assert.equal(copy.source, env.drawer);
+  assert.deepEqual(copy.at, [0, 0, 767, 512]);
+  assert.equal(copy.quality, "medium");
+  assert.deepEqual([env.drawer.width, env.drawer.height], [2400, 1600]);
+  assert.equal(env.canvas.attributes["data-base"], "2400x1600");
+  /* it starts on a whole dot: 10.37 px at 1.25 is dot 13, 10.4 px */
+  assert.ok(Math.abs(parseFloat(env.canvas.style.left) - (4 + 13 / 1.25 - 10.37)) < 1e-9);
+  assert.ok(Math.abs(parseFloat(env.canvas.style.width) - 767 / 1.25) < 1e-9);
+});
+
+test("another size on the screen is drawn again with the same controls; the same size is not", () => {
+  const env = setup();
+  load(env, { largura: 2400, altura: 1600 });
+  env.motor.assentar(env.canvas, picture(0, 0, 600, 400));
+  env.motor.desenhar(SLIDERS);
+  env.motor.assentar(env.canvas, picture(30, 20, 600, 400));
+  assert.equal(env.drawer.gl.draws, 1);
+  env.motor.assentar(env.canvas, picture(0, 0, 900, 600));
+  assert.equal(env.drawer.gl.draws, 2);
+  assert.deepEqual([env.canvas.width, env.canvas.height], [900, 600]);
+  assert.deepEqual(JSON.parse(env.canvas.attributes["data-desenho"]), SLIDERS);
+});
+
+test("enlarged past the base, the copy stays the size of the base", () => {
+  const env = setup();
+  load(env);
+  env.motor.assentar(env.canvas, picture(0, 0, 802, 1202));
+  env.motor.desenhar(SLIDERS);
+  assert.deepEqual([env.canvas.width, env.canvas.height], [401, 601]);
+});
+
+test("the loss of the card is told to the canvas of the photo", () => {
+  const env = setup();
+  load(env);
+  let told = 0;
+  env.canvas.addEventListener("webglcontextlost", () => { told += 1; });
+  env.drawer.lose();
+  assert.equal(told, 1);
+});

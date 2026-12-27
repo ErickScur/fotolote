@@ -217,6 +217,7 @@
     ["width", "height", "left", "top"].forEach(function (name) {
       canvas.style[name] = img.style[name];
     });
+    if (typeof motorGrafico !== "undefined") motorGrafico.assentar(canvas, img);
   }
 
   /* The rectangle a photo is drawn in, inside its viewport: for the tools laid over it. */

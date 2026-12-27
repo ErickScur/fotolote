@@ -195,12 +195,19 @@
     }, 0);
   }
 
+  /* Whether the controls stand where the saved adjustment puts them: each one only stops at its
+     steps, so a value saved between two steps is shown up to half a step away. What she is
+     moving, or what failed to save, is not saved wherever the control stops. */
   function autosaveMatches(photo) {
     const now = readSliders();
     const saved = photo.controls || {};
+    const touched = auto.touched && auto.touched.photoId === photo.id ? auto.touched.keys : {};
+    const failed = auto.failed.get(photo.id) || {};
     return Object.keys(now).every(function (key) {
+      if (key in touched || key in failed) return false;
       if (key === "bw") return Boolean(saved.bw) === now.bw;
-      return Math.abs(Number(saved[key] || 0) - now[key]) < 0.0005;
+      const step = key === "exposure_ev" ? 0.05 : 0.01;  /* as index.html sets the controls */
+      return Math.abs(Number(saved[key] || 0) - now[key]) < step / 2 + 1e-9;
     });
   }
 
