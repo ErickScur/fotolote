@@ -84,6 +84,7 @@ Tela: `tests/review_ui.test.cjs` (Node, um DOM falso `harness()`).
 - Modelos `PRESETS-SIMPLE`; corte `CROP-UI`; juntar `F31-`; detalhe `DETALHE-`
 - Foco `FOCUS-UI`; atualização `UPDATE-UI`; presença `PRESENCA`; partida `libStart`
 - Escolher por teclado: `walkFrom` em `js/20`; ajuste por tecla e barra de somar: `js/86`; modelos dela: `js/70`; conta-gotas e luz pelo rosto: `PICKS` e `whiteAsk` em `js/68`; ver de perto: `nearAsk` e `nextFace` em `js/56`; relógio: `RELOGIO` em `js/36`; aviso dos rostos: `FACES-NOTICE` em `js/32`
+- Placa de vídeo: `js/18` é o motor WebGL2: durante o arrasto, desenha num canvas fora da página e copia para `#canvas-after` no tamanho da tela; a base vem da rota `base`. Quem decide entre placa e servidor é `js/16`
 - Sem marca: `function requestServer`, `function scheduleDraftPreview`, `function setStep`, `renderAll`
 
 `TELA-RAPIDA`, `VIEWER-ZOOM`, `F33` e `F34` se repetem: inclua o texto após o nome.

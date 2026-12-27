@@ -36,7 +36,8 @@ Você recebe uma frente: fichas, arquivos que são seus e contratos. Comece por 
 
 - Ler e escrever texto com `encoding="utf8"`. `pathlib`, nunca barra fixa. Sem caractere que o Windows recusa (`: ? * " < > |`).
 - Não simular pasta protegida por permissão POSIX. Não depender de `HOME` sem `USERPROFILE`.
-- Nenhum teste abre janela, navegador ou seletor real.
+- Nenhum teste abre janela, navegador ou seletor real. Roteiro de rascunho usa `--no-browser`: sem isso, abre abas no navegador da pessoa.
+- Teste com lote, ficha ou versão "que ainda não existe" usa número distante.
 - Um eixo por teste. Cubra toda variante, inclusive a rara.
 - Teste com sorteio, tempo ou concorrência: rode o arquivo cinco vezes.
 

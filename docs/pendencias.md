@@ -1,4 +1,4 @@
-# Pendências de F01 a F79
+# Pendências de F01 a F86
 
 Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.md); o detalhe de cada item, na ficha de origem. Destino é a ficha que cobre o item, no todo ou em parte; "sem ficha" não tem dono. Ao fechar um lote, retire o resolvido e acrescente o novo.
 
@@ -34,6 +34,7 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 | Rajadas dela no maior rosto: quantas ficam sem sugestão por um rosto não achado | [F79](features/F79.md) | sem ficha |
 | Uma festa com as duas câmeras | [F66](features/F66.md) | sem ficha |
 | Endireitar por linha em cinco fotos dela, com mouse real | [F68](features/F68.md) | sem ficha |
+| Controles, zoom, 100% e gravação com fotos dela, JPG e NEF: rapidez, cor igual no arrasto e ao soltar | [F81](features/F81.md), [F82](features/F82.md), [F86](features/F86.md) | sem ficha |
 | Festa em contraluz ainda estoura: calibrar a Exposição do modelo | [F76](features/F76.md) | [F55](features/F55.md) |
 
 ## Windows e máquina alvo
@@ -47,6 +48,7 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 | Troca de letra de unidade e conferência de 2 mil em HD | [F20](features/F20.md) | sem ficha |
 | Janela nativa de escolher pasta e fotos | [F08](features/F08.md), [F32](features/F32.md), [F34](features/F34.md) | sem ficha |
 | Leitor de tela e alto contraste do Windows (aqui só emulado) | [F37](features/F37.md), [F50](features/F50.md) | sem ficha |
+| Ganho do L26 com 2 mil fotos, memória com 500, computador de 8 GB, macOS e queda real do driver de vídeo | [F81](features/F81.md), [F83](features/F83.md), [F84](features/F84.md) | [F47](features/F47.md) |
 | PhotoQA: trava e gravação concorrente no Windows | [F39](features/F39.md) | sem ficha |
 | **Antes de ela receber a versão:** trava `fotolote.vivo`, dois cliques, fechar gravando, atualizar por cima | [F50](features/F50.md) | sem ficha |
 
@@ -79,7 +81,7 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 | Fechar a janela corta "aplicar a todas" e a cópia dos ajustes em andamento | [F50](features/F50.md) | sem ficha |
 | Cópia dos ajustes pode ficar vazia em exFAT após queda | [F34](features/F34.md), [F50](features/F50.md) | sem ficha |
 | Miniatura relê o original quando não há data salva, depois de localizar a pasta de novo | [F50](features/F50.md) | sem ficha |
-| Foto trocada com mesmo tamanho e data mostra a prévia antiga | [F50](features/F50.md) | sem ficha |
+| Foto trocada com mesmo tamanho e data mostra a prévia antiga, agora já na primeira reabertura; a gravação continua recusando | [F50](features/F50.md), [F84](features/F84.md) | sem ficha |
 | Aviso "foto mudou depois desta gravação" não some ao desfazer na própria etapa Gravar, só ao trocar de etapa ou recarregar | [F50](features/F50.md) | sem ficha |
 | Miniatura segue "mudou ou saiu da pasta" depois de devolver o original, até abrir a foto ou recarregar | [F50](features/F50.md) | sem ficha |
 | Somar: se a leitura falhar depois de gravar, repetir diz que as fotos "mudaram enquanto o programa calculava"; faltam testes de Desfazer com aprovação e de falha no meio da transação | [F52](features/F52.md) | sem ficha |
@@ -95,6 +97,15 @@ Fila única do que ficou aberto. O estado das entregas está no [índice](INDEX.
 | Duas sessões mudando o mesmo modelo perdem uma mudança; nome repetido passa com acento decomposto | [F76](features/F76.md) | sem ficha |
 | Com várias fotos no grupo, o Calor, a Matiz e a Vibração pedem rolagem no painel em 1366×768 e 1280×720 | [F56](features/F56.md) | sem ficha |
 | "Mudar nome" fica solto à direita da lista em 1366×768 | [F76](features/F76.md) | sem ficha |
+| Arrastar outro controle mostra a Exposição automática arredondada (0,964 vira 0,95) até soltar; já existia | [F81](features/F81.md) | sem ficha |
+| Metas do L26 não atingidas: abrir o programa (−18%, meta −30%), ajuste em 100% (137 ms, meta 120), foto fria no limite (356 a 409 ms, meta 400), primeiro 100% de foto girada (3,5 s), gravar com redução de ruído (−26%) ou detalhe manual (−20%) | [F82](features/F82.md), [F85](features/F85.md), [F86](features/F86.md) | sem ficha |
+| Fechar a janela antes de 2 s, ainda carregando, deixa o programa vivo sem janela por até 3 min; segundo clique com carga acima de 10 s diz que ele não respondeu | [F85](features/F85.md) | sem ficha |
+| Uma vez, na prova, um arrasto não foi desenhado; causa desconhecida | [F81](features/F81.md) | sem ficha |
+| Placa de vídeo que cai e não volta: a base da foto é pedida de novo a cada pausa | [F81](features/F81.md) | sem ficha |
+| Última foto da tira: soltar o controle e apertar a seta direita logo mostra "A foto mudou. Recarregue a página."; o ajuste fica gravado (já existia) | [F46](features/F46.md) | sem ficha |
+| Seta no meio do arrasto ajusta também a foto seguinte (já existia) | [F46](features/F46.md) | sem ficha |
+| Miniaturas recusadas (400) no console ao abrir a pasta depressa, sem efeito visto | [F84](features/F84.md) | sem ficha |
+| Teste `test_f43_conexoes` cai de vez em quando por disputa de pasta temporária | [F43](features/F43.md) | sem ficha |
 
 ## Ação do dono
 
