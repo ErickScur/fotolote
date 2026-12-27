@@ -48,6 +48,8 @@ Teste: `tests/test_<módulo>.py`, salvo indicação.
 | `stacks` | Fotos parecidas | `build`, `sharpness` | |
 | `tone` | Proposta e aplicação de tom e cor | `propose`, `fit`, `resolve`, `apply` | |
 | `web` | HTTP local | `create_server`, `ExportManager`, `OpenJobManager` | |
+| `rapido` | Cálculo rápido só para a tela, a até 1 nível do exato; gravação e aprendizado nunca usam | `render` | `f83_calculo` |
+| `vez` | Quem trabalha ao fundo espera a tela sossegar | `marcar`, `ativa`, `esperar` | `f84_abertura` |
 | `raw` | Worker RAW isolado, sem importador | `render_raw` | |
 
 | `photoqa/` e `harness/` | Faz |
