@@ -7,6 +7,8 @@ import io
 import json
 import logging
 import os
+import secrets
+import socket
 import sys
 import tempfile
 import threading
@@ -16,8 +18,11 @@ import webbrowser
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import frozen, queue, update, web
+from . import frozen, update
 from .version import __version__
+
+# `web` and `queue` bring numpy, Pillow and OpenCV: they are imported inside the functions that
+# need them, so that the Edge window can be launched before they load (JANELA-CEDO).
 
 LOCK_NAME = "fotolote.lock"
 ALIVE_NAME = "fotolote.vivo"  # held by the running program; only the end of the process frees it
@@ -54,6 +59,15 @@ ADDRESS_TEXT = (
 )
 LOG = logging.getLogger("fotolote.launcher")
 _HELD = []  # keeps the instance holder of a closing program from being collected
+
+
+def __getattr__(name):
+    """`launcher.web` still works, loading it only when asked for."""
+    if name == "web":
+        from . import web
+
+        return web
+    raise AttributeError(name)
 
 
 def resolve_home(env=None, platform=None, home=None):
@@ -345,6 +359,8 @@ def _hard_exit(code):  # pragma: no cover - ends the real process
 
 def _missing_screen_parts():
     """Parts of the screen that are not where the program was installed."""
+    from . import web
+
     wanted = [web.STATIC_DIR / "index.html"]
     for folder, names in web.SCREEN_PARTS.values():
         wanted += [web.STATIC_DIR / folder / name for name in names]
@@ -353,6 +369,8 @@ def _missing_screen_parts():
 
 def _wait_for_recordings():
     """Work that writes and did not stop in time ends by itself: ending would cut it."""
+    from . import queue, web
+
     names = (
         web.EXPORT_THREAD_PREFIX,
         queue.THREAD_NAME,
@@ -418,6 +436,63 @@ def _open_existing(url, platform, env, paths, popen, open_browser, edge_exists, 
     _show_in_default_browser(url, open_browser, message_box)
 
 
+# JANELA-CEDO-BEGIN
+def _launch_window(command, popen, min_seconds):
+    """Start the Edge window and watch it, even while the server is not ready yet.
+
+    Returns the process and `attach(server, on_handoff)`, to be called once the server exists.
+    """
+    process = popen(command)
+    started = time.monotonic()
+    ready = threading.Event()
+    target = {}
+
+    def watch():
+        try:
+            process.wait()
+        except Exception:  # noqa: BLE001 - never let the watcher die loudly
+            return
+        lived = time.monotonic() - started  # measured before waiting for the server
+        ready.wait()
+        # A very quick exit means Edge handed the window to another process: keep serving,
+        # and leave once the page goes quiet (JANELA-ENTREGUE).
+        if lived >= min_seconds:
+            target["server"].shutdown()  # before serve_forever it only makes it return at once
+        else:
+            target["on_handoff"]()
+
+    def attach(server, on_handoff):
+        target.update(server=server, on_handoff=on_handoff)
+        ready.set()
+
+    threading.Thread(target=watch, daemon=True).start()
+    return process, attach
+
+
+def _listen(port):
+    """A socket already listening: the window's request waits there while the program loads."""
+    listener = socket.socket()
+    try:
+        listener.bind(("127.0.0.1", port))
+        listener.listen(128)
+    except BaseException:
+        listener.close()
+        raise
+    return listener
+
+
+def _close_window(window):
+    """The program will not serve this window: do not leave it waiting for ever."""
+    if window is not None:
+        try:
+            window[0].terminate()
+        except Exception as exc:  # noqa: BLE001 - the explanation still has to be shown
+            LOG.error("Janela não fechou (%s)", type(exc).__name__)
+
+
+# JANELA-CEDO-END
+
+
 def _open_window(
     url,
     platform,
@@ -429,33 +504,22 @@ def _open_window(
     min_seconds,
     server,
     message_box,
+    window=None,
     on_handoff=lambda: None,
 ):
-    command = browser_command(url, platform, find_edge(env, edge_exists), paths["profile"])
-    if command is None:
-        _show_in_default_browser(url, open_browser, message_box)
-        return True
-    try:
-        process = popen(command)
-    except Exception as exc:  # noqa: BLE001 - Edge missing or blocked: use the default browser
-        LOG.error("Edge não abriu (%s)", type(exc).__name__)
-        _show_in_default_browser(url, open_browser, message_box)
-        return True
-
-    def watch():
-        started = time.monotonic()
+    """`window` is the one already launched; without it, one is opened now."""
+    if window is None:
+        command = browser_command(url, platform, find_edge(env, edge_exists), paths["profile"])
+        if command is None:
+            _show_in_default_browser(url, open_browser, message_box)
+            return True
         try:
-            process.wait()
-        except Exception:  # noqa: BLE001 - never let the watcher die loudly
-            return
-        # A very quick exit means Edge handed the window to another process: keep serving,
-        # and leave once the page goes quiet (JANELA-ENTREGUE).
-        if time.monotonic() - started >= min_seconds:
-            server.shutdown()
-        else:
-            on_handoff()
-
-    threading.Thread(target=watch, daemon=True).start()
+            window = _launch_window(command, popen, min_seconds)
+        except Exception as exc:  # noqa: BLE001 - Edge missing or blocked: use the default browser
+            LOG.error("Edge não abriu (%s)", type(exc).__name__)
+            _show_in_default_browser(url, open_browser, message_box)
+            return True
+    window[1](server, on_handoff)
     return False  # Edge window: closing it ends the program
 
 
@@ -493,7 +557,7 @@ def main(
     popen=None,
     message_box=_default_message_box,
     logging_setup=_default_logging_setup,
-    create_server=web.create_server,
+    create_server=None,
     alive=instance_alive,
     edge_exists=os.path.exists,
     edge_min_seconds=2.0,
@@ -527,6 +591,8 @@ def main(
     url = None
     owns_lock = False
     holder = None
+    window = None  # the Edge window launched before the server exists
+    listener = None
     leaving = threading.Event()  # set once the installer was launched
     done = threading.Event()  # set when this run ends: stops the idle watcher
     try:
@@ -559,6 +625,18 @@ def main(
             if running is None and paths["lock"].exists():  # silent but running, or still in use
                 message_box("Fotolote", BUSY_TEXT)
                 return 1
+        if running is None and not args.no_browser and _guards(holder):
+            # Only with the system lock: then no other copy can take our place afterwards.
+            token = secrets.token_urlsafe(24)
+            edge = find_edge(env, edge_exists)
+            if browser_command("", platform, edge, paths["profile"]) is not None:
+                listener = _listen(args.port)
+                url = f"http://127.0.0.1:{listener.getsockname()[1]}/?token={token}"
+                command = browser_command(url, platform, edge, paths["profile"])
+                try:
+                    window = _launch_window(command, popen, edge_min_seconds)
+                except Exception as exc:  # noqa: BLE001 - tried again once the server is up
+                    LOG.error("Edge não abriu (%s)", type(exc).__name__)
         if running is None:
             missing = _missing_screen_parts()
             if missing:
@@ -568,23 +646,32 @@ def main(
                         part.stem.replace("-", " "),
                         part.suffix[1:],
                     )
+                _close_window(window)
                 message_box("Fotolote", BROKEN_INSTALL_TEXT)
                 return 1
+            if create_server is None:
+                from . import web
+
+                create_server = web.create_server
+            early = {} if listener is None else {"listener": listener, "token": token}
             server = create_server(
                 paths["db"],
                 paths["cache"],
                 port=args.port,
                 log_dir=paths["logs"],
                 diagnostics_dir=paths["diagnostics"],
+                **early,
             )
             url = f"{server.base_url}/?token={server.token}"
             promise = {"trava": 1} if _guards(holder) else {}
             if not acquire_lock(paths["lock"], url, **promise):
                 running = _stale_or_alive(paths["lock"], alive, wait_seconds=lock_wait)
                 if not running and not acquire_lock(paths["lock"], url, **promise):
+                    _close_window(window)
                     message_box("Fotolote", BUSY_TEXT)
                     return 1
         if running:
+            _close_window(window)  # ours would wait on a port nobody is going to serve
             if not args.no_browser:
                 _open_existing(
                     running, platform, env, paths, popen, open_browser, edge_exists, message_box
@@ -605,6 +692,7 @@ def main(
                 edge_min_seconds,
                 server,
                 message_box,
+                window=window,
                 on_handoff=lambda: _start_idle_watch(server, handoff_idle_seconds, idle_poll, done),
             )
             if default_browser:
@@ -616,8 +704,10 @@ def main(
         return 0
     except Exception as exc:  # noqa: BLE001 - user-facing message carries no paths or traces
         LOG.error("Falha ao iniciar o programa (%s)", type(exc).__name__)
+        _close_window(window)
+        text = BROKEN_INSTALL_TEXT if isinstance(exc, ImportError) else START_ERROR_TEXT
         try:
-            message_box("Fotolote", START_ERROR_TEXT)
+            message_box("Fotolote", text)
         except Exception as exc:  # noqa: BLE001
             LOG.error("Aviso de erro não exibido (%s)", type(exc).__name__)
         return 1
@@ -628,6 +718,8 @@ def main(
                 server.server_close()
             finally:
                 _wait_for_recordings()
+        elif listener is not None:
+            listener.close()
         if owns_lock:
             release_lock(paths["lock"], url)
         if leaving.is_set():

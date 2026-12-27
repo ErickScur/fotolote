@@ -89,3 +89,13 @@ Se algo não funcionar:
 O pacote não leva fotos, nomes de pastas ou de arquivos, nem o seu nome. Nada é enviado pela internet: você escolhe se manda.
 
 Se o programa nem abrir, ele mostra uma janela dizendo isso e onde ficam os registros: a pasta `%LOCALAPPDATA%\Fotolote\logs`.
+
+## 8. Se o programa estiver lento
+
+O Fotolote não muda a energia do computador sozinho. Vale conferir:
+
+1. **Ligue o computador na tomada.** Na bateria, o Windows costuma segurar o processador.
+2. Abra o **Painel de Controle**, **Opções de Energia**, clique em **Alterar configurações do plano** e depois em **Alterar configurações de energia avançadas**.
+3. Abra **Gerenciamento de energia do processador** e olhe **Estado máximo do processador**. Menos de 100% impede o processador de acelerar.
+
+Se quiser mudar para 100%, saiba que o computador pode esquentar mais e fazer mais barulho. Anote o valor de antes para poder voltar.
