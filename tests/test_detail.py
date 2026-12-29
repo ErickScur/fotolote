@@ -918,14 +918,14 @@ def test_crop_keeps_one_compact_picture_and_clear_releases_it(tmp_path, monkeypa
     source.mkdir()
     shas = {n: write_jpeg(source / n, camera_picture(seed=i)) for i, n in enumerate("ab")}
     calls = []
-    real = export.load_full_linear
+    real = preview._jpeg_pixels  # F82: an unturned JPEG is read and held in 8 bits
 
-    def counted(path, kind):
+    def counted(path):
         calls.append(path.name)
         time.sleep(0.05)
-        return real(path, kind)
+        return real(path)
 
-    monkeypatch.setattr(export, "load_full_linear", counted)
+    monkeypatch.setattr(preview, "_jpeg_pixels", counted)
     cache = preview.ProxyCache(tmp_path / "cache")
 
     def ask(name):
@@ -935,7 +935,7 @@ def test_crop_keeps_one_compact_picture_and_clear_releases_it(tmp_path, monkeypa
         list(pool.map(ask, "aaaa"))
     assert calls == ["a"]  # waits for the one decoding instead of repeating it
     base = cache._native[1]
-    assert base.dtype == np.uint16 and not base.flags.writeable
+    assert base.dtype == np.uint8 and not base.flags.writeable
     ask("b")
     ask("a")
     assert calls == ["a", "b", "a"]

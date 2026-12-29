@@ -8,6 +8,8 @@ frame's own proportions that holds no empty corner for the given turn.
 """
 
 import math
+import os
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from PIL import Image
@@ -39,6 +41,9 @@ INVALID = "Os ajustes de endireitar e cortar são inválidos."
 OUT_OF_RANGE = "O giro deve ficar entre -45 e 45 graus."
 BAD_CROP = "O corte é inválido. Use quatro valores entre 0 e 1, com pelo menos 20% de cada lado."
 LUMA = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+
+
+_PLANES = ThreadPoolExecutor(max_workers=max(1, min(3, os.cpu_count() or 1)))  # F83
 
 
 class GeometryError(ValueError):
@@ -254,13 +259,15 @@ def apply(linear, geometry):
     coefficients = (c, s, cx + c * ox + s * oy, -s, c, cy - s * ox + c * oy)
     size = (right - left, bottom - top)
     ceiling = max(1.0, float(image.max())) if image.size else 1.0
-    planes = []
-    for channel in range(image.shape[2]):
+
+    def turn(channel):
         plane = Image.fromarray(np.ascontiguousarray(image[..., channel]), "F")
         turned = plane.transform(
             size, Image.Transform.AFFINE, coefficients, Image.Resampling.BICUBIC
         )
-        planes.append(np.clip(np.asarray(turned, dtype=np.float32), 0.0, ceiling))
+        return np.clip(np.asarray(turned, dtype=np.float32), 0.0, ceiling)
+
+    planes = list(_PLANES.map(turn, range(image.shape[2])))  # Pillow lets go of the interpreter
     return np.stack(planes, axis=-1).astype(np.float32)
 
 

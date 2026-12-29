@@ -101,6 +101,7 @@ def left_out_sentence(found):
 _READS = OrderedDict()
 _READ_LOCK = threading.RLock()
 _READ_LIMIT = 16 * 1024 * 1024
+THUMB_SLOTS = 3  # thumbnails of the choice decoded side by side
 
 
 def _stamp(path):
@@ -140,6 +141,8 @@ class SelectionManager:
         self._current = None
         self._stamps = {}
         self._left_out = ""
+        self._slots = threading.BoundedSemaphore(THUMB_SLOTS)
+        self._emptied = 0  # times a choice started or was cancelled: what was read is dropped
 
     def start(self, root, members=None, mode="pasta"):
         import secrets
@@ -163,6 +166,7 @@ class SelectionManager:
         token = secrets.token_urlsafe(24)
         ids = {secrets.token_urlsafe(16): name for name in names}
         with self._lock:
+            self._emptied += 1
             self._current = (token, root, mode, ids)
             self._left_out = outside
             self._stamps = {name: _optional_stamp(root / name) for name in names}
@@ -230,6 +234,7 @@ class SelectionManager:
         with self._lock:
             self._get(token)
             self._current = None
+            self._emptied += 1
             with _READ_LOCK:
                 _READS.clear()
 
@@ -238,22 +243,33 @@ class SelectionManager:
 
         from PIL import Image
 
+        # F84: the decoding happens outside the lock, so opening never waits for it
         with self._lock:
             _, root, _, ids = self._get(token)
             if item_id not in ids:
                 raise SelectionRefused("Foto inválida.")
             name = ids[item_id]
-            validate_members(root, [name])
-            if Path(name).suffix.lower() not in (".jpg", ".jpeg"):
-                return None
+            emptied = self._emptied
+        validate_members(root, [name])
+        if Path(name).suffix.lower() not in (".jpg", ".jpeg"):
+            return None
+        with self._slots:
+            with self._lock:
+                self._get(token)  # the choice ended while this one waited: nothing is read
             try:
                 with Image.open(io.BytesIO(cached_read(root / name, remember=True))) as image:
                     image.thumbnail((240, 180))
                     result = io.BytesIO()
                     image.convert("RGB").save(result, format="JPEG")
-                return result.getvalue()
+                picture = result.getvalue()
             except (OSError, ValueError):
-                return None
+                picture = None
+        with self._lock:
+            if emptied != self._emptied:  # kept after the clearing: dropped again
+                with _READ_LOCK:
+                    _READS.pop(str((root / name).resolve()), None)
+            self._get(token)
+        return picture
 
 
 # F32-END

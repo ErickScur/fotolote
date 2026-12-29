@@ -11,6 +11,7 @@ it, so one threshold serves shadows and light.
 """
 
 import os
+from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -96,55 +97,60 @@ def _box(plane, radius):
     return out
 
 
+# F83: the filters the calculation is made with; the screen path (`rapido`) brings its own
+Filters = namedtuple("Filters", "box blur")
+EXACT = Filters(_box, lambda plane, sigma: tone.blur(plane, sigma))
+
+
 def _luminance(x):
     return np.maximum(x @ tone.LUMA, 0.0)
 
 
-def _guide_weight(planes, radius, eps):
+def _guide_weight(planes, radius, eps, box):
     """1 where the neighbourhood has structure (kept), 0 where it is only grain (smoothed).
 
     The variation is measured after a 3x3 mean, which removes most grain and keeps edges.
     """
     variance = 0.0
     for plane in planes:
-        soft = _box(plane, 1)
-        mean = _box(soft, radius)
-        variance = variance + np.maximum(_box(soft * soft, radius) - mean * mean, 0.0)
+        soft = box(plane, 1)
+        mean = box(soft, radius)
+        variance = variance + np.maximum(box(soft * soft, radius) - mean * mean, 0.0)
     return variance / (variance + eps)
 
 
-def _guided(plane, keep, weight, radius):
+def _guided(plane, keep, weight, radius, box):
     """Guided filter of `plane` by itself with the weights already measured."""
-    return keep * plane + _box((1.0 - weight) * _box(plane, radius), radius)
+    return keep * plane + box((1.0 - weight) * box(plane, radius), radius)
 
 
-def _grain_change(y, p, params):
+def _grain_change(y, p, params, box):
     """Change of luminance made by the manual grain reduction."""
     threshold = LUMA_THRESHOLD * 2.0 ** (-3.0 * params["detail"])
-    weight = _guide_weight([p], LUMA_RADIUS, threshold * threshold)
-    smooth = _guided(p, _box(weight, LUMA_RADIUS), weight, LUMA_RADIUS)
+    weight = _guide_weight([p], LUMA_RADIUS, threshold * threshold, box)
+    smooth = _guided(p, box(weight, LUMA_RADIUS), weight, LUMA_RADIUS, box)
     removed = p - smooth
     # contrast: the coarser part of what was removed goes back, the finest grain stays out
-    change = params["amount"] * (params["contrast"] * _box(removed, CONTRAST_RADIUS) - removed)
+    change = params["amount"] * (params["contrast"] * box(removed, CONTRAST_RADIUS) - removed)
     q = np.maximum(p + change, 0.0)
     return q * q - y
 
 
-def _color_change(chroma, p, params):
+def _color_change(chroma, p, params, box):
     """Change of the colour differences made by the manual colour reduction; luminance stays."""
     radius = COLOR_RADIUS_MIN + round(COLOR_RADIUS_SPAN * params["smooth"])
     threshold = COLOR_THRESHOLD * 2.0 ** (-3.0 * params["detail"])
     scale = p + COLOR_FLOOR
     # red and blue differences only: green is what keeps the luminance of the difference at zero
     red, blue = (chroma[..., c] / scale for c in (0, 2))
-    weight = _guide_weight([red, blue, p], radius, threshold * threshold)
-    keep = _box(weight, radius)
-    red, blue = (_guided(plane, keep, weight, radius) * scale for plane in (red, blue))
+    weight = _guide_weight([red, blue, p], radius, threshold * threshold, box)
+    keep = box(weight, radius)
+    red, blue = (_guided(plane, keep, weight, radius, box) * scale for plane in (red, blue))
     green = -(tone.LUMA[0] * red + tone.LUMA[2] * blue) / tone.LUMA[1]
     return params["amount"] * (np.stack([red, green, blue], axis=-1) - chroma)
 
 
-def _noise(x, denoise, block):
+def _noise(x, denoise, block, filters=EXACT):
     color, grain = block.get("color"), block.get("luma")
     use_color = color["amount"] > 0 if color else denoise > 0
     use_grain = grain["amount"] > 0 if grain else denoise > 0
@@ -156,55 +162,55 @@ def _noise(x, denoise, block):
     new_chroma, new_y = chroma, y
     if use_color:
         if color:
-            new_chroma = chroma + _color_change(chroma, p, color)
+            new_chroma = chroma + _color_change(chroma, p, color, filters.box)
         else:
-            smooth = np.stack([tone.blur(chroma[..., c], 1.5) for c in range(3)], axis=-1)
+            smooth = np.stack([filters.blur(chroma[..., c], 1.5) for c in range(3)], axis=-1)
             new_chroma = (1 - denoise) * chroma + denoise * smooth
     if use_grain:
         if grain:
-            new_y = y + _grain_change(y, p, grain)
+            new_y = y + _grain_change(y, p, grain, filters.box)
         else:
-            new_y = (1 - 0.3 * denoise) * y + 0.3 * denoise * tone.blur(y, 0.8)
+            new_y = (1 - 0.3 * denoise) * y + 0.3 * denoise * filters.blur(y, 0.8)
     # below zero stays, as in the old calculation: black and white still counts on it
     return (new_y[..., None] + new_chroma).astype(np.float32)
 
 
-def _mask_plane(p, amount):
+def _mask_plane(p, amount, filters=EXACT):
     """0 where the area is smooth (not sharpened), 1 on edges; `amount` 0 means everywhere."""
     if amount <= 0:
         return np.ones_like(p)
-    soft = np.pad(tone.blur(p, 1.0), 1, mode="edge")
+    soft = np.pad(filters.blur(p, 1.0), 1, mode="edge")
     across = soft[1:-1, 2:] - soft[1:-1, :-2]
     down = soft[2:, 1:-1] - soft[:-2, 1:-1]
-    gradient = _box(np.sqrt(across * across + down * down) / 2, MASK_RADIUS)
+    gradient = filters.box(np.sqrt(across * across + down * down) / 2, MASK_RADIUS)
     threshold = MASK_THRESHOLD * amount
     t = np.clip((gradient - threshold / 2) / threshold, 0.0, 1.0)
     return t * t * (3 - 2 * t)
 
 
-def _sharpen(x, legacy, block):
+def _sharpen(x, legacy, block, filters=EXACT):
     params = block.get("sharpen")
     if params is None:
         if legacy <= 0:
             return x
         y = x @ tone.LUMA
-        delta = legacy * np.clip(y - tone.blur(y, 1.0), -0.05, 0.05)
+        delta = legacy * np.clip(y - filters.blur(y, 1.0), -0.05, 0.05)
         return tone.scale(x, ((y + delta) / np.maximum(y, 1e-6)).astype(np.float32))
     if params["amount"] <= 0:
         return x
     y = _luminance(x)
     p = np.sqrt(y)
-    band = p - tone.blur(p, params["radius"])
-    band += FINE_GAIN * params["detail"] * (p - tone.blur(p, FINE_SIGMA))
+    band = p - filters.blur(p, params["radius"])
+    band += FINE_GAIN * params["detail"] * (p - filters.blur(p, FINE_SIGMA))
     limit = HALO_MIN + HALO_SPAN * params["detail"]
     delta = limit * np.tanh(SHARPEN_GAIN * params["amount"] / limit * band)
-    delta *= _mask_plane(p, params["mask"])
+    delta *= _mask_plane(p, params["mask"], filters)
     q = np.maximum(p + delta, 0.0)
     ratio = np.minimum(q * q / np.maximum(y, 1e-6), MAX_RATIO)
     return tone.scale(x, np.where(delta == 0, 1.0, ratio).astype(np.float32))
 
 
-def _tiles(x, work, out):
+def _tiles(x, work, out, queue=None):
     """Run `work` on overlapping tiles of `x` and keep the middle of each one in `out`."""
     margin = reach()
     height, width = x.shape[:2]
@@ -223,13 +229,16 @@ def _tiles(x, work, out):
     corners = [(t, left) for t in range(0, height, TILE) for left in range(0, width, across)]
     if len(corners) == 1:
         one(corners[0])
-    else:
+    elif queue is None:
         for _ in _POOL.map(one, corners):
             pass
+    else:  # F86: the caller's own queue, anything with `submit`
+        for done in [queue.submit(one, corner) for corner in corners]:
+            done.result()
     return out
 
 
-def run(x, controls):
+def run(x, controls, queue=None):
     """Noise and sharpening of a recipe with a `detail` block, on linear RGB after the curve."""
     block, denoise, legacy = controls["detail"], controls["denoise"], controls["sharpen"]
     if x.ndim != 3:
@@ -238,7 +247,7 @@ def run(x, controls):
     def work(piece):
         return _sharpen(_noise(piece, denoise, block), legacy, block)
 
-    return _tiles(x, work, np.empty_like(x))
+    return _tiles(x, work, np.empty_like(x), queue)
 
 
 def mask(x, controls):

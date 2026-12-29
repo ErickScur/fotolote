@@ -253,7 +253,9 @@
     draftRun.owed = null;
     draftRun.want = { photo: photo, controls: draftControls(), reqSeq: reqSeq };
     if (draftDebounceTimer) clearTimeout(draftDebounceTimer);
-    draftSend(full);
+    /* MOTOR-LIGADO: a tap is drawn by the card; the complete picture comes once she stops. */
+    if (motorMove() && !full) draftDrop();
+    else draftSend(full);
   }
 
   /* Back to the saved picture of the photo that was showing the sum. */

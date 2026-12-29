@@ -50,7 +50,7 @@ def test_draft_refuses_a_changed_original(tmp_path):
 def test_drafts_of_many_photos_keep_a_bounded_number_of_pictures_in_memory(tmp_path):
     cache = preview.ProxyCache(tmp_path / "cache")
     for number in range(preview.BASE_ENTRIES + 3):
-        source, sha = photo(tmp_path, f"{number}.jpg", 60 + number)
+        source, sha = photo(tmp_path, f"{number}.jpg", 40 + 12 * number)  # all different
         draft(cache, source, sha, NOISY, f"{number}.jpg")
     assert len(cache._bases) == preview.BASE_ENTRIES
     assert sum(b.nbytes for b in cache._bases.values()) <= preview.BASE_MAX_BYTES

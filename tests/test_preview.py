@@ -249,7 +249,7 @@ def test_proxy_cache_tiny_budget_keeps_returned_file_symlink_target_and_exif_ori
     sym_cache_dir = tmp_path / "sym_cache"
     sym_cache_dir.mkdir()
     sym_cache = preview.ProxyCache(sym_cache_dir)
-    key = sym_cache._cache_key(rot_sha, "before", tone.normalize_controls(tone.neutral()))
+    key = sym_cache._cache_key(rot_sha, "rapido1:before", tone.normalize_controls(tone.neutral()))
     (sym_cache_dir / f"{key}.jpg").symlink_to(victim)
     with pytest.raises(ValueError):
         sym_cache.get_preview(source, "vertical.jpg", "jpeg", rot_sha, variant="before")
@@ -613,7 +613,7 @@ def test_different_thumbnails_decode_side_by_side_up_to_the_worker_limit(tmp_pat
         thread.start()
     for thread in threads:
         thread.join(20)
-    assert 2 <= peak[0] <= preview.THUMB_WORKERS <= 4
+    assert 2 <= peak[0] <= preview.THUMB_WORKERS <= 6  # F84
     assert time.perf_counter() - began < 8 * 0.15  # not one at a time
     assert cache.stats()["entries"] == 16 and cache.stats()["misses"] == 8
 
@@ -706,7 +706,7 @@ def test_request_without_size_leaves_the_size_out_of_the_cache_name(tmp_path):
     import json as _json
 
     payload = _json.dumps(
-        [sha, "before", cache.max_size, effective, preview.CALC_VERSION["jpeg"]],
+        [sha, "rapido1:before", cache.max_size, effective, preview.CALC_VERSION["jpeg"]],  # F83
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")

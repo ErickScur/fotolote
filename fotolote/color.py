@@ -1,10 +1,12 @@
 """Colour of the sources: the one NEF development and the JPEG conversion to sRGB."""
 
 import io
+import os
 import struct
+from concurrent.futures import ThreadPoolExecutor
 
 import rawpy
-from PIL import ImageCms
+from PIL import Image, ImageCms
 
 SRGB = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
 
@@ -84,6 +86,40 @@ def declared(image):
     return None
 
 
+# F83: a big picture changes profile in bands of rows side by side: the very same bytes
+STRIPS = max(1, min(6, os.cpu_count() or 1))
+STRIP_MIN_PIXELS = 1_000_000
+_POOL = ThreadPoolExecutor(max_workers=STRIPS)
+
+
+def _transform_strip(transform, image, top, bottom):
+    return transform.apply(image.crop((0, top, image.width, bottom)))
+
+
+def _to_srgb(image, profile):
+    intent = ImageCms.Intent.RELATIVE_COLORIMETRIC
+    width, height = image.size
+    if STRIPS == 1 or width * height < STRIP_MIN_PIXELS or height < STRIPS:
+        return ImageCms.profileToProfile(
+            image, profile, SRGB, outputMode="RGB", renderingIntent=intent
+        )
+    image.load()  # before the threads
+    try:  # the errors of profileToProfile
+        transform = ImageCms.buildTransform(profile, SRGB, image.mode, "RGB", intent)
+        step = -(-height // STRIPS)
+        tops = range(0, height, step)
+        parts = _POOL.map(
+            lambda top: _transform_strip(transform, image, top, min(top + step, height)), tops
+        )
+        out = Image.new("RGB", image.size)
+        for top, part in zip(tops, parts, strict=True):
+            out.paste(part, (0, top))
+            out.info.update(part.info)
+    except (OSError, TypeError, ValueError) as error:
+        raise ImageCms.PyCMSError(error) from error
+    return out
+
+
 def convert(image, camera):
     icc = image.info.get("icc_profile")
     if icc:
@@ -95,10 +131,4 @@ def convert(image, camera):
         if space != "adobe" or image.mode != "RGB":
             raise ValueError("Cor de origem não identificada")
         profile, label = ADOBE_RGB, "Adobe RGB declarado no EXIF"
-    return ImageCms.profileToProfile(
-        image,
-        profile,
-        SRGB,
-        outputMode="RGB",
-        renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC,
-    ), label
+    return _to_srgb(image, profile), label

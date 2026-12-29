@@ -137,14 +137,29 @@ def thumbnail_and_measure(data, item, find=None):
 BROKEN, UNMEASURED = object(), object()
 
 
-def _read_one(source, item, work, gate, cancel):
-    """(checksum, value): BROKEN when the file does not open, UNMEASURED when only `work` fails."""
+def _stamp(path):
+    """(size, mtime_ns), as `verify_sources` keeps it; None when it cannot be looked at."""
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return found.st_size, found.st_mtime_ns
+
+
+def _read_one(source, item, work, gate, cancel, stamps):
+    """(checksum, value): BROKEN when the file does not open, UNMEASURED when only `work` fails.
+
+    F84: `stamps` gets the file's (size, mtime_ns) when it did not change while it was read.
+    """
     if cancel is not None and cancel.is_set():
         return None, BROKEN
     try:
         with gate:
+            before = _stamp(source / item["path"])
             data = read_file(source / item["path"])
         checksum = hashlib.sha256(data).hexdigest()
+        if before is not None and _stamp(source / item["path"]) == before:
+            stamps[item["path"]] = before
     except inventory.READ_ERRORS:
         return None, BROKEN
     try:
@@ -157,10 +172,10 @@ def _read_one(source, item, work, gate, cancel):
         return checksum, UNMEASURED
 
 
-def _read_round(source, wanted, work, report, cancel, counts):
+def _read_round(source, wanted, work, report, cancel, counts, stamps):
     gate, results = threading.Semaphore(READERS), {}
     with ThreadPoolExecutor(workers(), thread_name_prefix="abertura") as pool:
-        futures = {pool.submit(_read_one, source, d, work, gate, cancel): d for d in wanted}
+        futures = {pool.submit(_read_one, source, d, work, gate, cancel, stamps): d for d in wanted}
         try:
             for future in as_completed(futures):
                 stop_if(cancel)
@@ -175,12 +190,21 @@ def _read_round(source, wanted, work, report, cancel, counts):
 
 
 def gather(
-    source, session, prefer_raw=False, work=None, *, progress=None, cancel=None, members=None
+    source,
+    session,
+    prefer_raw=False,
+    work=None,
+    *,
+    progress=None,
+    cancel=None,
+    members=None,
+    stamps=None,
 ):
     """The inventory document and, per file read, what `work(bytes, item)` gave.
 
     A used file that turns out broken leaves the pair: the other file is read and used, as when
     the broken file was never listed. Raises `OpenCancelled` when `cancel` is set.
+    `stamps`, a dict, receives {name: (size, mtime_ns)} of the files read unchanged.
     """
     if inventory.linked(source) or not session.strip() or len(session) > 128:
         raise ValueError("Sessão ou origem inválida")
@@ -188,6 +212,7 @@ def gather(
     stop_if(cancel)
     described, errors = survey(source, report, cancel, members)
     done, counts = {}, [0, 0]
+    stamps = {} if stamps is None else stamps
     while True:
         alive = [d for d in described if d["path"] not in errors]
         picked, _ = inventory.select([d for d in alive if not d["reference"]], prefer_raw)
@@ -198,7 +223,7 @@ def gather(
         counts[1] += len(wanted)
         report("lendo", counts[0], counts[1], None)
         for name, (checksum, value) in _read_round(
-            source, wanted, work, report, cancel, counts
+            source, wanted, work, report, cancel, counts, stamps
         ).items():
             if value is BROKEN:
                 errors[name] = "falha de leitura"

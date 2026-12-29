@@ -55,6 +55,7 @@
     slotUrls[slot] = nextUrl;
     imgEl.src = nextUrl;
     imgEl.classList.remove("provisional");  /* TELA-RAPIDA */
+    motorYield(slot, imgEl);  /* MOTOR-LIGADO */
     if (previousUrl) {
       URL.revokeObjectURL(previousUrl);
     }
@@ -72,6 +73,7 @@
 
   function clearImages() {
     viewerMissing("");
+    motorDrop();  /* MOTOR-LIGADO */
     [["before", "img-before"], ["after", "img-after"], ["review", "img-review"]].forEach(function (pair) {
       byId(pair[1]).removeAttribute("src");
       if (slotUrls[pair[0]]) URL.revokeObjectURL(slotUrls[pair[0]]);
@@ -97,6 +99,7 @@
     imgEl.classList.remove("provisional");
     slotPhoto[slot] = photoId || null;
     if (previousUrl && previousUrl !== url) URL.revokeObjectURL(previousUrl);
+    motorYield(slot, imgEl);  /* MOTOR-LIGADO */
   }
 
   /* The small picture the strip already has, while the screen picture is on its way. */
@@ -114,6 +117,10 @@
   function showProvisional(slot, photo) {
     const imgEl = byId(SLOT_IMG[slot]);
     const url = slot === "before" ? null : stripThumbUrl(photo);
+    if (slot === "after") {  /* MOTOR-LIGADO: the base of the photo just opened */
+      motorDrop();
+      motorSchedule();
+    }
     if (slotUrls[slot]) URL.revokeObjectURL(slotUrls[slot]);
     slotUrls[slot] = null;
     slotPhoto[slot] = null;

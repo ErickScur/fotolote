@@ -1,9 +1,11 @@
 """Bounded-disk LRU cache of half-resolution sRGB+ICC proxy previews outside source folders."""
 
 import contextlib
+import ctypes
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -18,12 +20,11 @@ from tempfile import NamedTemporaryFile
 
 import numpy as np
 import rawpy
-from PIL import Image
+from PIL import Image, ImageOps
 
-from . import features, geometry, tone
-from .color import SRGB, nef_params
-from .develop import MAX_PIXELS, encode, load_linear
-from .develop import reduce as develop_reduce  # E1-IMAGEM
+from . import features, geometry, rapido, tone, vez
+from .color import SRGB, convert, nef_params
+from .develop import MAX_PIXELS, encode
 from .inventory import digest, linked
 from .selection import SelectionRefused
 
@@ -35,6 +36,7 @@ UNUSED_SECONDS = 30 * 86400
 RENEW_AFTER = 86400  # a used file has its date renewed at most once a day
 # F46: part of every cache key; raise only the kind whose calculation changed
 CALC_VERSION = {"jpeg": 1, "nef": 2}
+SCREEN_CALC = "rapido1"  # F83: the screen pictures on disk; never taken for exact ones
 DEFAULT_MAX_SIZE = 1024
 DETAIL_SIZE = 2400  # long side of the enlarged preview asked for when she zooms in (F26)
 DETAIL_WORKERS = 2  # detail previews decoded side by side: they are big
@@ -42,15 +44,23 @@ DETAIL_SHARE = 0.25  # the detail level may hold at most this part of the byte b
 DETAIL_MIN_BYTES = 32 * 1024 * 1024  # ...but never less than this (a dozen big pictures)
 THUMB_SIZE = 240  # long side of the overview thumbnails (F25)
 THUMB_EVICT_EVERY = 50  # thumbnails are tiny: the byte budget is checked once per so many
-THUMB_WORKERS = 3  # thumbnails decoded side by side; more only fights for the disk and memory
+THUMB_WORKERS = max(1, min(6, os.cpu_count() or 1))  # thumbnails decoded side by side
 CROP_MODES = ("com", "sem", "mascara")  # DETALHE: the 100% view
-CROP_STRIPS = 4  # rows of a 100% piece worked side by side
+CROP_STRIPS = 4  # rows of the base for the graphics card converted side by side
 JPEG_START, JPEG_END = b"\xff\xd8", b"\xff\xd9"
 RESERVED_NAME = re.compile(r"fotolote-[0-9a-f]{32}\.jpg")
 # E1-IMAGEM-BEGIN
 PREVIEW_WORKERS = 3  # screen previews decoded side by side (requests no longer wait in line)
 BASE_ENTRIES = 8  # reduced linear pictures kept in memory: a new adjustment skips the decoding
 BASE_MAX_BYTES = 192 * 1024 * 1024  # ...and never more than this (a detail picture is ~46 MB)
+# F84: with 8 GB or more, up to a quarter of the free memory, never above this
+MEMORY_CEILING = 512 * 1024 * 1024
+MEMORY_TOTAL_MIN = 8 * 1024**3  # an 8 GB computer reports a little less and keeps the above
+MEMORY_LOW = 2 * 1024**3  # less than this free: the limits above, as on a smaller computer
+MEMORY_SECONDS = 5  # a reading of the free memory is good for this long: a drag pays nothing
+PREPARE_WAITING = 4  # neighbours waiting for the screen to be quiet; older ones are dropped
+BANDS = max(1, min(6, os.cpu_count() or 1))  # a photo is linearized and reduced in bands
+BAND_MIN_PIXELS = 500_000  # below this, one thread is as fast
 CHANGED_TEXT = (
     "Esta foto mudou na pasta depois de aberta. Devolva o arquivo original ou deixe a foto de fora."
 )
@@ -63,7 +73,8 @@ NOT_A_FOLDER_TEXT = "Isto não é uma pasta. Escolha a pasta com as fotos."
 OVERLAP_TEXT = "Destino não pode ficar dentro da pasta de origem"
 DIGEST_MEMORY = 4096  # originals whose checked hash is remembered by size and date
 _PLANES = ThreadPoolExecutor(max_workers=3)  # colour planes of one exact reduction
-_STRIPS = ThreadPoolExecutor(max_workers=CROP_STRIPS)  # DETALHE: its own, filters use theirs
+_STRIPS = ThreadPoolExecutor(max_workers=CROP_STRIPS)  # its own, filters use theirs
+_BANDS = ThreadPoolExecutor(max_workers=BANDS)
 # E1-IMAGEM-END
 
 
@@ -174,6 +185,29 @@ def _fit_long_side(linear, size):
     return np.clip(np.stack(planes, axis=-1), 0.0, None).astype(np.float32)
 
 
+def shaped_size(width, height, geo):
+    """(width, height) of the picture `geometry.apply` would give, without making one."""
+    geo = geometry.normalize(geo)
+    if geo is None:
+        return width, height
+    crop = geometry.fit_crop(width, height, geo["rotate_deg"], geo["crop"])
+    left, top, right, bottom = geometry._pixel_box(width, height, crop)
+    return right - left, bottom - top
+
+
+def _half_floats(linear):
+    """Little-endian half precision bytes of the picture, converted in strips side by side."""
+    out = np.empty(linear.shape, "<f2")
+    step = -(-len(linear) // CROP_STRIPS)
+
+    def one(top):
+        out[top : top + step] = linear[top : top + step]
+
+    for _ in _STRIPS.map(one, range(0, len(linear), step)):
+        pass
+    return out.tobytes()
+
+
 def _pack(linear):
     """(16-bit codes, top): the square root of the light, finer than half precision (DETALHE).
 
@@ -194,19 +228,81 @@ def _unpack(codes, top):
     return root * root
 
 
-def _apply_strips(piece, controls):
-    """`tone.apply` in overlapping horizontal strips: the same pixels, sooner (DETALHE)."""
-    rows, margin = piece.shape[0], tone.DETAIL_MARGIN
-    step = max(-(-rows // CROP_STRIPS), 4 * margin)
+def _memory():
+    """(total, free) physical memory in bytes; None when it cannot be measured."""
+    if os.name != "nt":
+        return None
+
+    class Status(ctypes.Structure):  # MEMORYSTATUSEX
+        _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)]
+        _fields_ += [("total", ctypes.c_ulonglong), ("free", ctypes.c_ulonglong)]
+        _fields_ += [("rest", ctypes.c_ulonglong * 5)]
+
+    status = Status(length=ctypes.sizeof(Status))
+    try:
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return None
+    except (OSError, AttributeError):
+        return None
+    return status.total, status.free
+
+
+def _memory_ceiling(measured):
+    if measured is None or measured[0] < MEMORY_TOTAL_MIN or measured[1] < MEMORY_LOW:
+        return BASE_MAX_BYTES
+    return min(measured[1] // 4, MEMORY_CEILING)
+
+
+def _upright(original):
+    """8-bit sRGB picture of an open JPEG, upright, as `develop.reduce` makes it."""
+    pixels, _ = convert(original, True)
+    pixels.info["exif"] = original.getexif().tobytes()
+    pixels = ImageOps.exif_transpose(pixels)
+    return pixels if pixels.mode == "RGB" else pixels.convert("RGB")
+
+
+def _linear_small(image, size):
+    """`features.linear_reduced` in horizontal bands side by side: the very same numbers."""
+    step = max(1, math.ceil(max(image.size) / size))
+    width, rows = image.width // step * step, image.height // step
+    if width * rows * step < BAND_MIN_PIXELS:
+        return features.linear_reduced(image, size)
+    image.load()  # once, before the threads share it
+    out = np.empty((rows, width // step, 3), np.float32)
+    each = -(-rows // BANDS)
 
     def one(top):
-        up = max(top - margin, 0)
-        done = tone.apply(piece[up : top + step + margin], controls)
-        return done[top - up : top - up + step]
+        bottom = min(top + each, rows)
+        band = image.crop((0, top * step, width, bottom * step))
+        for channel, plane in enumerate(band.split()):
+            plane = plane.point(features._LINEAR_TABLE, "F")
+            out[top:bottom, :, channel] = plane.reduce(step) if step >= 2 else plane
 
-    if step >= rows:
-        return tone.apply(piece, controls)
-    return np.concatenate(list(_STRIPS.map(one, range(0, rows, step))))
+    for _ in _BANDS.map(one, range(0, rows, each)):
+        pass
+    return out
+
+
+def _reduced(original, size, draft=None):
+    """`develop.reduce(original, True, size, draft)`, bit for bit, sooner."""
+    original.seek(0)
+    target = size * 2 if draft is None else draft
+    original.draft("RGB", features.draft_box(original.size, target))
+    pixels = _upright(original)
+    factor = max(pixels.size) // (2 * size)
+    if factor >= 2:
+        pixels = pixels.reduce(factor)
+    return _linear_small(pixels, size)
+
+
+def _jpeg_pixels(path):
+    """The whole upright JPEG in 8 bits, or None for another format."""
+    with Image.open(path) as original:
+        if original.format not in {"JPEG", "MPO"}:
+            return None
+        if original.width * original.height > MAX_PIXELS:
+            raise ValueError("Dimensões fora do limite")
+        return np.asarray(_upright(original))
 
 
 def _load_proxy_linear(path, kind, max_size, native=False):
@@ -238,11 +334,12 @@ def _load_proxy_linear(path, kind, max_size, native=False):
         if native:
             # E1-IMAGEM: the decoder halves the photo (or more) for free while it stays at
             # least max_size; then one exact reduction. The integer linear box is skipped.
-            return _fit_long_side(develop_reduce(img, True, longest, draft=max_size), max_size)
-    half = max(1, longest // 2)
-    floor = min(longest, 64)
-    target_size = min(max_size, max(half, floor))
-    return load_linear(path, kind, target_size)
+            return _fit_long_side(_reduced(img, longest, draft=max_size), max_size)
+        if img.format not in {"JPEG", "MPO"}:
+            raise ValueError("Formato inesperado")
+        half = max(1, longest // 2)
+        floor = min(longest, 64)
+        return _reduced(img, min(max_size, max(half, floor)))
 
 
 class ProxyCache:
@@ -285,9 +382,15 @@ class ProxyCache:
         self._sizes = {}
         self._bytes = 0
         self._bases = OrderedDict()
+        self._measured = None  # (when, what `_memory` said)
+        self._open = None  # sha of the photo she last adjusted or zoomed into
+        self.base_bytes = _memory_ceiling(self._free_memory())
+        self._wanted = OrderedDict()  # neighbours whose base waits for a quiet screen
+        self._preparer = None
+        self._closed = False
         self._digests = {}
         # DETALHE: one native picture for the 100% view, one native decoding at a time
-        self._native = None  # (key, codes, top): see _pack; after crop and turn
+        self._native = None  # (key, pixels, top): 8 bits and None, or see _pack
         self._native_decoding = threading.Lock()
         if self.cache_dir.exists():
             entries = []
@@ -390,19 +493,29 @@ class ProxyCache:
         variant="after",
         size=None,
         draft=False,
+        prepare=False,
     ):
         """(path, JPEG bytes), read while nothing may evict or rebuild the file.
 
         Never needs the server lock: one lock per cache file, and few decodings at a time.
         `draft` is the picture that follows the slider: (None, bytes), see `_draft`.
+        `prepare`: a screen picture already on disk also gets its base ready, later.
         """
         if draft:
-            return None, self._draft(source_dir, rel_path, kind, expected_sha256, controls)
+            return None, self._draft(source_dir, rel_path, kind, expected_sha256, controls, size)
         return self._preview(
-            source_dir, rel_path, kind, expected_sha256, controls, variant, size, read=True
+            source_dir,
+            rel_path,
+            kind,
+            expected_sha256,
+            controls,
+            variant,
+            size,
+            read=True,
+            prepare=prepare,
         )
 
-    def _draft(self, source_dir, rel_path, kind, expected_sha256, controls):
+    def _draft(self, source_dir, rel_path, kind, expected_sha256, controls, size=None):
         """F46: the screen picture without noise reduction nor sharpening, only in memory.
 
         It shares the reduced linear picture of the full preview (a bounded memory) and
@@ -413,13 +526,23 @@ class ProxyCache:
         if rel.is_absolute() or ".." in rel.parts:
             raise ValueError("Caminho relativo inválido")
         effective = self._thumb_controls(controls)  # no noise reduction, no sharpening
-        image = self._render(Path(source_dir) / rel, kind, expected_sha256, effective, None)
+        self._open = expected_sha256
+        image = self._render(Path(source_dir) / rel, kind, expected_sha256, effective, size)
         buffer = io.BytesIO()
         image.save(buffer, "JPEG", quality=92, subsampling=0, icc_profile=SRGB.tobytes())
         return buffer.getvalue()
 
     def _preview(
-        self, source_dir, rel_path, kind, expected_sha256, controls, variant, size, read=False
+        self,
+        source_dir,
+        rel_path,
+        kind,
+        expected_sha256,
+        controls,
+        variant,
+        size,
+        read=False,
+        prepare=False,
     ):
         if variant not in {"before", "after"}:
             raise ValueError("Variante de prévia inválida")
@@ -438,7 +561,10 @@ class ProxyCache:
         )
         # DETALHE: manual detail is only real at full size (native_crop); same key, same pixels
         effective = tone.without_detail(effective)
-        key = self._cache_key(expected_sha256, variant, effective, size, kind)
+        if size is not None:
+            self._open = expected_sha256
+        drawn = f"{SCREEN_CALC}:{variant}"  # who calculated it is part of the name
+        key = self._cache_key(expected_sha256, drawn, effective, size, kind)
         self.cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         target = self.cache_dir / f"{key}.jpg"
         built = False
@@ -457,6 +583,9 @@ class ProxyCache:
                         self._detail_names.add(target.name)
                 built = True
             data = target.read_bytes() if read else None
+        if prepare and not built and size is None:
+            geo = effective.get("geometry")
+            self._prepare(Path(source_dir) / rel, kind, expected_sha256, geo)
         if built:
             if size is not None:
                 self._evict_detail(keep_name=target.name)
@@ -469,9 +598,10 @@ class ProxyCache:
 
     def _render(self, src_file, kind, expected_sha256, effective, size):
         self._check_source(src_file, expected_sha256)  # E1-IMAGEM
-        linear = self._linear_base(src_file, kind, expected_sha256, size)  # E1-IMAGEM
-        linear = geometry.apply(linear, effective.get("geometry"))  # turn and crop before tone
-        return encode(tone.apply(linear, effective))
+        linear = self._turned(  # turn and crop before tone
+            src_file, kind, expected_sha256, size, effective.get("geometry")
+        )
+        return rapido.render(linear, effective)  # F83: the screen only
 
     # E1-IMAGEM-BEGIN
     def _check_source(self, src_file, expected_sha256):
@@ -544,19 +674,108 @@ class ProxyCache:
                 else:
                     with self._preview_decoding:
                         base = _load_proxy_linear(src_file, kind, side)
-                base.setflags(write=False)  # shared: geometry and tone always make new arrays
-                with self._state:
-                    self._bases[key] = base
-                    self._trim_bases()
+                self._keep(key, base)
         return base
 
-    def _trim_bases(self):
-        """Oldest pictures leave first; called with `_state` held. The newest always stays."""
+    def _free_memory(self):
+        """`_memory`, read again only every `MEMORY_SECONDS`."""
+        now = time.monotonic()
+        if self._measured is None or now - self._measured[0] >= MEMORY_SECONDS:
+            self._measured = (now, _memory())
+        return self._measured[1]
+
+    def _keep(self, key, base):
+        base.setflags(write=False)  # shared: geometry and tone always make new arrays
+        measured = self._free_memory()
+        limit = self.base_bytes
+        if measured is not None and measured[1] < MEMORY_LOW:
+            limit = min(limit, BASE_MAX_BYTES)
+        with self._state:
+            self._bases[key] = base
+            self._trim_bases(limit)
+
+    def _turned(self, src_file, kind, expected_sha256, size, geo):
+        """`_linear_base` already turned and cropped, kept in memory while the geometry holds."""
+        geo = geometry.normalize(geo)
+        if geo is None:
+            return self._linear_base(src_file, kind, expected_sha256, size)
+        side = self.max_size if size is None else size
+        plain = (expected_sha256, kind, side, size is not None)
+        key = (*plain, json.dumps(geo, sort_keys=True))
+        with self._state:
+            held = self._bases.get(key)
+            if held is not None:
+                self._bases.move_to_end(key)
+                return held
+        held = geometry.apply(self._linear_base(src_file, kind, expected_sha256, size), geo)
+        with self._state:  # one turn per photo and size: the one of the moment
+            for old in [k for k in self._bases if len(k) == 5 and k[:4] == plain]:
+                del self._bases[old]
+        self._keep(key, held)
+        return held
+
+    def _prepare(self, src_file, kind, expected_sha256, geo):
+        """F84: the base of a photo shown from disk, made once the screen is quiet."""
+        plain = (expected_sha256, kind, self.max_size, False)
+        with self._state:
+            held = any(key[:4] == plain for key in self._bases)
+            if self._closed or held:
+                return
+            self._wanted.pop(plain, None)
+            self._wanted[plain] = (src_file, kind, expected_sha256, geo)
+            while len(self._wanted) > PREPARE_WAITING:
+                self._wanted.popitem(last=False)
+            if self._preparer is None:
+                self._preparer = threading.Thread(target=self._prepare_waiting, daemon=True)
+                self._preparer.start()
+
+    def _prepare_waiting(self):
+        """One decoding at a time, the newest first, never while the screen is asking."""
+        while True:
+            vez.esperar(lambda: self._closed)
+            with self._state:
+                if self._closed or not self._wanted:
+                    self._preparer = None
+                    return
+                _, (src_file, kind, sha, geo) = self._wanted.popitem(last=True)
+            with contextlib.suppress(Exception):  # the screen says why when she gets there
+                self._check_source(src_file, sha)
+                self._turned(src_file, kind, sha, None, geo)
+
+    def close(self):
+        with self._state:
+            self._closed = True
+            self._wanted.clear()
+
+    def gpu_base(self, source_dir, rel_path, kind, expected_sha256, geo, size=None):
+        """(bytes, width, height) of the screen's linear picture, turned and cropped (C9).
+
+        RGB interleaved, little-endian half precision, top row first. Nothing is written.
+        """
+        validate_outside_source(self.cache_dir, source_dir)
+        rel = Path(rel_path)
+        if rel.is_absolute() or ".." in rel.parts:
+            raise ValueError("Caminho relativo inválido")
+        src_file = Path(source_dir) / rel
+        self._check_source(src_file, expected_sha256)
+        self._open = expected_sha256
+        linear = self._turned(src_file, kind, expected_sha256, size, geo)
+        height, width = linear.shape[:2]
+        return _half_floats(linear), width, height
+
+    def _trim_bases(self, limit):
+        """Called with `_state` held: at most `BASE_ENTRIES` pictures and `limit` bytes.
+
+        Pictures of other photos leave before those of the open one, even the one just made
+        (its caller already holds it); in each, the oldest zoom picture first.
+        """
+        newest = next(reversed(self._bases))
+        opened = self._open or newest[0]
         while len(self._bases) > 1 and (
-            len(self._bases) > BASE_ENTRIES
-            or sum(b.nbytes for b in self._bases.values()) > BASE_MAX_BYTES
+            len(self._bases) > BASE_ENTRIES or sum(b.nbytes for b in self._bases.values()) > limit
         ):
-            self._bases.popitem(last=False)
+            rank = lambda k: (k[0] == opened, k == newest, not k[3])
+            del self._bases[min(self._bases, key=rank)]
 
     def _record(self, name, size):
         with self._state:
@@ -607,8 +826,7 @@ class ProxyCache:
             raise ValueError("Caminho relativo inválido")
         src_file = Path(source_dir) / rel
         self._check_source(src_file, expected_sha256)
-        linear = self._linear_base(src_file, kind, expected_sha256, None)
-        return geometry.apply(linear, geo)
+        return self._turned(src_file, kind, expected_sha256, None, geo)
 
     # CONTA-GOTAS-END
 
@@ -633,6 +851,7 @@ class ProxyCache:
         effective = tone.normalize_controls(controls if controls is not None else tone.neutral())
         if mode == "sem":
             effective = {**tone.without_detail(effective), "denoise": 0.0, "sharpen": 0.0}
+        self._open = expected_sha256
         base, top = self._native_base(
             Path(source_dir) / rel, kind, expected_sha256, effective.get("geometry")
         )
@@ -642,14 +861,16 @@ class ProxyCache:
         y0 = min(max(round(y * full_height - height / 2), 0), full_height - height)
         margin = tone.DETAIL_MARGIN
         left, up = max(x0 - margin, 0), max(y0 - margin, 0)
-        piece = _unpack(base[up : y0 + height + margin, left : x0 + width + margin], top)
-        inner = (slice(y0 - up, y0 - up + height), slice(x0 - left, x0 - left + width))
+        part = base[up : y0 + height + margin, left : x0 + width + margin]
+        piece = features.linearize8(part) if top is None else _unpack(part, top)
         if mode == "mascara":
+            inner = (slice(y0 - up, y0 - up + height), slice(x0 - left, x0 - left + width))
             plane = tone.sharpen_mask(piece, effective)[inner]
             grey = np.rint(plane * 255).astype(np.uint8)
             image = Image.fromarray(np.stack([grey, grey, grey], axis=-1), "RGB")
         else:
-            image = encode(_apply_strips(piece, effective)[inner])
+            inner = (x0 - left, y0 - up, x0 - left + width, y0 - up + height)
+            image = rapido.render(piece, effective).crop(inner)
         box = {
             "x0": x0,
             "y0": y0,
@@ -661,7 +882,11 @@ class ProxyCache:
         return image, box
 
     def _native_base(self, src_file, kind, expected_sha256, geo):
-        """The full photo after crop and turn, as `_pack` gives it (~144 MB at 24 MP)."""
+        """(pixels, top) of the full photo after crop and turn, held for the next piece.
+
+        An unturned JPEG stays in its 8 bits (~72 MB at 24 MP), `top` None, and only the
+        piece asked is linearized. The rest is held as `_pack` gives it (~144 MB).
+        """
         from . import export  # export imports this module
 
         self._check_source(src_file, expected_sha256)
@@ -674,11 +899,23 @@ class ProxyCache:
             with self._state:
                 self._native = None  # the old picture leaves before the new one is read
             held = None
-            linear = geometry.apply(export.load_full_linear(src_file, kind), geo)
-            packed = _pack(linear)
+            geo = geometry.normalize(geo)
+            turned = geo is not None and geo["rotate_deg"] != 0
+            pixels = None if kind == "nef" or turned else _jpeg_pixels(src_file)
+            if pixels is None:
+                linear = geometry.apply(export.load_full_linear(src_file, kind), geo)
+                pixels, top = _pack(linear)
+            else:
+                top = None
+                if geo is not None:
+                    height, width = pixels.shape[:2]
+                    crop = geometry.fit_crop(width, height, 0.0, geo["crop"])
+                    x0, y0, x1, y1 = geometry._pixel_box(width, height, crop)
+                    pixels = pixels[y0:y1, x0:x1].copy()
+                pixels.setflags(write=False)
             with self._state:
-                self._native = (key, *packed)
-        return packed
+                self._native = (key, pixels, top)
+        return pixels, top
 
     # DETALHE-END
 
@@ -913,6 +1150,7 @@ class ProxyCache:
             freed += size
         with self._state:  # E1-IMAGEM: what was cleared is decoded again when asked
             self._bases.clear()
+            self._wanted.clear()
             self._native = None  # DETALHE
         return {
             "arquivos_removidos": removed,

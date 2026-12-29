@@ -564,8 +564,10 @@ def apply(linear, controls):
         x = scale(x, ((y + delta) / np.maximum(y, 1e-6)).astype(np.float32))
     vibrance = float(controls.get("vibrance", 0.0))
     if vibrance != 0.0 and not controls.get("bw", False):  # F56: less where already saturated
-        high = x.max(axis=-1)
-        saturation = np.clip((high - x.min(axis=-1)) / np.maximum(high, 1e-6), 0, 1)
+        r, g, b = x[..., 0], x[..., 1], x[..., 2]  # F83: channel by channel, far sooner
+        high = np.maximum(np.maximum(r, g), b)
+        low = np.minimum(np.minimum(r, g), b)
+        saturation = np.clip((high - low) / np.maximum(high, 1e-6), 0, 1)
         y = (x @ LUMA)[..., None]
         x = y + (x - y) * (1 + np.float32(vibrance) * (1 - saturation))[..., None]
     if controls.get("bw", False):

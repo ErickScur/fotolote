@@ -245,9 +245,10 @@
   });
 
   /* TELA-RAPIDA-BEGIN: opening a folder with a bar, the time left, the photo being read and a
-     way to stop. The page asks the program how it goes every 0,7 s (every 3 s after three
+     way to stop. The page asks the program how it goes every 0,2 s (every 3 s after three
      questions in a row without an answer) and picks it up again after a reload. */
-  const OPEN_POLL_MS = 700;
+  const OPEN_POLL_MS = 200;
+  const OPEN_POLL_RETRY_MS = 700;  /* a question that failed is not repeated in a hurry */
   const OPEN_POLL_SLOW_MS = 3000;
   const OPEN_POLL_TRIES = 3;
   const OPEN_STORED = "fotolote.abrindo";
@@ -364,7 +365,7 @@
         byId("open-progress-eta").textContent =
           "O programa está demorando para responder. A espera continua.";
       }
-      openJobNext(openJob.misses >= OPEN_POLL_TRIES ? OPEN_POLL_SLOW_MS : OPEN_POLL_MS);
+      openJobNext(openJob.misses >= OPEN_POLL_TRIES ? OPEN_POLL_SLOW_MS : OPEN_POLL_RETRY_MS);
       return;
     }
     if (epoch !== openJob.epoch) return;
