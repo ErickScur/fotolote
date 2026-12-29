@@ -357,8 +357,15 @@ def test_pause_and_cancel_are_heard_during_the_wait(tmp_path, monkeypatch, reque
     rev, _source, _dest = tall(tmp_path, 2)
     Busy(monkeypatch, 30)
     control = export.ExportControl()
-    timer = threading.Timer(0.5, getattr(control, request_stop))
-    timer.start()
+    real, asked = vez.esperar, []
+
+    def waiting(*args, **kwargs):  # the request comes during the wait, however slow the machine
+        if not asked:
+            asked.append(threading.Timer(0.2, getattr(control, request_stop)))
+            asked[0].start()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(vez, "esperar", waiting)
     began = time.monotonic()
     if runner == "multi":
         result = export.run_export_multi(rev, lines(tmp_path, *TWO), control=control)

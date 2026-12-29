@@ -754,6 +754,7 @@ def test_without_edge_the_start_opens_nothing(tmp_path, monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError("abriu o programa sem o Edge")
 
+    monkeypatch.setattr(regua.sys, "platform", "win32")  # the check for Edge comes after this one
     monkeypatch.setattr(regua.subprocess, "Popen", forbidden)
     screen = regua.Screen(regua.Context(tmp_path), None)
     with pytest.raises(regua.Falha, match="Edge"):
